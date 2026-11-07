@@ -32,7 +32,6 @@ def test_persistent_run_logger_bounds_retained_event_details(tmp_path: Path) -> 
     tmp_dir = mkdtemp(dir=tmp_path)
     output = OutputManager(workflow.name, base_dir=Path(tmp_dir))
     persistent_logger = PersistentRunLogger(output)
-
     persistent_logger.start(
         RunContext(
             workflow_topology=topology_from_workflow(workflow),
@@ -40,18 +39,20 @@ def test_persistent_run_logger_bounds_retained_event_details(tmp_path: Path) -> 
             refresh_per_second=0,
         )
     )
-    for index in range(MAX_RETAINED_SUMMARY_EVENTS + overflow_count):
-        persistent_logger.record_event(
-            make_execution_event(
-                event_type=EventType.RUNTIME_LOG,
-                workflow_name=workflow.name,
-                run_id=output.run_id,
-                level="warning",
-                message=f"summary warning {index}",
-                operation="summary_retention_test",
+    try:
+        for index in range(MAX_RETAINED_SUMMARY_EVENTS + overflow_count):
+            persistent_logger.record_event(
+                make_execution_event(
+                    event_type=EventType.RUNTIME_LOG,
+                    workflow_name=workflow.name,
+                    run_id=output.run_id,
+                    level="warning",
+                    message=f"summary warning {index}",
+                    operation="summary_retention_test",
+                )
             )
-        )
-    persistent_logger.stop(RunResult(status="succeeded"))
+    finally:
+        persistent_logger.stop(RunResult(status="succeeded"))
 
     assert persistent_logger.retained_event_count == MAX_RETAINED_SUMMARY_EVENTS
     assert persistent_logger.dropped_event_count == overflow_count
