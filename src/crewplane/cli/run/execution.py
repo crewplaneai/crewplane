@@ -1,3 +1,5 @@
+"""Coordinate preflight, owned run execution, terminalization, and completion."""
+
 from __future__ import annotations
 
 import asyncio
@@ -5,38 +7,27 @@ import sys
 from collections.abc import Callable
 from functools import partial
 from pathlib import Path
-from typing import Never
 
-import typer
 from rich.console import Console
 
 from crewplane.architecture.errors import AdapterContractError
 from crewplane.architecture.ports import ArtifactStorePort
 from crewplane.architecture.ports.runtime import RuntimeComponents
 from crewplane.artifacts.locks import acquire_same_context_lock
-from crewplane.artifacts.manager import OutputManager
-from crewplane.artifacts.resume.checkpoint_hydration import hydrate_review_checkpoints
 from crewplane.artifacts.resume.expansions import hydrate_expansions
-from crewplane.artifacts.resume.hydration import hydrate_resume_frontier
 from crewplane.bootstrap import (
     RuntimeConfigSnapshotBuildResult,
     build_runtime_config_snapshot,
 )
 from crewplane.core.config import Config
-from crewplane.core.execution_state import TerminalRunStatus
 from crewplane.core.preflight import (
     PreflightCompilationPreview,
     PreflightExecutionPlan,
 )
-from crewplane.core.preflight.diagnostics import (
-    PreflightDiagnostic,
-    PreflightDiagnosticCode,
-    PreflightDiagnosticPhase,
-)
 from crewplane.core.preflight.foreach.compilation import inventory_workflow
 from crewplane.core.preflight.secrets import SecretContext
 from crewplane.core.preflight.source import PreflightWorkflowSource
-from crewplane.observability import ObservabilityHub, PersistentRunLogger
+from crewplane.observability import PersistentRunLogger
 from crewplane.observability.types import WorkflowTopology
 from crewplane.runtime.agent.process.drain import unconfirmed_process_cleanup
 from crewplane.runtime.execution import execute_workflow
@@ -44,7 +35,7 @@ from crewplane.runtime.workspace.branch_export import (
     fulfill_branch_exports,
 )
 
-from .blocking_work import run_blocking_work, settle_run_work
+from .blocking_work import run_blocking_work
 from .branch_export_output import print_branch_export_fulfillments
 from .completion import (
     CompletedRun,
@@ -55,16 +46,20 @@ from .completion import (
 from .components import allocate_run_output, build_components_for_run
 from .context import WorkflowRunContext, build_workflow_run_context
 from .execution_helpers import (
-    fulfill_historical_branch_exports,
-    handle_duplicate_skip,
     raise_for_workspace_runtime_error,
     raise_run_preflight_errors,
     write_initial_run_manifest,
 )
-from .invoker_preflight import collect_invoker_availability_diagnostics
-from .manifest import (
-    print_resume_context_message,
+from .execution_publication import (
+    raise_runtime_config_preflight_failure,
+    release_and_display_run,
+    run_owned_publication,
+    settle_run_publication,
+    terminalize_cancelled_run_setup,
+    terminalize_run_setup,
 )
+from .execution_resume import hydrate_run_resume, prepare_run_resume
+from .invoker_preflight import collect_invoker_availability_diagnostics
 from .observability import (
     EXTERNAL_CANCEL_REASON,
     ExecuteWorkflowCallable,
@@ -79,43 +74,14 @@ from .preflight import (
     materialize_preflight_success,
     print_preflight_diagnostics,
     uses_mock_invoker,
-    write_preflight_diagnostics,
 )
 from .resume import (
     ResumePlan,
-    build_resume_plan,
     require_filesystem_artifacts_backend,
     workflow_identity_for_source,
 )
-from .terminalization import (
-    TerminalizationCoordinator,
-    commit_terminalization_with_retry,
-)
+from .terminalization import TerminalizationCoordinator
 from .topology import workflow_topology_from_plan, workflow_topology_from_preview
-
-
-def _raise_runtime_config_preflight_failure(
-    context: WorkflowRunContext,
-    exc: Exception,
-) -> Never:
-    diagnostic = PreflightDiagnostic(
-        code=PreflightDiagnosticCode.RUNTIME_CONFIG,
-        phase=PreflightDiagnosticPhase.VALIDATION,
-        message=str(exc),
-    )
-    fallback_output = OutputManager(
-        context.workflow.name,
-        base_dir=context.state_dir,
-        template_base_dir=context.project_root,
-        log_cli_output=False,
-    )
-    write_preflight_diagnostics(
-        fallback_output,
-        [diagnostic],
-        context.workflow.name,
-    )
-    context.console.print(f"[red]Preflight RUNTIME-CONFIG:[/] {exc}")
-    raise typer.Exit(code=1) from exc
 
 
 async def run_and_finalize_workflow(
@@ -132,32 +98,51 @@ async def run_and_finalize_workflow(
     resumed_node_ids: tuple[str, ...] = (),
     deferred_display: CompletionDisplay | None = None,
 ) -> None:
-    """Execute with observers and publish exports before terminal success.
+    """Execute and terminalize, propagating execution and publication failures.
 
-    The observability layer terminalizes execution, export failure, and
-    cancellation, then shuts down observers before committing the manifest.
-    Print the available summary once on success, exceptions, or cancellation;
-    propagate failures unchanged. Successful export records precede the summary.
+    Branch exports precede successful terminalization; observer shutdown precedes
+    the terminal manifest commit. A deferred display receives the logger and
+    successful export records so its caller can print after releasing the lock.
+    Otherwise, print the summary here, including on failure or cancellation.
     """
     branch_export_records: tuple[Path, ...] = ()
     persistent_logger: PersistentRunLogger | None = None
 
-    def complete_scheduler_postconditions(
+    def record_summary_logger(logger: PersistentRunLogger | None) -> None:
+        nonlocal persistent_logger
+        persistent_logger = logger
+        if deferred_display is not None:
+            deferred_display.logger = logger
+
+    async def complete_scheduler_postconditions(
         effective_plan: PreflightExecutionPlan,
     ) -> None:
         nonlocal branch_export_records
-        branch_export_records = fulfill_branch_exports(
+        branch_export_records = await run_owned_publication(
+            fulfill_branch_exports,
             effective_plan,
             output,
             resumed_node_ids=resumed_node_ids,
         )
 
     try:
-        persistent_logger = PersistentRunLogger(output)
-        if deferred_display is not None:
-            deferred_display.logger = persistent_logger
-        terminalization.bind_summary_logger(persistent_logger)
-        warning_recorder.bind_logger(persistent_logger)
+        logger, cancellation = await settle_run_publication(PersistentRunLogger, output)
+        record_summary_logger(logger)
+        terminalization.bind_summary_logger(logger)
+        warning_recorder.bind_logger(logger)
+        if cancellation is not None:
+            try:
+                await terminalize_cancelled_run_setup(
+                    output,
+                    plan,
+                    warning_recorder,
+                    terminalization,
+                    EXTERNAL_CANCEL_REASON,
+                    observability_hub_cls,
+                )
+            finally:
+                record_summary_logger(terminalization.summary_logger)
+            raise cancellation
         await execute_workflow_with_observability(
             components,
             workflow_topology_from_plan(plan),
@@ -165,7 +150,7 @@ async def run_and_finalize_workflow(
             secret_context,
             output,
             execute_workflow_impl,
-            persistent_logger,
+            logger,
             warning_recorder,
             observability_hub_cls,
             on_scheduler_succeeded=complete_scheduler_postconditions,
@@ -180,8 +165,12 @@ async def run_and_finalize_workflow(
     if deferred_display is not None:
         deferred_display.branch_exports = branch_export_records
     else:
-        print_branch_export_fulfillments(branch_export_records, context.console)
-        print_end_of_run_summary(context.console, persistent_logger)
+
+        def print_completion() -> None:
+            print_branch_export_fulfillments(branch_export_records, context.console)
+            print_end_of_run_summary(context.console, persistent_logger)
+
+        await run_owned_publication(print_completion)
 
 
 def terminalize_component_setup_failure(
@@ -192,49 +181,87 @@ def terminalize_component_setup_failure(
     exc: Exception,
     observability_hub_cls: ObservabilityHubFactory | None,
 ) -> None:
-    """Publish a failed outcome for hydration or component construction errors.
+    """Publish failed terminal views and commit after observer shutdown.
 
-    Bind persistent logging, flush queued warnings, and publish terminal views
-    with one retry before shutting down observers and committing the manifest.
-    Publication or shutdown errors propagate; the caller re-raises ``exc`` on
-    success. This synchronous operation does not handle task cancellation.
+    Bind the summary logger and flush queued warnings. Publication and observer
+    errors propagate; the caller retains responsibility for the setup exception,
+    completion display, and lock release.
     """
-    _terminalize_component_setup(
+    terminalize_run_setup(
         output,
         plan,
         warning_recorder,
         terminalization,
         "failed",
-        exc,
+        str(exc),
         observability_hub_cls,
     )
 
 
-def _terminalize_component_setup(
+async def _prepare_run_components(
+    context: WorkflowRunContext,
+    snapshot_result: RuntimeConfigSnapshotBuildResult,
+    workflow_topology: WorkflowTopology,
     output: ArtifactStorePort,
     plan: PreflightExecutionPlan,
+    resume_plan: ResumePlan,
+    no_live: bool,
     warning_recorder: WorkflowWarningRecorder,
+    which_fn: Callable[[str], str | None] | None,
     terminalization: TerminalizationCoordinator,
-    status: TerminalRunStatus,
-    reason: Exception | str,
     observability_hub_cls: ObservabilityHubFactory | None,
-) -> None:
-    persistent_logger = PersistentRunLogger(output)
-    terminalization.bind_summary_logger(persistent_logger)
-    warning_recorder.bind_logger(persistent_logger)
-    observability_hub_factory = (
-        ObservabilityHub if observability_hub_cls is None else observability_hub_cls
-    )
-    with observability_hub_factory(
-        workflow_topology=workflow_topology_from_plan(plan),
-        run_id=output.run_id,
-        observers=[persistent_logger],
-        refresh_per_second=0,
-        warning_sink=warning_recorder.sink,
-    ) as hub:
-        warning_recorder.flush_queued()
-        commit_terminalization_with_retry(terminalization, hub, status, str(reason))
-    terminalization.acknowledge_observer_shutdown()
+    display: CompletionDisplay,
+    cancellation: asyncio.CancelledError | None,
+) -> tuple[PreflightExecutionPlan, RuntimeComponents]:
+    """Restore resume artifacts and build components within setup recovery."""
+    try:
+        if cancellation is not None:
+            raise cancellation
+        if resume_plan.frontier is not None:
+            plan, cancellation = await settle_run_publication(
+                hydrate_expansions, resume_plan.frontier, plan, output
+            )
+            workflow_topology = workflow_topology_from_plan(plan)
+            if cancellation is not None:
+                raise cancellation
+            await run_owned_publication(
+                hydrate_run_resume, context, resume_plan, plan, output
+            )
+        components = await run_owned_publication(
+            build_components_for_run,
+            context=context,
+            snapshot_result=snapshot_result,
+            workflow_topology=workflow_topology,
+            artifact_store=output,
+            no_live=no_live,
+            warning_recorder=warning_recorder,
+            which_fn=which_fn,
+        )
+    except asyncio.CancelledError:
+        try:
+            await terminalize_cancelled_run_setup(
+                output,
+                plan,
+                warning_recorder,
+                terminalization,
+                EXTERNAL_CANCEL_REASON,
+                observability_hub_cls,
+            )
+        finally:
+            display.logger = terminalization.summary_logger
+        raise
+    except Exception as exc:
+        await run_owned_publication(
+            terminalize_component_setup_failure,
+            output,
+            plan,
+            warning_recorder,
+            terminalization,
+            exc,
+            observability_hub_cls,
+        )
+        raise
+    return plan, components
 
 
 async def _compile_run_preflight(
@@ -243,6 +270,7 @@ async def _compile_run_preflight(
     which_fn: Callable[[str], str | None] | None,
     runtime_variables: dict[str, str] | None,
 ) -> tuple[RuntimeConfigSnapshotBuildResult, PreflightCompilationPreview]:
+    config, source = context.config, context.source
     try:
         snapshot_result = await run_blocking_work(
             partial(
@@ -254,15 +282,17 @@ async def _compile_run_preflight(
             )
         )
     except Exception as exc:
-        _raise_runtime_config_preflight_failure(context, exc)
-    if uses_mock_invoker(context.config):
+        return await run_owned_publication(
+            raise_runtime_config_preflight_failure, context, exc
+        )
+    if uses_mock_invoker(config):
         context.console.print(
             "Mock invoker active: no provider CLI commands will be started."
         )
     try:
         invoker_diagnostics = await collect_invoker_availability_diagnostics(
-            inventory_workflow(context.source),
-            context.config,
+            inventory_workflow(source),
+            config,
             context.project_root,
             snapshot_result.invoker_options,
             which_fn,
@@ -279,102 +309,59 @@ async def _compile_run_preflight(
             )
         )
     except AdapterContractError as exc:
-        _raise_runtime_config_preflight_failure(context, exc)
+        return await run_owned_publication(
+            raise_runtime_config_preflight_failure, context, exc
+        )
+    print_preflight_diagnostics(preview.diagnostics, context.console)
+    if preview.has_errors() or preview.workflow_signature is None:
+        await run_owned_publication(
+            raise_run_preflight_errors,
+            context,
+            snapshot_result,
+            preview,
+            context.workflow.name,
+        )
+    await run_owned_publication(
+        raise_for_workspace_runtime_error, context, snapshot_result, config, preview
+    )
+    require_filesystem_artifacts_backend(config)
     return snapshot_result, preview
 
 
-async def _prepare_run_resume(
+def _publish_run_completion(
     context: WorkflowRunContext,
-    preview: PreflightCompilationPreview,
-    force: bool,
-) -> ResumePlan | None:
-    def reconcile_history() -> ResumePlan | None:
-        resume_plan = build_resume_plan(
-            context.config,
-            context.source,
-            preview,
-            context.project_root,
-            context.state_dir,
-            force,
-        )
-        if handle_duplicate_skip(context, preview, resume_plan):
-            return None
-        resume_source = resume_plan.decision.resume_source
-        if resume_source is not None:
-            fulfill_historical_branch_exports(
-                context,
-                preview,
-                resume_source,
-                resume_plan.resumed_node_ids,
-            )
-        return resume_plan
-
-    return await run_blocking_work(reconcile_history)
-
-
-async def _hydrate_and_build_run_components(
-    context: WorkflowRunContext,
-    snapshot_result: RuntimeConfigSnapshotBuildResult,
-    workflow_topology: WorkflowTopology,
-    output: ArtifactStorePort,
-    plan: PreflightExecutionPlan,
-    resume_plan: ResumePlan,
-    warning_recorder: WorkflowWarningRecorder,
-    terminalization: TerminalizationCoordinator,
-    no_live: bool,
-    which_fn: Callable[[str], str | None] | None,
-    observability_hub_cls: ObservabilityHubFactory | None,
-) -> tuple[PreflightExecutionPlan, RuntimeComponents]:
-    frontier = resume_plan.frontier
-    try:
-        if frontier is not None:
-
-            def hydrate_run_plan() -> None:
-                nonlocal plan, workflow_topology
-                plan = hydrate_expansions(frontier, plan, output)
-                workflow_topology = workflow_topology_from_plan(plan)
-                hydrate_resume_frontier(frontier, plan, output)
-                hydrate_review_checkpoints(frontier, plan, output)
-
-            await run_blocking_work(hydrate_run_plan)
-            resume_source = resume_plan.decision.resume_source
-            if resume_source is not None:
-                print_resume_context_message(
-                    context,
-                    len(resume_plan.resumed_node_ids),
-                    resume_source.manifest.run_id,
-                )
-        components = build_components_for_run(
-            context=context,
-            snapshot_result=snapshot_result,
-            workflow_topology=workflow_topology,
-            artifact_store=output,
-            no_live=no_live,
-            warning_recorder=warning_recorder,
-            which_fn=which_fn,
-        )
-    except asyncio.CancelledError:
-        _terminalize_component_setup(
-            output,
-            plan,
-            warning_recorder,
-            terminalization,
-            "cancelled",
-            EXTERNAL_CANCEL_REASON,
-            observability_hub_cls,
-        )
-        raise
-    except Exception as exc:
-        terminalize_component_setup_failure(
-            output,
-            plan,
-            warning_recorder,
-            terminalization,
-            exc,
-            observability_hub_cls,
-        )
-        raise
-    return plan, components
+    plan: PreflightExecutionPlan | None,
+    output: ArtifactStorePort | None,
+    terminalization: TerminalizationCoordinator | None,
+    terminal_error: Exception | None,
+    display: CompletionDisplay,
+    released: bool,
+    displayed: bool,
+    defer_terminal_failure: bool,
+) -> CompletedRun:
+    completion = CompletedRun(
+        kind="executed"
+        if plan is not None and display.logger is not None
+        else "ineligible",
+        project_root=context.project_root,
+        state_dir=context.state_dir,
+        plan=plan,
+        stages_dir=output.stages_dir if output is not None else None,
+        results_dir=output.results_dir if output is not None else None,
+        outcome="failed" if terminal_error else "succeeded",
+        terminal_error=terminal_error,
+        manifest_committed=terminalization is not None and terminalization.committed,
+        cleanup_confirmed=unconfirmed_process_cleanup(terminal_error) is None,
+        lock_released=released,
+        result_displayed=displayed,
+    )
+    if any(node.memory for node in inventory_workflow(context.source).nodes):
+        completion = persist_memory_completion(completion, context.console)
+    if terminal_error is not None and (
+        not defer_terminal_failure or not completion.can_learn
+    ):
+        raise terminal_error
+    return completion
 
 
 async def execute_workflow_run(
@@ -393,33 +380,24 @@ async def execute_workflow_run(
     artifact_locations: RunArtifactLocations | None = None,
 ) -> CompletedRun:
     """Compile preflight, execute the plan, and finalize the run manifest."""
+
     context = build_workflow_run_context(
         config, source, console, project_root, state_dir
     )
     warning_recorder = WorkflowWarningRecorder(
-        workflow=source.workflow, console=console
+        workflow=context.workflow, console=console
     )
     snapshot_result, preview = await _compile_run_preflight(
         context, no_live, which_fn, runtime_variables
     )
-    print_preflight_diagnostics(preview.diagnostics, context.console)
-    if preview.has_errors() or preview.workflow_signature is None:
-        raise_run_preflight_errors(
-            context, snapshot_result, preview, source.workflow.name
-        )
-
-    raise_for_workspace_runtime_error(context, snapshot_result, config, preview)
-
-    require_filesystem_artifacts_backend(config)
+    assert preview.workflow_signature is not None
     workflow_identity = workflow_identity_for_source(source, context.project_root)
-    same_context_lock, cancellation = await settle_run_work(
-        partial(
-            acquire_same_context_lock,
-            context.state_dir,
-            context.workflow.name,
-            workflow_identity,
-            preview.workflow_signature,
-        )
+    same_context_lock, cancellation = await settle_run_publication(
+        acquire_same_context_lock,
+        context.state_dir,
+        context.workflow.name,
+        workflow_identity,
+        preview.workflow_signature,
     )
     terminalization: TerminalizationCoordinator | None = None
     running_manifest_written = False
@@ -427,17 +405,22 @@ async def execute_workflow_run(
     terminal_error: Exception | None = None
     completed_plan: PreflightExecutionPlan | None = None
     completed_output: ArtifactStorePort | None = None
-    cancelled = False
     try:
         if cancellation is not None:
             raise cancellation
-        resume_plan = await _prepare_run_resume(context, preview, force)
+        resume_plan = await run_owned_publication(
+            prepare_run_resume, context, preview, force
+        )
         if resume_plan is None:
             return CompletedRun("dedupe", context.project_root, context.state_dir)
 
         workflow_topology = workflow_topology_from_preview(preview)
-        output = allocate_run_output(context, snapshot_result, warning_recorder)
-        same_context_lock.update_run(output.run_id, output.run_key_name)
+        output = await run_owned_publication(
+            allocate_run_output, context, snapshot_result, warning_recorder
+        )
+        await run_owned_publication(
+            same_context_lock.update_run, output.run_id, output.run_key_name
+        )
         plan = await run_blocking_work(
             partial(
                 materialize_preflight_success, output, preview, context.project_root
@@ -448,11 +431,8 @@ async def execute_workflow_run(
             artifact_locations.plan = plan
             artifact_locations.stages_dir = output.stages_dir
             artifact_locations.results_dir = output.results_dir
-        write_initial_run_manifest(
-            output,
-            plan,
-            source,
-            resume_plan,
+        _, cancellation = await settle_run_publication(
+            write_initial_run_manifest, output, plan, source, resume_plan
         )
         running_manifest_written = True
         terminalization = TerminalizationCoordinator(
@@ -460,18 +440,20 @@ async def execute_workflow_run(
             workflow_name=plan.workflow_name,
             terminal_recovery_recorder=same_context_lock,
         )
-        plan, components = await _hydrate_and_build_run_components(
+        plan, components = await _prepare_run_components(
             context,
             snapshot_result,
             workflow_topology,
             output,
             plan,
             resume_plan,
-            warning_recorder,
-            terminalization,
             no_live,
+            warning_recorder,
             which_fn,
+            terminalization,
             observability_hub_cls,
+            display,
+            cancellation,
         )
 
         await run_and_finalize_workflow(
@@ -489,7 +471,6 @@ async def execute_workflow_run(
             deferred_display=display,
         )
     except (asyncio.CancelledError, WorkflowCancelledByUser, KeyboardInterrupt):
-        cancelled = True
         raise
     except Exception as exc:
         terminal_error = exc
@@ -497,45 +478,27 @@ async def execute_workflow_run(
         terminal_complete = not running_manifest_written or (
             terminalization is not None and terminalization.committed
         )
-        cleanup_confirmed = (
-            unconfirmed_process_cleanup(terminal_error or sys.exception()) is None
+        active_error = terminal_error or sys.exception()
+        (released, displayed), cancellation = await settle_run_publication(
+            release_and_display_run,
+            same_context_lock,
+            terminal_complete,
+            active_error,
+            artifact_locations,
+            display,
+            context.console,
         )
-        if artifact_locations is not None:
-            artifact_locations.lock_released = False
-            artifact_locations.cleanup_confirmed = cleanup_confirmed
-        released = same_context_lock.release(
-            terminal_complete=terminal_complete,
-            cleanup_unconfirmed=not cleanup_confirmed,
-        )
-        if artifact_locations is not None:
-            artifact_locations.lock_released = released
-
-        displayed = display.display(context.console)
-    cleanup_confirmed = unconfirmed_process_cleanup(terminal_error) is None
-    completion = CompletedRun(
-        kind="executed"
-        if completed_plan is not None and display.logger is not None
-        else "ineligible",
-        project_root=context.project_root,
-        state_dir=context.state_dir,
-        plan=completed_plan,
-        stages_dir=completed_output.stages_dir
-        if completed_output is not None
-        else None,
-        results_dir=completed_output.results_dir
-        if completed_output is not None
-        else None,
-        outcome="failed" if terminal_error else "succeeded",
-        terminal_error=terminal_error,
-        manifest_committed=terminalization is not None and terminalization.committed,
-        cleanup_confirmed=cleanup_confirmed and not cancelled,
-        lock_released=released,
-        result_displayed=displayed,
+        if cancellation is not None:
+            raise cancellation from active_error
+    return await run_owned_publication(
+        _publish_run_completion,
+        context,
+        completed_plan,
+        completed_output,
+        terminalization,
+        terminal_error,
+        display,
+        released,
+        displayed,
+        defer_terminal_failure,
     )
-    if any(node.memory for node in inventory_workflow(source).nodes):
-        completion = persist_memory_completion(completion, context.console)
-    if terminal_error is not None and (
-        not defer_terminal_failure or not completion.can_learn
-    ):
-        raise terminal_error
-    return completion
