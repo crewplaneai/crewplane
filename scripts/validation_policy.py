@@ -99,12 +99,18 @@ class ValidationPolicy:
             for name, value in self.platforms.items()
         }
         limits = self.timeouts
+        linux_test_seconds = self.platform("linux").test_seconds
+        # Allow the test runner to terminate and reap children before the step ends.
+        reap_seconds = max(limits.shutdown_seconds, limits.reap_seconds)
+        jobs["linux_test"] = math.ceil(
+            (linux_test_seconds + limits.shutdown_seconds + reap_seconds) / 60
+        )
         jobs["package"] = math.ceil(
             (limits.package_seconds + limits.package_overhead_seconds) / 60
         )
         jobs["testpypi"] = math.ceil(
             (
-                self.platform("linux").test_seconds
+                linux_test_seconds
                 + limits.package_seconds
                 + limits.package_overhead_seconds
             )

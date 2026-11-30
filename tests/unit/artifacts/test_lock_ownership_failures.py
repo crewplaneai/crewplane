@@ -1,13 +1,16 @@
 from __future__ import annotations
 
+import ctypes
 import json
 import os
 import socket
+import struct
 from pathlib import Path
-from unittest.mock import mock_open
+from unittest.mock import Mock, mock_open
 
 import pytest
 
+import crewplane.artifacts.locks.process_identity as process_identity
 from crewplane.artifacts.locks import (
     LOCK_OWNER_FILENAME,
     ResumeLockError,
@@ -231,6 +234,7 @@ def test_process_start_identity_rejects_incomplete_proc_records(
 ) -> None:
     reader = mock_open(read_data=stat_content)
     with monkeypatch.context() as patch:
+        patch.setattr(process_identity, "platform", "linux")
         patch.setattr("builtins.open", reader)
         identity = process_start_identity(123)
 
@@ -245,11 +249,51 @@ def test_process_start_identity_handles_unreadable_proc(
     reader = mock_open()
     reader.side_effect = PermissionError("cannot read proc")
     with monkeypatch.context() as patch:
+        patch.setattr(process_identity, "platform", "linux")
         patch.setattr("builtins.open", reader)
         identity = process_start_identity(123)
 
     assert identity is None
     reader.assert_called_once_with("/proc/123/stat", encoding="utf-8")
+
+
+@requires_lock_recovery
+@pytest.mark.parametrize(
+    ("bytes_written", "microseconds", "expected"),
+    [
+        (136, 123456, "1700000000.123456"),
+        (136, 123457, "1700000000.123457"),
+        (0, 123456, None),
+        (128, 123456, None),
+    ],
+)
+def test_macos_process_start_identity(
+    monkeypatch: pytest.MonkeyPatch,
+    bytes_written: int,
+    microseconds: int,
+    expected: str | None,
+) -> None:
+    def proc_pidinfo(pid: int, flavor: int, arg: int, buffer: object, size: int) -> int:
+        record = struct.pack("@120xQQ", 1700000000, microseconds)
+        assert (pid, flavor, arg, size) == (123, 3, 0, len(record))
+        ctypes.memmove(buffer, record, bytes_written)
+        return bytes_written
+
+    monkeypatch.setattr(process_identity, "platform", "darwin")
+    library = Mock(proc_pidinfo=Mock(side_effect=proc_pidinfo))
+    monkeypatch.setattr(ctypes, "CDLL", Mock(return_value=library))
+
+    assert process_start_identity(123) == expected
+    library.proc_pidinfo.assert_called_once()
+
+
+@requires_lock_recovery
+def test_current_process_has_a_verifiable_start_identity() -> None:
+    inspector = ProcessInspector()
+    identity = inspector.current()
+
+    assert identity.start_identity
+    assert inspector.is_live(identity)
 
 
 @requires_lock_recovery

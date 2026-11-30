@@ -1,8 +1,10 @@
 from __future__ import annotations
 
+import ctypes
 import os
 import socket
 from dataclasses import dataclass
+from sys import platform
 
 from crewplane.core.platform import is_native_windows
 
@@ -61,6 +63,8 @@ class ProcessInspector:
 def process_start_identity(pid: int) -> str | None:
     if is_native_windows():
         return None
+    if platform == "darwin":
+        return _macos_process_start_identity(pid)
     stat_path = f"/proc/{pid}/stat"
     try:
         with open(stat_path, encoding="utf-8") as handle:
@@ -75,6 +79,40 @@ def process_start_identity(pid: int) -> str | None:
     if len(fields_after_command) <= start_time_index:
         return None
     return fields_after_command[start_time_index]
+
+
+class _ProcBsdInfo(ctypes.Structure):
+    # Darwin's <sys/proc_info.h> places the start timestamp after 120 bytes.
+    _fields_ = [
+        ("unused_fields", ctypes.c_byte * 120),
+        ("start_seconds", ctypes.c_uint64),
+        ("start_microseconds", ctypes.c_uint64),
+    ]
+
+
+_PROC_PIDTBSDINFO = 3
+
+
+def _macos_process_start_identity(pid: int) -> str | None:
+    if pid <= 0 or ctypes.c_int(pid).value != pid:
+        return None
+    try:
+        proc_pidinfo = ctypes.CDLL("/usr/lib/libproc.dylib").proc_pidinfo
+    except OSError:
+        return None
+    proc_pidinfo.argtypes = [
+        ctypes.c_int,
+        ctypes.c_int,
+        ctypes.c_uint64,
+        ctypes.c_void_p,
+        ctypes.c_int,
+    ]
+    proc_pidinfo.restype = ctypes.c_int
+    info = _ProcBsdInfo()
+    size = ctypes.sizeof(info)
+    if proc_pidinfo(pid, _PROC_PIDTBSDINFO, 0, ctypes.byref(info), size) != size:
+        return None
+    return f"{info.start_seconds}.{info.start_microseconds:06d}"
 
 
 def _pid_exists(pid: int) -> bool:
