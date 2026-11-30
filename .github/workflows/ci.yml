@@ -86,6 +86,7 @@ jobs:
         run: uv sync --locked --python ${{ matrix.python-version }} --extra dev --extra stress
 
       - name: Run tests
+        timeout-minutes: ${{ fromJSON(needs.policy.outputs.policy).job_minutes.linux_test }}
         run: uv run --locked --python ${{ matrix.python-version }} --extra dev --extra stress python scripts/run_tests.py --profile ${{ matrix.python-version == '3.13' && 'pr-313' || 'pr-314' }} --suite all
 
       - name: CLI smoke test

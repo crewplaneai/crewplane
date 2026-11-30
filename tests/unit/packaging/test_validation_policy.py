@@ -19,11 +19,12 @@ def policy_file(tmp_path: Path, original: str, replacement: str) -> Path:
 
 def test_job_budgets_include_phase_and_overhead() -> None:
     assert validation_policy.load_policy().job_minutes() == {
-        "linux": 30,
+        "linux": 40,
+        "linux_test": 36,
         "darwin": 45,
         "win32": 55,
         "package": 20,
-        "testpypi": 45,
+        "testpypi": 55,
         "race": 18,
         "fuzz": 3,
     }
@@ -32,12 +33,25 @@ def test_job_budgets_include_phase_and_overhead() -> None:
 def test_budget_change_updates_every_dependent_job_and_rounds_up(
     tmp_path: Path,
 ) -> None:
-    path = policy_file(tmp_path, "test_seconds = 1500", "test_seconds = 1501")
+    path = policy_file(
+        tmp_path,
+        "test_seconds = 2100\njob_overhead_seconds = 300",
+        "test_seconds = 2159\njob_overhead_seconds = 300",
+    )
     jobs = validation_policy.load_policy(path).job_minutes()
-    assert jobs["linux"] == 31
-    assert jobs["testpypi"] == 46
+    assert jobs["linux"] == 41
+    assert jobs["linux_test"] == 37
+    assert jobs["testpypi"] == 56
     assert jobs["package"] == 20
     assert jobs["win32"] == 55
+
+
+def test_linux_test_budget_allows_reaping_for_the_full_shutdown_timeout(
+    tmp_path: Path,
+) -> None:
+    path = policy_file(tmp_path, "shutdown_seconds = 5", "shutdown_seconds = 45")
+
+    assert validation_policy.load_policy(path).job_minutes()["linux_test"] == 37
 
 
 def test_race_budget_tracks_repetitions(tmp_path: Path) -> None:

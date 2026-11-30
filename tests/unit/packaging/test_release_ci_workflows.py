@@ -77,6 +77,11 @@ def test_ci_runs_full_suite_with_coverage_for_supported_python_versions() -> Non
         in commands
     )
     assert f"{invocation} crewplane --help" in commands
+    (test_step,) = [step for step in job["steps"] if step.get("name") == "Run tests"]
+    assert (
+        test_step["timeout-minutes"]
+        == "${{ fromJSON(needs.policy.outputs.policy).job_minutes.linux_test }}"
+    )
 
 
 def test_nightly_covers_supported_platforms_and_python_versions() -> None:
@@ -223,7 +228,7 @@ def test_weekly_uv_update_preserves_trusted_code_and_limits_write_scope() -> Non
         assert forbidden not in commands
 
 
-def test_github_workflow_actions_are_pinned_to_commits() -> None:
+def test_github_workflow_actions_are_immutably_pinned() -> None:
     workflows = sorted(repo_path(".github", "workflows").glob("*.yml"))
     for workflow in workflows:
         for line_number, line in enumerate(
@@ -237,8 +242,13 @@ def test_github_workflow_actions_are_pinned_to_commits() -> None:
                 assert re.fullmatch(r"\./\.github/workflows/[\w-]+\.ya?ml", action)
                 assert (ROOT / action).is_file()
                 continue
-            assert re.fullmatch(r"[^@\s]+@[0-9a-f]{40}", action), (
-                f"{workflow.relative_to(ROOT)}:{line_number} is not commit-pinned"
+            pin_pattern = (
+                r"docker://[^@\s]+@sha256:[0-9a-f]{64}"
+                if action.startswith("docker://")
+                else r"[^@\s]+@[0-9a-f]{40}"
+            )
+            assert re.fullmatch(pin_pattern, action), (
+                f"{workflow.relative_to(ROOT)}:{line_number} is not immutably pinned"
             )
 
 
@@ -295,6 +305,21 @@ def test_security_scanning_write_permissions_are_job_scoped() -> None:
             "contents": "read",
             "security-events": "write",
         }
+
+
+def test_scorecard_image_produces_the_sarif_report_for_upload() -> None:
+    steps = load_workflow("scorecard.yml")["jobs"]["scorecard"]["steps"]
+    analysis, upload = steps
+
+    assert analysis["uses"].startswith("docker://ghcr.io/ossf/scorecard-action@sha256:")
+    assert analysis["env"] == {
+        "INPUT_REPO_TOKEN": "${{ github.token }}",
+        "INPUT_FILE_MODE": "archive",
+        "INPUT_RESULTS_FILE": upload["with"]["sarif_file"],
+        "INPUT_RESULTS_FORMAT": "sarif",
+        "INPUT_PUBLISH_RESULTS": "false",
+    }
+    assert upload["uses"].startswith("github/codeql-action/upload-sarif@")
 
 
 def test_testpypi_workflow_uses_trusted_publishing() -> None:

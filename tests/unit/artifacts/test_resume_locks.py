@@ -77,7 +77,10 @@ def test_process_start_identity_handles_spaces_and_parentheses_in_command() -> N
     fields_after_command = ["S", *(str(index) for index in range(4, 23))]
     stat_content = f"100 (provider (worker) cli) {' '.join(fields_after_command)}"
 
-    with patch("builtins.open", mock_open(read_data=stat_content)):
+    with (
+        patch.object(process_identity, "platform", "linux"),
+        patch("builtins.open", mock_open(read_data=stat_content)),
+    ):
         identity = process_identity.process_start_identity(100)
 
     assert identity == "22"

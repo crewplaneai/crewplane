@@ -126,7 +126,8 @@ rss_limit_mb = 2048
 # plugin tests. Job allowances cover dependency setup, cleanup, and uploads;
 # Linux also runs the short fuzz check, Windows runs installed-wheel acceptance.
 [tool.crewplane.validation.platforms.linux]
-test_seconds = 1500
+# Hosted Linux coverage runs can exhaust the previous 30-minute job limit.
+test_seconds = 2100
 job_overhead_seconds = 300
 local_workers = 2
 local_parallel_python = ["3.13", "3.14"]
