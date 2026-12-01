@@ -14,32 +14,32 @@ const packageVersion =
   process.env.CREWPLANE_VERSION || packageJson.crewplane.pythonPackageVersion;
 const DEFAULT_PYTHON = "3.13";
 // BEGIN GENERATED UV BOOTSTRAP METADATA
-const UV_VERSION = "0.13.9";
+const UV_VERSION = "0.13.10";
 const UV_RELEASE_BASE_URL = `https://github.com/astral-sh/uv/releases/download/${UV_VERSION}`;
 const UV_ARCHIVES = {
   "darwin:arm64": {
     target: "aarch64-apple-darwin",
-    sha256: "5aeca67f2283f75235de40d0bd9c0a5bbc5fce23b6d48b3bf9fa1b2db08382ca",
+    sha256: "e419bf07533bdbf48795fc793601c834dd79db57a8c49ce8e25cfe3a8639958d",
   },
   "darwin:x64": {
     target: "x86_64-apple-darwin",
-    sha256: "617a3211261b0fc739562f0071aa34e9739797c510208ede8e2977c30903d041",
+    sha256: "153e03197588204c04fc4c81cc4bafbfa4280222a385e4ee36a87aeec0ae63b4",
   },
   "linux:arm64:gnu": {
     target: "aarch64-unknown-linux-gnu",
-    sha256: "0797542018e541a9288855df555c8077eed06f7a47d206362030480e8ecc9f3d",
+    sha256: "14590f644805a6234ffe071154340669e38137f38e60aa9629690119704107d2",
   },
   "linux:arm64:musl": {
     target: "aarch64-unknown-linux-musl",
-    sha256: "37fbb7c5bc66cf99c12aa881949d216181e201dec449772c4329e56487d61179",
+    sha256: "68174084fe40b6300361c5b2038066120dc62c92920c22a0f31f6fc74b066b57",
   },
   "linux:x64:gnu": {
     target: "x86_64-unknown-linux-gnu",
-    sha256: "a7fbaff2b9a271d85c1bdb540941090fd1ce011797b4abeb48e4dcd39c2471d5",
+    sha256: "bf65ac1a0af10f92c522d91ac096c7c0a39657647b155577e7836c2cbbb4526c",
   },
   "linux:x64:musl": {
     target: "x86_64-unknown-linux-musl",
-    sha256: "58ccf5f1792b8a5a88d01bc910ea131a8b3db4a319a17ad5fad75e0845a3e271",
+    sha256: "5597970380083a340b7983af05a84824b4db1c62b7059c796935b7fd6dc95fd2",
   },
 };
 // END GENERATED UV BOOTSTRAP METADATA
