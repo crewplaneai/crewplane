@@ -99,7 +99,12 @@ class ValidationPolicy:
             for name, value in self.platforms.items()
         }
         limits = self.timeouts
-        linux_test_seconds = self.platform("linux").test_seconds
+        linux = self.platform("linux")
+        linux_test_seconds = linux.test_seconds
+        # The bootstrap check needs only runner setup and a local metadata check.
+        jobs["uv_bootstrap"] = math.ceil(
+            (limits.metadata_seconds + linux.job_overhead_seconds) / 60
+        )
         # Allow the test runner to terminate and reap children before the step ends.
         reap_seconds = max(limits.shutdown_seconds, limits.reap_seconds)
         jobs["linux_test"] = math.ceil(

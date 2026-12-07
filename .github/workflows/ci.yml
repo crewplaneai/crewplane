@@ -17,8 +17,25 @@ jobs:
   policy:
     uses: ./.github/workflows/validation-policy.yml
 
+  uv-bootstrap:
+    name: check uv bootstrap metadata
+    needs: policy
+    runs-on: ubuntu-latest
+    timeout-minutes: ${{ fromJSON(needs.policy.outputs.policy).job_minutes.uv_bootstrap }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          persist-credentials: false
+
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: "3.13"
+
+      - run: python scripts/update_uv_bootstrap.py check
+
   lint:
     name: lint
+    needs: uv-bootstrap
     runs-on: ubuntu-latest
     timeout-minutes: 10
     steps:
@@ -58,7 +75,7 @@ jobs:
 
   test:
     name: test (${{ matrix.python-version }})
-    needs: policy
+    needs: [policy, uv-bootstrap]
     runs-on: ubuntu-latest
     timeout-minutes: ${{ fromJSON(needs.policy.outputs.policy).job_minutes.linux }}
     strategy:
@@ -128,7 +145,7 @@ jobs:
 
   windows:
     name: windows (${{ matrix.python-version }})
-    needs: policy
+    needs: [policy, uv-bootstrap]
     runs-on: windows-latest
     timeout-minutes: ${{ fromJSON(needs.policy.outputs.policy).job_minutes.win32 }}
     strategy:

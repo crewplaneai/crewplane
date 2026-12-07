@@ -6,8 +6,19 @@ import pytest
 import yaml
 
 from tests.helpers.platforms import requires_posix
-from tests.unit.packaging.ci_workflow_support import workflow_step_run
+from tests.unit.packaging.ci_workflow_support import load_workflow, workflow_step_run
 from tests.unit.packaging.release_surfaces_support import read_text, write_executable
+
+
+def test_ci_checks_uv_bootstrap_metadata_before_installing_dependencies() -> None:
+    jobs = load_workflow("ci.yml")["jobs"]
+    assert any(
+        step.get("run") == "python scripts/update_uv_bootstrap.py check"
+        for step in jobs["uv-bootstrap"]["steps"]
+    )
+    for job in ("lint", "test", "windows"):
+        needs = jobs[job]["needs"]
+        assert "uv-bootstrap" in (needs if isinstance(needs, list) else [needs])
 
 
 def test_uv_update_follows_pull_request_ci_without_requiring_success() -> None:
