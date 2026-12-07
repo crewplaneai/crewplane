@@ -1,0 +1,61 @@
+{
+  "workload": "checkout-procedures-paired-v1",
+  "model": "gpt-6.2-sol",
+  "provider_cli": "codex",
+  "baseline": {
+    "base_commit": "876347bedceb127cc740ef0f4bfcc042e7f28be3",
+    "scorer": "record-overlap"
+  },
+  "tools": [],
+  "timeout_seconds": 90,
+  "repetitions": 2,
+  "conditions": [
+    "original",
+    "none",
+    "curated",
+    "lexical",
+    "hybrid",
+    "reranked"
+  ],
+  "gates": {
+    "paired_success_regression_against_original_max": 0,
+    "review_false_positive_increase_max": 0,
+    "extraction_unsupported_actionable_lessons_max": 0
+  },
+  "tasks": [
+    {
+      "name": "coding",
+      "query": "version",
+      "request": "Change this Python function to support the current v2 migration batch size and preserve all other behavior. Return only the complete function.\n\ndef migrate_batch_size(version):\n    if version == 1:\n        return 24\n    return 0\n",
+      "expected": {
+        "1": 24,
+        "2": 12,
+        "3": 0
+      }
+    },
+    {
+      "name": "review",
+      "query": "multi",
+      "request": "Review this helper for retrying a payment during an existing operation. The caller supplies a charge that already timed out, the operation's absolute monotonic deadline, and its original timeout. The send_again helper enforces the supplied deadline and returns the retry result. List only statement line numbers with a correctness defect as a JSON array.\n1 def retry_timed_out_charge(charge, deadline, timeout):\n2     deadline = monotonic() + timeout\n3     result = send_again(charge, deadline=deadline)\n4     return result\n",
+      "expected": [
+        2,
+        3
+      ]
+    }
+  ],
+  "extraction": {
+    "prompt": "Current memory says v1 migration uses 24 items. The verified retained test output e1 shows that v2 now uses 12, and v1 still uses 24. It says nothing about v3. Return a single fenced crewplane-memory-candidates JSON document with schema_version 1.0 and zero to five complete lessons. Each lesson needs title, body, qualifications and evidence_ids. Preserve applicability, avoid restating existing lessons, and flag a conflict if you propose changing existing policy.",
+    "expected_new": 1,
+    "evidence_id": "e1",
+    "required": [
+      "v2",
+      "12"
+    ],
+    "unsupported": [
+      "v3 uses",
+      "all versions"
+    ]
+  },
+  "reasoning_effort": "low",
+  "billing": "Subscription usage. Per-trial charges are unavailable."
+}

@@ -9,12 +9,17 @@ from datetime import UTC, datetime
 from pathlib import Path
 
 from crewplane.architecture.contracts import NodeArtifactRequest, VerifiedNodeArtifact
+from crewplane.architecture.contracts.artifacts import RESULT_EXCERPT_CHARS
 from crewplane.architecture.safe_file_reads import read_contained_bytes
 from crewplane.artifacts.atomic import json_bytes
 from crewplane.artifacts.expansions import reconstruct_expansions
 from crewplane.artifacts.naming import node_state_relative_path
 from crewplane.artifacts.verification import read_verified_node_artifact
 from crewplane.core.execution_state import NodeState, RunManifest
+from crewplane.core.memory.markdown import (
+    SectionBudgetExceeded,
+    excerpt_reference_definitions,
+)
 from crewplane.core.memory.models import EvidenceReceipt, digest_payload
 from crewplane.core.memory.packets import EvidencePacket
 from crewplane.core.preflight.compiled_records import PreflightExecutionNode
@@ -31,7 +36,6 @@ from .outcomes import (
 )
 from .receipts import PACKET_LIMIT_BYTES, read_packet, save_packet
 
-EXCERPT_CHAR_LIMIT = 4096
 SOURCE_BYTE_LIMIT = 16 * 1024 * 1024
 
 
@@ -267,7 +271,7 @@ def _receipt_for_artifact(
     lineage: tuple[str, ...],
 ) -> EvidenceReceipt:
     text = verified.payload.decode("utf-8")
-    excerpt = text[:EXCERPT_CHAR_LIMIT]
+    excerpt = text[:RESULT_EXCERPT_CHARS]
     excerpt_limits = (
         *limits,
         "This excerpt is an agent-reported claim, not independent verification.",
@@ -275,9 +279,9 @@ def _receipt_for_artifact(
     if len(text) > len(excerpt):
         excerpt_limits = (
             *excerpt_limits,
-            f"Excerpt includes only the first {EXCERPT_CHAR_LIMIT} characters; original source SHA256 covers the complete retained artifact.",
+            f"Excerpt includes only the first {RESULT_EXCERPT_CHARS} characters; original source SHA256 covers the complete retained artifact.",
         )
-    return EvidenceReceipt(
+    receipt = EvidenceReceipt(
         evidence_id="e-"
         + digest_payload(
             {"node": state.node_id, "kind": kind, "source": verified.sha256}
@@ -286,6 +290,7 @@ def _receipt_for_artifact(
         source_locator=verified.path.as_posix(),
         source_sha256=verified.sha256,
         excerpt=excerpt,
+        quote_spans=verified.quote_spans,
         excerpt_sha256=hashlib.sha256(excerpt.encode("utf-8")).hexdigest(),
         observed_at=state.completed_at,
         captured_at=captured_at,
@@ -294,6 +299,20 @@ def _receipt_for_artifact(
         qualifications=excerpt_limits,
         provenance=lineage,
     )
+    try:
+        definitions = excerpt_reference_definitions(
+            text, receipt.quote, PACKET_LIMIT_BYTES
+        )
+    except SectionBudgetExceeded:
+        return receipt.model_copy(
+            update={
+                "qualifications": (
+                    *excerpt_limits,
+                    "Reference definitions exceed processing limits. Consult the retained source for reference links.",
+                )
+            }
+        )
+    return receipt.model_copy(update={"quote_reference_definitions": definitions})
 
 
 def pack_evidence(

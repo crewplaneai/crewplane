@@ -87,7 +87,9 @@ def workspace_cache_root(cache_root: str | None) -> Path:
         return Path(cache_root).expanduser()
     if platform.system() == "Darwin":
         return Path.home() / "Library" / "Caches" / "crewplane"
-    base = Path(os.environ.get("XDG_CACHE_HOME", Path.home() / ".cache"))
+    base = Path(os.environ.get("XDG_CACHE_HOME", ""))
+    if not base.is_absolute():
+        base = Path.home() / ".cache"
     return base / "crewplane"
 
 

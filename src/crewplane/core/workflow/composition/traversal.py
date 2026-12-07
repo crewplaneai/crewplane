@@ -63,7 +63,9 @@ class WorkflowComposer:
         self._foreach_templates: dict[str, ComposedForeach] = {}
         self._active_foreach: str | None = None
 
-    def compose(self, path: Path) -> ComposedWorkflowDocument:
+    def compose(
+        self, path: Path, project_memory: bool = False
+    ) -> ComposedWorkflowDocument:
         """Return a composed payload and collected source metadata.
 
         Resolve the root against the working directory; imported and foreach
@@ -89,7 +91,7 @@ class WorkflowComposer:
             inherited_params={},
             bound_inputs={},
             inherited_implicit_worktree_selector=None,
-            inherited_memory=False,
+            inherited_memory=project_memory,
             import_stack=(),
         )
         return self._build_document(root_workflow, composition)

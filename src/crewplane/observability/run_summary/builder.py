@@ -2,6 +2,7 @@ from __future__ import annotations
 
 from dataclasses import replace
 from math import isfinite
+from pathlib import Path
 
 from crewplane.architecture.contracts import NodeArtifactRequest
 from crewplane.architecture.ports import RunSummaryArtifactReaderPort
@@ -37,6 +38,7 @@ def build_run_summary(
     summary_facts: RunSummaryFacts | None = None,
     token_aggregates: TokenAggregates | None = None,
     node_requests: tuple[NodeArtifactRequest, ...] = (),
+    summary_path: Path | None = None,
 ) -> RunSummary:
     """Build a durable run summary from artifacts, events, and the latest snapshot."""
 
@@ -84,7 +86,9 @@ def build_run_summary(
         ),
         artifact_references=artifact_reference_summaries(snapshot),
         event_log_path=artifact_store.get_run_event_log_path(),
-        summary_path=artifact_store.get_run_summary_path(),
+        summary_path=summary_path
+        if summary_path is not None
+        else artifact_store.get_run_summary_path(),
         provider_token_aggregates=exact_token_aggregates.provider,
         node_token_aggregates=node_token_summaries(exact_token_aggregates, outcomes),
         unattributed_node_tokens=exact_token_aggregates.unattributed,

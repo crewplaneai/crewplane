@@ -162,7 +162,13 @@ def assert_workspace_e2e_artifacts(run_dir: Path, workspace_git: IsolatedGit) ->
     assert isinstance(result, dict)
     result_commit = result["result_commit"]
     assert isinstance(result_commit, str)
+
     project_root = run_dir.parents[2]
+    assert workspace_git.run_text(
+        project_root, "rev-parse", f"{result_commit}:.crewplane/memory/MEMORY.md"
+    ) == workspace_git.run_text(
+        project_root, "rev-parse", "HEAD:.crewplane/memory/MEMORY.md"
+    )
     assert (
         workspace_git.run_text(
             project_root, "cat-file", "-p", f"{result_commit}:src/app.txt"

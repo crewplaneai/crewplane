@@ -29,9 +29,10 @@ generated files intended for inspection or downstream handoff.
   preflight/
     fingerprint.key
   locks/
-  memory/                 # only after explicit memory init
-    store.json
-    store.lock
+  memory/
+    MEMORY.md
+  cache/
+    memory-index.sqlite3
   execution-stages/
   execution-results/
 ```
@@ -76,7 +77,6 @@ manifests/completion.json
 manifests/memory/evidence.json
 manifests/memory/extraction.lock
 manifests/memory/extraction.json
-manifests/memory/candidates.json
 manifests/nodes/*.json
 manifests/review-checkpoints/*.json
 <node-id>/logs/<provider>/*.log
@@ -159,61 +159,49 @@ config snapshots, and the `workflow_signature`.
 Runtime execution consumes compiled preflight artifacts and same-process secret
 handles. It does not re-read original `{{file:...}}` source paths.
 
-## Project Memory Records
+For memory-enabled workflows, `preflight/execution-plan.json` has a separate
+16 MiB limit, even when project memory is empty or learning is disabled.
+If the plan exceeds the limit, reduce the workflow or recalled memory.
 
-`.crewplane/memory/store.json` contains records with immutable lesson revisions,
-retained evidence and proposal identities, dispositions, acceptance metadata, and
-one current accepted pointer per record. `store.lock` is a persistent advisory
-lock; normal release never unlinks or replaces it. Only `memory init` creates
-these files. The mutable memory directory is excluded from source capture and
-file-token access, including aliases and allowlisted attempts.
+## Project memory
 
-The store uses the shared schema version. Its actual serialized size is limited
-to 16 MiB; each record including retained revisions is limited to 32 KiB. Invalid
-or oversized state is rejected, not trimmed. See
-[Project memory](../guides/project-memory.md#retry-extraction-and-handle-failures)
-for uncertain publication and initialization handling.
+Crewplane discovers UTF-8 `.md` files under `.crewplane/memory/`, including
+nested topic files. Files must be regular files with one link; symbolic and
+hard links are not supported. Path components must be safe relative names: they
+cannot end in a dot or space, use Windows device names, or contain control
+characters or `< > : " \ | ? *`. Components beginning with `.`, `~`, or `#`,
+or ending with `~` or `#`, are excluded. Names containing `secret`, `token`,
+`password`, `passwd`, `api_key`, `api-key`, `apikey`, `credential`, or `private`
+are excluded, without regard to case.
 
-For enabled workflows, `preflight/memory-selection.json` records query
-contributions/exclusions, effective limits, policy revisions, selected
-record/revision/content/evidence identities, exact rendered context, rendered
-size, and omission explanations. It is present even for no-match/no-fit results;
-disabled workflows do not write it. The execution plan contains the corresponding
-typed selections, including frozen child templates. Plan/receipt disagreement
-blocks execution or reuse rather than consulting the current store for repair.
+Names with a dot-separated component matching `backup`, `backups`, `cache`,
+`reports`, `execution-results`, `execution-stages`, `archive`, `archives`,
+`operations`, `tmp`, `temp`, `drafts`, `bak`, `swp`, or `orig` are excluded,
+without regard to case. `summary.md` and `memory-learning.md` are also excluded.
+A disallowed directory excludes its contents. See [project memory](../guides/project-memory.md)
+for editing and recovery.
 
-For executed memory-enabled workflows, `manifests/completion.json` records
-completion facts when available, including in recall-only mode. This execution
-receipt binds the run/plan identity and outcome
-to confirmed manifest commit, cleanup, release by that execution-lock handle,
-and result display. Explicit extraction requires matching, safe completion
-evidence; a terminal manifest or an absent lock alone is insufficient. Missing,
-invalid, or unconfirmed completion evidence fails closed. This is not a learning
-receipt and does not change the parent terminal manifest. Failure to retain it
-skips automatic learning without changing the parent outcome.
-
-Post-run learning writes auxiliary files under the completed parent's
-`manifests/memory/`, separate from its immutable terminal outcome:
-
-- `evidence.json`: the bounded host packet, retained source/excerpt identities,
-  outcome limitations, provenance, and omissions; serialized size at most 64 KiB.
-- `extraction.json`: separate provider-execution, candidate-validation, and import
-  status, packet identity, and extraction-run reference.
-- `extraction.lock`: persistent per-parent attempt lock. Only its active owner
-  may publish extraction status; concurrent extraction commands are rejected
-  before reading or replacing another attempt's cleanup proof.
-- `candidates.json`: validated proposals and imported candidate identities.
-
-The extraction run has its own normal plan, manifests, results, and usage records.
-A node named `memory` still uses its ordinary stage/node-manifest paths; it does
-not collide with this reserved auxiliary directory. These records can contain
-sensitive task/output content. Forgetting a store record does not erase them.
+| Location | Contents |
+| --- | --- |
+| `.crewplane/memory/MEMORY.md` and allowed topic Markdown | Current editable project lessons |
+| `.crewplane/cache/memory-index.sqlite3` | Disposable derived search data |
+| `.crewplane/execution-stages/<run>/preflight/` | Frozen context, source fingerprints and selection receipts |
+| `.crewplane/execution-stages/<run>/manifests/completion.json` | Completion evidence |
+| `.crewplane/execution-stages/<run>/manifests/memory/` | Retained evidence and extraction attempt bookkeeping |
+| `.crewplane/execution-stages/<run>/logs/summary.md` | Execution summary, complete proposals and their dispositions |
+| `.crewplane/execution-results/<run>/memory-learning.json` | Structured per-run learning outcome and delivery counts |
+| `.crewplane/execution-results/<run>/memory-write.json` | Expected and observed canonical publication fingerprints |
 
 ## Manifests
 
 Run and node manifests record status, artifact descriptors, workflow identity,
 `workflow_signature`, resumed nodes, the source of reused review checkpoints,
 and Workspace descriptors when applicable.
+
+For memory-enabled nodes, a result or findings descriptor can include `quote_spans`.
+Each pair gives the start and exclusive end in Unicode characters within the verified excerpt.
+Crewplane uses these ranges to quote provider text, attribution, and file links in a lesson.
+The learning receipt keeps the original excerpt and its digest.
 
 Terminal fields in `manifests/run.json` depend on the run status. Failed and
 cancelled runs include a nonblank reason, while successful runs include neither

@@ -3,7 +3,9 @@ from __future__ import annotations
 import json
 import shutil
 import sys
+import tarfile
 from pathlib import Path
+from zipfile import ZipFile
 
 from .artifact_layout import release_artifact_layout
 from .plugins import release_plugins
@@ -276,11 +278,44 @@ def package_build(root: Path, runner: CommandRunner) -> None:
     build_python_artifacts(context, runner)
 
 
+def verify_memory_release_profile(context: ReleaseContext) -> None:
+    resource = "crewplane/resources/memory/release-profile.json"
+    source = context.root / "src" / resource
+    try:
+        expected = source.read_bytes()
+    except FileNotFoundError as error:
+        raise ReleaseError(
+            "The authenticated memory release profile is missing from the checkout."
+        ) from error
+
+    dist = context.root / "dist"
+    with (
+        ZipFile(dist / context.wheel_filename) as wheel,
+        tarfile.open(dist / context.sdist_filename, "r:gz") as sdist,
+    ):
+        sdist_root = context.sdist_filename.removesuffix(".tar.gz")
+        try:
+            wheel_profile = wheel.read(resource)
+            sdist_profile = sdist.extractfile(f"{sdist_root}/src/{resource}")
+        except KeyError as error:
+            raise ReleaseError(
+                f"A release archive is missing the memory release profile: {error}"
+            ) from error
+        if sdist_profile is None:
+            raise ReleaseError("The sdist memory release profile must be a file.")
+        with sdist_profile:
+            if wheel_profile != expected or sdist_profile.read() != expected:
+                raise ReleaseError(
+                    "The memory release profile in the wheel and sdist must match the checkout."
+                )
+
+
 def package_check(root: Path, runner: CommandRunner) -> None:
     context = read_release_context(root)
     manifest = None
     fail_if_generated_metadata_stale(context, manifest)
     build_python_artifacts(context, runner)
+    verify_memory_release_profile(context)
     run_twine_check(context, runner)
     sdist = context.root / "dist" / context.sdist_filename
     formula_sha = first_formula_sha(context)

@@ -38,6 +38,7 @@ from crewplane.runtime.workspace.branch_export import (
 )
 
 from .branch_export_output import print_branch_export_verifications
+from .context import preview_execution_plan
 
 
 @dataclass(frozen=True)
@@ -110,7 +111,7 @@ def build_resume_plan(
         workflow_name=preview.workflow_name,
         workflow_signature=preview.workflow_signature,
     )
-    validation_plan = _preview_plan_for_validation(preview, project_root)
+    validation_plan = preview_execution_plan(preview, project_root, state_dir)
     return artifact_valid_history_plan(
         workflow_identity,
         records,
@@ -192,21 +193,6 @@ def print_dry_run_resume_advisory(
         console.print(
             "Resume advisory: non-binding because sensitive fingerprints are ephemeral."
         )
-
-
-def _preview_plan_for_validation(
-    preview: PreflightCompilationPreview,
-    project_root: Path,
-) -> PreflightExecutionPlan:
-    return PreflightExecutionPlan.from_preview(
-        preview=preview,
-        run_id="dry-run",
-        run_key_name="dry-run",
-        project_root=project_root.as_posix(),
-        context_root=".",
-        manifest_root="./manifests",
-        created_at=datetime.now(),
-    )
 
 
 def _branch_export_verification_failed(

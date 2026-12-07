@@ -42,7 +42,9 @@ class CapturedStream:
     def __init__(self, max_memory_bytes: int = MAX_CAPTURE_MEMORY_BYTES) -> None:
         if max_memory_bytes < 0:
             raise ValueError("max_memory_bytes must be nonnegative")
-        descriptor, raw_path = tempfile.mkstemp()
+        descriptor, raw_path = tempfile.mkstemp(
+            dir=Path(tempfile.gettempdir()).resolve()
+        )
         handle: BinaryIO | None = None
         try:
             self._path = Path(raw_path)

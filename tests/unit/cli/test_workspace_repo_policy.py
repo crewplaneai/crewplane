@@ -2,6 +2,7 @@ from __future__ import annotations
 
 from dataclasses import replace
 from pathlib import Path
+from unittest.mock import Mock
 
 import pytest
 
@@ -537,3 +538,38 @@ def test_workspace_source_policy_allows_harmless_tracked_attributes(
 
 def has_disable_workspace_remediation(error: str) -> bool:
     return "settings.workspace.enabled: false" in error
+
+
+@pytest.mark.parametrize(
+    "path,mode,allowed",
+    [
+        ("memory/topics/entry.md", "100644", True),
+        ("memory/MEMORY.md", "100755", True),
+        ("memory/symlink.md", "120000", False),
+        ("memory/.write.tmp.md", "100644", False),
+        ("cache/memory-index.sqlite3-shm", "100644", False),
+        ("cache/.memory-index-ab12cd_3.tmp", "100644", False),
+        ("cache/.memory-index-ab12cd_3.tmp-journal", "100644", False),
+        ("cache/.memory-index-not-a-repair.tmp", "100644", True),
+    ],
+)
+def test_nested_source_allows_only_regular_canonical_memory(
+    monkeypatch, tmp_path, path, mode, allowed
+):
+    context = replace(git_source_context(tmp_path), project_root_relative_path="app")
+    monkeypatch.setattr(
+        workspace_repo_policy,
+        "git_zero_records",
+        Mock(return_value=(f"{mode} blob a\tapp/.crewplane/{path}",)),
+    )
+    monkeypatch.setattr(
+        workspace_repo_policy, "git_path_exists", Mock(return_value=False)
+    )
+    monkeypatch.setattr(
+        workspace_repo_policy,
+        "validate_byte_transforming_attributes",
+        Mock(return_value=None),
+    )
+    builder = policy.WorkspacePolicyBuilder()
+    workspace_repo_policy.validate_source_tree(context, builder)
+    assert bool(builder.errors) is not allowed

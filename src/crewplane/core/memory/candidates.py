@@ -14,15 +14,14 @@ class LessonProposal(FrozenModel):
     tags: tuple[str, ...] = ()
     qualifications: tuple[str, ...] = ()
     evidence_ids: tuple[str, ...] = ()
-    corrects_record: str | None = None
-    expected_accepted_revision: str | None = None
+    conflicts_with_current_memory: bool = False
 
     @model_validator(mode="after")
-    def validate_correction(self) -> LessonProposal:
-        if (self.corrects_record is None) != (self.expected_accepted_revision is None):
-            raise ValueError(
-                "A correction requires both record and accepted-revision identities."
-            )
+    def validate_content(self) -> LessonProposal:
+        if not self.title.strip() or "\n" in self.title or not self.body.strip():
+            raise ValueError("A lesson requires a one-line title and a complete body.")
+        if any(not value.strip() for value in (*self.tags, *self.qualifications)):
+            raise ValueError("Empty scope or topic.")
         if len(set(self.evidence_ids)) != len(self.evidence_ids):
             raise ValueError("Evidence IDs must be unique.")
         return self

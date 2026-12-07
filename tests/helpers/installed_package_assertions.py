@@ -91,6 +91,19 @@ def smoke(
     assert plugin_origin.is_relative_to(Path(installed["prefix"]).resolve()), (
         plugin_origin
     )
+    probe = project / "core_only_probe.py"
+    shutil.copyfile(FIXTURES / probe.name, probe)
+    receipt = run(
+        [str(python), str(probe), str(project / "core-only"), "core"], project, env
+    )
+    (diagnostics / "core-only.json").write_text(receipt, encoding="utf-8")
+    profile = checkout / "src/crewplane/resources/memory/release-profile.json"
+    expected_profile = (
+        hashlib.sha256(profile.read_bytes()).hexdigest()
+        if profile.is_file()
+        else "missing"
+    )
+    assert json.loads(receipt)["release_profile_sha256"] == expected_profile
     run([str(cli), "--help"], project, env)
     assert (
         run([str(cli), "--version"], project, env).strip()

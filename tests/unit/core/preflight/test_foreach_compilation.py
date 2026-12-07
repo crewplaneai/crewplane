@@ -124,6 +124,28 @@ def test_sources_without_foreach_are_reused() -> None:
     )
 
 
+def test_positional_foreach_templates_are_used_for_compilation(tmp_path: Path) -> None:
+    path = copy_foreach_fixture(tmp_path)
+    loaded = load_workflow_source_for_preflight(path, tmp_path)
+    source = PreflightWorkflowSource(
+        loaded.workflow,
+        loaded.workflow_content,
+        loaded.composed_workflow,
+        loaded.referenced_workflows,
+        loaded.node_source_paths,
+        loaded.node_source_spans,
+        loaded.prompt_segment_spans,
+        loaded.root_workflow_path,
+        loaded.foreach_templates,
+    )
+
+    compiled = compilation_source(source, foreach_config())
+
+    assert not compiled.project_memory_enabled
+    child_ids = {node.payload.id for node in loaded.foreach_templates["chunks"].nodes}
+    assert child_ids <= {node.id for node in compiled.workflow.nodes}
+
+
 @pytest.mark.parametrize(
     "parent_trees, parent_selector, child_selector, implicit_selector, expected_parent, expected_child",
     [

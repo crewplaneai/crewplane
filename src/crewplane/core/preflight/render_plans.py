@@ -3,6 +3,7 @@ from __future__ import annotations
 from collections.abc import Iterator
 from dataclasses import dataclass
 
+from crewplane.core.memory.policy import within_compilation_deadline
 from crewplane.core.prompt_segments import PromptSegment, PromptSegmentRole
 from crewplane.core.workflow.keywords import ProviderRole
 from crewplane.core.workflow.models import WorkflowNode, WorkflowPlan
@@ -43,10 +44,12 @@ def apply_file_policy(
     options: PreflightCompileOptions,
     state: CompileState,
 ) -> None:
-    for node in workflow.nodes:
+    for node in within_compilation_deadline(workflow.nodes, options.memory_deadline):
         if node.mode == "input" and node.id not in options.item_input_ids:
             resolve_input_source(workflow, node, options, state)
-    for occurrence in iter_render_token_occurrences(workflow):
+    for occurrence in within_compilation_deadline(
+        iter_render_token_occurrences(workflow), options.memory_deadline
+    ):
         if occurrence.reference.kind != "file":
             continue
         if try_resolve_terminal_file_reference(
@@ -217,7 +220,9 @@ def apply_static_value_policy(
     options: PreflightCompileOptions,
     state: CompileState,
 ) -> None:
-    for occurrence in iter_render_token_occurrences(workflow):
+    for occurrence in within_compilation_deadline(
+        iter_render_token_occurrences(workflow), options.memory_deadline
+    ):
         if occurrence.reference.kind != token_kind:
             continue
         resolve_static_value_reference(
@@ -302,6 +307,10 @@ def append_segment_fragments(
             continue
         reference = occurrence.reference
         if reference.start > cursor:
+            state.literal_sources[node.id, target_role.value, len(fragments)] = (
+                segment_index,
+                cursor,
+            )
             fragments.append(
                 Fragment(
                     fragment_index=len(fragments),
@@ -321,6 +330,10 @@ def append_segment_fragments(
         cursor = reference.end
 
     if cursor < len(segment.content):
+        state.literal_sources[node.id, target_role.value, len(fragments)] = (
+            segment_index,
+            cursor,
+        )
         fragments.append(
             Fragment(
                 fragment_index=len(fragments),

@@ -38,6 +38,7 @@ from .atomic import (
     atomic_write_text,
 )
 from .directory_manager import DirectoryManager
+from .memory.selections import execution_plan_bytes
 from .naming import (
     build_stage_directory_name,
     node_state_relative_path,
@@ -242,7 +243,7 @@ class OutputManager:
         plan_path = self._preflight_artifact_path(
             preflight_plan_relative_path().relative_to("preflight").as_posix()
         )
-        return atomic_write_text(plan_path, pretty_sorted_json(plan) + "\n")
+        return atomic_write_bytes(plan_path, execution_plan_bytes(plan))
 
     def write_preflight_static_file(self, content_ref: str, payload: bytes) -> Path:
         path = self._preflight_artifact_path(content_ref)

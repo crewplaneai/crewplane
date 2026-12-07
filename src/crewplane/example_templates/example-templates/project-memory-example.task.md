@@ -1,7 +1,7 @@
 ---
 schema_version: "__SCHEMA_VERSION__"
 name: Project Memory Example
-description: Review a feature brief with frozen accepted lessons and explicitly opt out the final handoff.
+description: Review a feature brief with frozen Markdown lessons and explicitly opt out the final handoff.
 memory: true
 nodes:
   - id: brief
@@ -23,8 +23,11 @@ nodes:
     providers: [codex]
 ---
 
-<!-- Before validation: run crewplane memory init, configure codex and claude,
-     and set settings.memory.extractor to a configured agent (or learn: false).
+<!-- Run crewplane memory init and configure codex and claude before validation.
+     The assess node's first executor, codex, extracts compatible lessons for automatic saving.
+     Set settings.memory.learn to false for recall only. See
+     https://github.com/crewplaneai/crewplane/blob/master/docs/guides/project-memory.md
+     for setup and offline preparation.
      Replace the sample brief with the current task. -->
 
 ## assess
