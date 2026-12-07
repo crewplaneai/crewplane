@@ -4,6 +4,10 @@ All notable user-facing changes are recorded here.
 
 ## [Unreleased]
 
+### Fixed
+
+- Fixed an intermittent failure when Homebrew builds Crewplane from source.
+
 ## [0.4.4] - 2026-12-06
 
 ### Changed

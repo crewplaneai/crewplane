@@ -39,6 +39,16 @@ class Crewplane < Formula
     sha256 "ab4c4ec93cc4a4e7815fa759906e05e6bb3f2fbd92ea0f897288c6a43efd15b3"
   end
 
+  resource "cython" do
+    url "https://files.pythonhosted.org/packages/27/c1/b51acd1bb1f807c6a8b7ac3b2f1cd9b65bdea8a54daa4423e4bd4060c66d/cython-3.3.2-py3-none-any.whl"
+    sha256 "93ebae3f7d1cd0ce5e49cdc8df2e83c54596fe2f1971767738efb78f43e4032b"
+  end
+
+  resource "setuptools" do
+    url "https://files.pythonhosted.org/packages/ef/55/6dc6d6bb953bdfc52519a0059592c52b6e3b8ad51cf8256dffceb55b0610/setuptools-84.2.1-py3-none-any.whl"
+    sha256 "ca140b45d5325a9478f880e351484f62fef15f336462e449ca0c03c873d589c2"
+  end
+
   resource "annotated-doc" do
     url "https://files.pythonhosted.org/packages/57/ba/046ceea27344560984e26a590f90bc7f4a75b06701f653222458922b558c/annotated_doc-0.0.4.tar.gz"
     sha256 "fbcda96e87e9c92ad167c2e53839e57503ecfda18804ea28102353485033faa4"
@@ -150,17 +160,28 @@ class Crewplane < Formula
       pathspec
       pluggy
       trove-classifiers
+      cython
+      setuptools
     ]
 
     venv = virtualenv_create(libexec, python3)
     venv.pip_install build_resources.map { |resource_name| resource(resource_name) }
-    venv.pip_install resources.reject { |resource| build_resources.include?(resource.name) }
+    # Use the pinned wheels so PyYAML's build does not compile Cython itself.
+    venv.pip_install resource("pyyaml"), build_isolation: false
+    installed_resources = build_resources + ["pyyaml"]
+    venv.pip_install resources.reject { |resource| installed_resources.include?(resource.name) }
     venv.pip_install buildpath/"plugins/crewplane-ollama", build_isolation: false
     venv.pip_install_and_link buildpath, build_isolation: false
   end
 
   test do
     assert_match "Usage", shell_output("#{bin}/crewplane --help")
-    system libexec/"bin/python", "-c", "from crewplane_ollama import OLLAMA; assert OLLAMA.provider_kind == 'ollama'"
+    system libexec/"bin/python", "-c", <<~PYTHON
+      import yaml
+      from crewplane_ollama import OLLAMA
+
+      assert OLLAMA.provider_kind == "ollama"
+      assert yaml.load("value: 42", Loader=yaml.CSafeLoader) == {"value": 42}
+    PYTHON
   end
 end
