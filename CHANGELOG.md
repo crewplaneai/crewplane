@@ -4,6 +4,8 @@ All notable user-facing changes are recorded here.
 
 ## [Unreleased]
 
+## [0.4.4] - 2026-12-06
+
 ### Changed
 
 - Find the nearest Crewplane project from descendant directories for validation, runs, and workspace cleanup.
