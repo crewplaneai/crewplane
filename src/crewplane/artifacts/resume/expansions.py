@@ -9,7 +9,7 @@ from crewplane.core.preflight.foreach.reconstruction import apply_expansion
 from crewplane.core.preflight.models import PreflightExecutionPlan
 from crewplane.core.preflight.serialization import canonical_json_bytes
 
-from ..expansions import load_expansion, verify_caller_artifacts
+from ..expansions import ExpansionReader, verify_caller_artifacts
 
 if TYPE_CHECKING:
     from .validation import ValidatedResumeFrontier
@@ -20,13 +20,14 @@ def hydrate_expansions(
     plan: PreflightExecutionPlan,
     output: ArtifactStorePort,
 ) -> PreflightExecutionPlan:
+    reader = ExpansionReader(frontier.source.run_dir)
     for group_id, selected in frontier.expansion_batches.items():
         template = next(
             template
             for template in plan.foreach_templates
             if template.group_id == group_id
         )
-        batch, items = load_expansion(plan, template, frontier.source.run_dir)
+        batch, items = reader.load(plan, template)
         if batch != selected:
             raise ValueError(
                 f"Selected expansion '{group_id}' changed before hydration"

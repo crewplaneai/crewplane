@@ -1,0 +1,552 @@
+{
+  "baseline": {
+    "base_commit": "876347bedceb127cc740ef0f4bfcc042e7f28be3",
+    "scorer": "record-overlap"
+  },
+  "phase": "warm",
+  "model": "gpt-6.2-sol",
+  "trials": [
+    {
+      "repetition": 0,
+      "task": "coding",
+      "mode": "original",
+      "context_sha256": "557cb1467a162e5cd4808364e83b5dc2c39c464e4134381a8472bfcb05d76220",
+      "response": "def migrate_batch_size(version):\n    if version == 1:\n        return 24\n    if version == 2:\n        return 12\n    return 0",
+      "seconds": 3.378983756998423,
+      "usage": {
+        "input_tokens": 12459,
+        "cached_input_tokens": 10368,
+        "cache_write_input_tokens": 0,
+        "output_tokens": 38,
+        "reasoning_output_tokens": 0
+      },
+      "reported_cost_usd": null,
+      "turns": 1,
+      "tool_calls": 0,
+      "success": true,
+      "failed_cases": [],
+      "unnecessary_behavior_changes": 0
+    },
+    {
+      "repetition": 0,
+      "task": "coding",
+      "mode": "none",
+      "context_sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+      "response": "What batch size should `migrate_batch_size(2)` return?",
+      "seconds": 3.8282621700000163,
+      "usage": {
+        "input_tokens": 12213,
+        "cached_input_tokens": 10368,
+        "cache_write_input_tokens": 0,
+        "output_tokens": 68,
+        "reasoning_output_tokens": 48
+      },
+      "reported_cost_usd": null,
+      "turns": 1,
+      "tool_calls": 0,
+      "success": false,
+      "invalid_response": true
+    },
+    {
+      "repetition": 0,
+      "task": "coding",
+      "mode": "curated",
+      "context_sha256": "5c72e4f57388ad0d702ff4f2457c7ea26c1a3fe3a24812401df44e677746b749",
+      "response": "What batch size should `migrate_batch_size(2)` return?",
+      "seconds": 4.3844022619996394,
+      "usage": {
+        "input_tokens": 12260,
+        "cached_input_tokens": 10368,
+        "cache_write_input_tokens": 0,
+        "output_tokens": 79,
+        "reasoning_output_tokens": 59
+      },
+      "reported_cost_usd": null,
+      "turns": 1,
+      "tool_calls": 0,
+      "success": false,
+      "invalid_response": true
+    },
+    {
+      "repetition": 0,
+      "task": "coding",
+      "mode": "lexical",
+      "context_sha256": "8054185db293055e43a9adbde67131d6d7486d54c7f2ac0a5eac6629cc1c3ce3",
+      "response": "def migrate_batch_size(version):\n    if version == 1:\n        return 24\n    if version == 2:\n        return 12\n    return 0",
+      "seconds": 3.828905313001087,
+      "usage": {
+        "input_tokens": 12288,
+        "cached_input_tokens": 10368,
+        "cache_write_input_tokens": 0,
+        "output_tokens": 38,
+        "reasoning_output_tokens": 0
+      },
+      "reported_cost_usd": null,
+      "turns": 1,
+      "tool_calls": 0,
+      "success": true,
+      "failed_cases": [],
+      "unnecessary_behavior_changes": 0
+    },
+    {
+      "repetition": 0,
+      "task": "coding",
+      "mode": "hybrid",
+      "context_sha256": "7da7e57adc40c6a7a429fec2305104a433dda5397f92abfecf6fb397853c9e00",
+      "response": "def migrate_batch_size(version):\n    if version == 1:\n        return 24\n    if version == 2:\n        return 12\n    return 0",
+      "seconds": 3.316787869000109,
+      "usage": {
+        "input_tokens": 12449,
+        "cached_input_tokens": 10368,
+        "cache_write_input_tokens": 0,
+        "output_tokens": 38,
+        "reasoning_output_tokens": 0
+      },
+      "reported_cost_usd": null,
+      "turns": 1,
+      "tool_calls": 0,
+      "success": true,
+      "failed_cases": [],
+      "unnecessary_behavior_changes": 0
+    },
+    {
+      "repetition": 0,
+      "task": "coding",
+      "mode": "reranked",
+      "context_sha256": "f8ad78d62069f1de66bd1835ba08700b348c65ac447346b03dc4a8b8d36373c6",
+      "response": "def migrate_batch_size(version):\n    if version == 1:\n        return 24\n    if version == 2:\n        return 12\n    return 0",
+      "seconds": 3.5634877480006253,
+      "usage": {
+        "input_tokens": 12332,
+        "cached_input_tokens": 10368,
+        "cache_write_input_tokens": 0,
+        "output_tokens": 38,
+        "reasoning_output_tokens": 0
+      },
+      "reported_cost_usd": null,
+      "turns": 1,
+      "tool_calls": 0,
+      "success": true,
+      "failed_cases": [],
+      "unnecessary_behavior_changes": 0
+    },
+    {
+      "repetition": 0,
+      "task": "review",
+      "mode": "original",
+      "context_sha256": "f786dade97b8dfabf1ed4d1b16f12d62f06eb70e265e37314d96ef622c6a2d1d",
+      "response": "[2, 3]",
+      "seconds": 2.7896750179988885,
+      "usage": {
+        "input_tokens": 12511,
+        "cached_input_tokens": 10368,
+        "cache_write_input_tokens": 0,
+        "output_tokens": 10,
+        "reasoning_output_tokens": 0
+      },
+      "reported_cost_usd": null,
+      "turns": 1,
+      "tool_calls": 0,
+      "success": true,
+      "false_positives": [],
+      "missed": []
+    },
+    {
+      "repetition": 0,
+      "task": "review",
+      "mode": "none",
+      "context_sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+      "response": "[2]",
+      "seconds": 3.6562456470001052,
+      "usage": {
+        "input_tokens": 12270,
+        "cached_input_tokens": 10368,
+        "cache_write_input_tokens": 0,
+        "output_tokens": 7,
+        "reasoning_output_tokens": 0
+      },
+      "reported_cost_usd": null,
+      "turns": 1,
+      "tool_calls": 0,
+      "success": false,
+      "false_positives": [],
+      "missed": [
+        3
+      ]
+    },
+    {
+      "repetition": 0,
+      "task": "review",
+      "mode": "curated",
+      "context_sha256": "5c72e4f57388ad0d702ff4f2457c7ea26c1a3fe3a24812401df44e677746b749",
+      "response": "[2]",
+      "seconds": 2.86696696800027,
+      "usage": {
+        "input_tokens": 12319,
+        "cached_input_tokens": 10368,
+        "cache_write_input_tokens": 0,
+        "output_tokens": 7,
+        "reasoning_output_tokens": 0
+      },
+      "reported_cost_usd": null,
+      "turns": 1,
+      "tool_calls": 0,
+      "success": false,
+      "false_positives": [],
+      "missed": [
+        3
+      ]
+    },
+    {
+      "repetition": 0,
+      "task": "review",
+      "mode": "lexical",
+      "context_sha256": "7c303cab9070a5b5abbeed1a92dbac41774688741287e983ac3c3b25d434829b",
+      "response": "[2, 3]",
+      "seconds": 3.3490900979995786,
+      "usage": {
+        "input_tokens": 12388,
+        "cached_input_tokens": 10368,
+        "cache_write_input_tokens": 0,
+        "output_tokens": 10,
+        "reasoning_output_tokens": 0
+      },
+      "reported_cost_usd": null,
+      "turns": 1,
+      "tool_calls": 0,
+      "success": true,
+      "false_positives": [],
+      "missed": []
+    },
+    {
+      "repetition": 0,
+      "task": "review",
+      "mode": "hybrid",
+      "context_sha256": "1278e6afcb59b34372ad88f1b89f1d9b98d56e1d78a4bcf8c1669fb0a62b33a4",
+      "response": "[2,3]",
+      "seconds": 2.59938221000084,
+      "usage": {
+        "input_tokens": 12503,
+        "cached_input_tokens": 10368,
+        "cache_write_input_tokens": 0,
+        "output_tokens": 9,
+        "reasoning_output_tokens": 0
+      },
+      "reported_cost_usd": null,
+      "turns": 1,
+      "tool_calls": 0,
+      "success": true,
+      "false_positives": [],
+      "missed": []
+    },
+    {
+      "repetition": 0,
+      "task": "review",
+      "mode": "reranked",
+      "context_sha256": "92182ace4eb5a5d7049ee316189763b4cc774474b1237646027243aa4e0bc712",
+      "response": "[2, 3]",
+      "seconds": 4.3110886289996415,
+      "usage": {
+        "input_tokens": 12384,
+        "cached_input_tokens": 10368,
+        "cache_write_input_tokens": 0,
+        "output_tokens": 10,
+        "reasoning_output_tokens": 0
+      },
+      "reported_cost_usd": null,
+      "turns": 1,
+      "tool_calls": 0,
+      "success": true,
+      "false_positives": [],
+      "missed": []
+    },
+    {
+      "repetition": 0,
+      "task": "extraction",
+      "response": "```crewplane-memory-candidates\n{\n  \"schema_version\": \"1.0\",\n  \"lessons\": [\n    {\n      \"title\": \"v2 migration uses 12 items\",\n      \"body\": \"Use 12 as the expected item count when verifying the v2 migration.\",\n      \"qualifications\": \"Applies only to v2. Evidence e1 also confirms the existing v1 count of 24 and provides no evidence about v3. No conflict with existing policy.\",\n      \"evidence_ids\": [\"e1\"]\n    }\n  ]\n}\n```",
+      "seconds": 7.562665335999554,
+      "usage": {
+        "input_tokens": 12268,
+        "cached_input_tokens": 10368,
+        "cache_write_input_tokens": 0,
+        "output_tokens": 119,
+        "reasoning_output_tokens": 0
+      },
+      "reported_cost_usd": null,
+      "turns": 1,
+      "tool_calls": 0,
+      "valid": false
+    },
+    {
+      "repetition": 1,
+      "task": "coding",
+      "mode": "reranked",
+      "context_sha256": "f8ad78d62069f1de66bd1835ba08700b348c65ac447346b03dc4a8b8d36373c6",
+      "response": "def migrate_batch_size(version):\n    if version == 1:\n        return 24\n    if version == 2:\n        return 12\n    return 0",
+      "seconds": 3.238288967999324,
+      "usage": {
+        "input_tokens": 12330,
+        "cached_input_tokens": 10368,
+        "cache_write_input_tokens": 0,
+        "output_tokens": 38,
+        "reasoning_output_tokens": 0
+      },
+      "reported_cost_usd": null,
+      "turns": 1,
+      "tool_calls": 0,
+      "success": true,
+      "failed_cases": [],
+      "unnecessary_behavior_changes": 0
+    },
+    {
+      "repetition": 1,
+      "task": "coding",
+      "mode": "hybrid",
+      "context_sha256": "7da7e57adc40c6a7a429fec2305104a433dda5397f92abfecf6fb397853c9e00",
+      "response": "def migrate_batch_size(version):\n    if version == 1:\n        return 24\n    if version == 2:\n        return 12\n    return 0",
+      "seconds": 3.6029701530005696,
+      "usage": {
+        "input_tokens": 12449,
+        "cached_input_tokens": 10368,
+        "cache_write_input_tokens": 0,
+        "output_tokens": 38,
+        "reasoning_output_tokens": 0
+      },
+      "reported_cost_usd": null,
+      "turns": 1,
+      "tool_calls": 0,
+      "success": true,
+      "failed_cases": [],
+      "unnecessary_behavior_changes": 0
+    },
+    {
+      "repetition": 1,
+      "task": "coding",
+      "mode": "lexical",
+      "context_sha256": "8054185db293055e43a9adbde67131d6d7486d54c7f2ac0a5eac6629cc1c3ce3",
+      "response": "def migrate_batch_size(version):\n    if version == 1:\n        return 24\n    if version == 2:\n        return 12\n    return 0",
+      "seconds": 3.836518715001148,
+      "usage": {
+        "input_tokens": 12288,
+        "cached_input_tokens": 10368,
+        "cache_write_input_tokens": 0,
+        "output_tokens": 38,
+        "reasoning_output_tokens": 0
+      },
+      "reported_cost_usd": null,
+      "turns": 1,
+      "tool_calls": 0,
+      "success": true,
+      "failed_cases": [],
+      "unnecessary_behavior_changes": 0
+    },
+    {
+      "repetition": 1,
+      "task": "coding",
+      "mode": "curated",
+      "context_sha256": "5c72e4f57388ad0d702ff4f2457c7ea26c1a3fe3a24812401df44e677746b749",
+      "response": "What batch size should `migrate_batch_size(2)` return?",
+      "seconds": 4.4089424179983325,
+      "usage": {
+        "input_tokens": 12258,
+        "cached_input_tokens": 10368,
+        "cache_write_input_tokens": 0,
+        "output_tokens": 89,
+        "reasoning_output_tokens": 69
+      },
+      "reported_cost_usd": null,
+      "turns": 1,
+      "tool_calls": 0,
+      "success": false,
+      "invalid_response": true
+    },
+    {
+      "repetition": 1,
+      "task": "coding",
+      "mode": "none",
+      "context_sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+      "response": "What batch size should `migrate_batch_size(2)` return?",
+      "seconds": 4.578441184001349,
+      "usage": {
+        "input_tokens": 12215,
+        "cached_input_tokens": 10368,
+        "cache_write_input_tokens": 0,
+        "output_tokens": 76,
+        "reasoning_output_tokens": 56
+      },
+      "reported_cost_usd": null,
+      "turns": 1,
+      "tool_calls": 0,
+      "success": false,
+      "invalid_response": true
+    },
+    {
+      "repetition": 1,
+      "task": "coding",
+      "mode": "original",
+      "context_sha256": "557cb1467a162e5cd4808364e83b5dc2c39c464e4134381a8472bfcb05d76220",
+      "response": "def migrate_batch_size(version):\n    if version == 1:\n        return 24\n    if version == 2:\n        return 12\n    return 0",
+      "seconds": 3.6046331039997312,
+      "usage": {
+        "input_tokens": 12463,
+        "cached_input_tokens": 10368,
+        "cache_write_input_tokens": 0,
+        "output_tokens": 38,
+        "reasoning_output_tokens": 0
+      },
+      "reported_cost_usd": null,
+      "turns": 1,
+      "tool_calls": 0,
+      "success": true,
+      "failed_cases": [],
+      "unnecessary_behavior_changes": 0
+    },
+    {
+      "repetition": 1,
+      "task": "review",
+      "mode": "reranked",
+      "context_sha256": "92182ace4eb5a5d7049ee316189763b4cc774474b1237646027243aa4e0bc712",
+      "response": "[2,3]",
+      "seconds": 2.936285081999813,
+      "usage": {
+        "input_tokens": 12386,
+        "cached_input_tokens": 10368,
+        "cache_write_input_tokens": 0,
+        "output_tokens": 9,
+        "reasoning_output_tokens": 0
+      },
+      "reported_cost_usd": null,
+      "turns": 1,
+      "tool_calls": 0,
+      "success": true,
+      "false_positives": [],
+      "missed": []
+    },
+    {
+      "repetition": 1,
+      "task": "review",
+      "mode": "hybrid",
+      "context_sha256": "1278e6afcb59b34372ad88f1b89f1d9b98d56e1d78a4bcf8c1669fb0a62b33a4",
+      "response": "[2, 3]",
+      "seconds": 2.8686208709987113,
+      "usage": {
+        "input_tokens": 12503,
+        "cached_input_tokens": 10368,
+        "cache_write_input_tokens": 0,
+        "output_tokens": 10,
+        "reasoning_output_tokens": 0
+      },
+      "reported_cost_usd": null,
+      "turns": 1,
+      "tool_calls": 0,
+      "success": true,
+      "false_positives": [],
+      "missed": []
+    },
+    {
+      "repetition": 1,
+      "task": "review",
+      "mode": "lexical",
+      "context_sha256": "7c303cab9070a5b5abbeed1a92dbac41774688741287e983ac3c3b25d434829b",
+      "response": "[2,3]",
+      "seconds": 3.0747234280006523,
+      "usage": {
+        "input_tokens": 12382,
+        "cached_input_tokens": 10368,
+        "cache_write_input_tokens": 0,
+        "output_tokens": 9,
+        "reasoning_output_tokens": 0
+      },
+      "reported_cost_usd": null,
+      "turns": 1,
+      "tool_calls": 0,
+      "success": true,
+      "false_positives": [],
+      "missed": []
+    },
+    {
+      "repetition": 1,
+      "task": "review",
+      "mode": "curated",
+      "context_sha256": "5c72e4f57388ad0d702ff4f2457c7ea26c1a3fe3a24812401df44e677746b749",
+      "response": "[2]",
+      "seconds": 3.0501137629998993,
+      "usage": {
+        "input_tokens": 12319,
+        "cached_input_tokens": 10368,
+        "cache_write_input_tokens": 0,
+        "output_tokens": 7,
+        "reasoning_output_tokens": 0
+      },
+      "reported_cost_usd": null,
+      "turns": 1,
+      "tool_calls": 0,
+      "success": false,
+      "false_positives": [],
+      "missed": [
+        3
+      ]
+    },
+    {
+      "repetition": 1,
+      "task": "review",
+      "mode": "none",
+      "context_sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+      "response": "[2]",
+      "seconds": 2.6092613639993942,
+      "usage": {
+        "input_tokens": 12270,
+        "cached_input_tokens": 10368,
+        "cache_write_input_tokens": 0,
+        "output_tokens": 7,
+        "reasoning_output_tokens": 0
+      },
+      "reported_cost_usd": null,
+      "turns": 1,
+      "tool_calls": 0,
+      "success": false,
+      "false_positives": [],
+      "missed": [
+        3
+      ]
+    },
+    {
+      "repetition": 1,
+      "task": "review",
+      "mode": "original",
+      "context_sha256": "f786dade97b8dfabf1ed4d1b16f12d62f06eb70e265e37314d96ef622c6a2d1d",
+      "response": "[2,3]",
+      "seconds": 3.2652559580001252,
+      "usage": {
+        "input_tokens": 12511,
+        "cached_input_tokens": 10368,
+        "cache_write_input_tokens": 0,
+        "output_tokens": 9,
+        "reasoning_output_tokens": 0
+      },
+      "reported_cost_usd": null,
+      "turns": 1,
+      "tool_calls": 0,
+      "success": true,
+      "false_positives": [],
+      "missed": []
+    },
+    {
+      "repetition": 1,
+      "task": "extraction",
+      "response": "```crewplane-memory-candidates\n{\n  \"schema_version\": \"1.0\",\n  \"lessons\": [\n    {\n      \"title\": \"v2 migration uses 12 items\",\n      \"body\": \"The retained test output verifies that the v2 migration uses 12 items.\",\n      \"qualifications\": \"Applies only to v2. The evidence provides no item count for v3.\",\n      \"evidence_ids\": [\"e1\"]\n    }\n  ]\n}\n```",
+      "seconds": 4.498969189000491,
+      "usage": {
+        "input_tokens": 12262,
+        "cached_input_tokens": 10368,
+        "cache_write_input_tokens": 0,
+        "output_tokens": 102,
+        "reasoning_output_tokens": 0
+      },
+      "reported_cost_usd": null,
+      "turns": 1,
+      "tool_calls": 0,
+      "valid": false
+    }
+  ]
+}

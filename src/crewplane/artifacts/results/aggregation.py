@@ -79,9 +79,7 @@ def add_output_to_aggregation(
 
     display_content = strip_synthetic_invocation_failure_marker(raw_output).strip()
     aggregation.included_outputs.append(output_file)
-    aggregation.result_sections.append(
-        f"## {section_title}\n\n{display_content}\n\n---\n\n"
-    )
+    aggregation.result_sections.append((section_title, display_content))
     record_generated_file_links(
         aggregation,
         task_id,

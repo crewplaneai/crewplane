@@ -76,7 +76,7 @@ Review the project and report correctness, security, and regression risks.
 | `schema_version` | Workflow schema version. Must match `SCHEMA_VERSION`. |
 | `name` | Workflow name. |
 | `description` | Optional workflow description. |
-| `memory` | Optional strict boolean default inherited by provider nodes, imports, and child workflows; omitted ultimately resolves to `false`. |
+| `memory` | Optional strict boolean default inherited by provider nodes, imports, and child workflows; the project memory directory supplies the outermost default. |
 | `repeat_force_run_count` | Optional whole number above zero. Runs the whole workflow this many times, starting from the beginning each time. |
 | `inputs` | Mapping of declared workflow input names to local input node IDs. |
 | `imports` | Markdown workflow imports. |
@@ -105,10 +105,11 @@ for what happens between runs and when a run fails.
 
 ## Memory
 
-`memory: true` enables frozen accepted-memory recall and permits the provider
+`memory: true` enables frozen Markdown recall and permits the provider
 node's direct retained output to supply learning evidence. `memory: false` opts
 that node out. Resolution order is explicit node value, explicit defining
-workflow value, inherited enclosing-workflow value, then `false`. Imports and
+workflow value, inherited enclosing-workflow value, then the presence of the canonical
+`.crewplane/memory/` directory at the resolved project root. Imports and
 `foreach` child workflows preserve this inheritance independently of worktrees.
 
 Only actual booleans are accepted; strings, numbers, and explicit `null` fail.
@@ -117,10 +118,11 @@ Set a workflow default for their provider children instead. Generated instances
 reuse the child template's role selection; no runtime item-specific retrieval
 occurs.
 
-Initialize the project store explicitly and configure an extractor when learning
-is enabled, or use `settings.memory.learn: false` for recall only. Node opt-out
-is not transitive information filtering and does not switch off provider-native
-memory. See [Project memory](../guides/project-memory.md).
+Prepare a participating checkout with `crewplane memory init`. The first executor
+of the first participating provider node is the default learner. Use
+`settings.memory.extractor` to choose another agent or `settings.memory.learn: false`
+for recall only. Downstream nodes may still repeat content from an opted-out node,
+and opt-out does not disable provider-native memory. See [project memory](../guides/project-memory.md).
 
 ## Imports
 

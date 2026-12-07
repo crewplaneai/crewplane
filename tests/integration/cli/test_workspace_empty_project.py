@@ -20,16 +20,25 @@ pytestmark = requires_workspace_support
 isolated_git = isolated_git_support.isolated_git
 
 
+@pytest.mark.parametrize("track_repo_memory", [False, True])
 def test_worktree_cli_launches_in_untracked_project_subdirectory(
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
     isolated_git: IsolatedGit,
+    track_repo_memory: bool,
 ) -> None:
     repo = tmp_path / "repo"
     repo.mkdir()
     (repo / "README.md").write_text("Repository\n", encoding="utf-8")
     isolated_git.run_text(repo, "init")
     isolated_git.run_text(repo, "add", "README.md")
+    memory_path = ".crewplane/memory/MEMORY.md"
+    lesson = "## Retain the repository's project memory."
+    if track_repo_memory:
+        memory = repo / memory_path
+        memory.parent.mkdir(parents=True)
+        memory.write_bytes((lesson + "\n").encode())
+        isolated_git.run_text(repo, "add", "-f", memory_path)
     isolated_git.run_text(repo, "commit", "-m", "initial")
     project_root = repo / "new-app"
     workflow_root = project_root / ".crewplane" / "workflows"
@@ -98,3 +107,8 @@ Create the application.
         == "created"
     )
     assert not (project_root / "created.txt").exists()
+    if track_repo_memory:
+        assert (
+            isolated_git.run_text(repo, "show", f"{result_commit}:{memory_path}")
+            == lesson
+        )

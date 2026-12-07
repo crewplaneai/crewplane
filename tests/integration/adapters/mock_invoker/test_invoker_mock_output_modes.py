@@ -1,4 +1,5 @@
 import time
+from dataclasses import replace
 from pathlib import Path
 from tempfile import mkdtemp
 from unittest.mock import patch
@@ -22,6 +23,7 @@ from crewplane.runtime.execution.provider_call.display import (
     ProviderCallDisplay,
     invoke_with_display,
 )
+from crewplane.version import SCHEMA_VERSION
 from tests.integration.adapters.mock_invoker.mock_invoker_test_case import (
     MockInvokerAdapterTestCase,
 )
@@ -53,6 +55,33 @@ class MockInvokerOutputModeTests(MockInvokerAdapterTestCase):
         self.assertIn("# Mock Invocation Output", text)
         self.assertIn("- Node: node.a", text)
         self.assertIn("## Summary", text)
+
+    async def test_lorem_keeps_extraction_examples_in_ordinary_prompts(self) -> None:
+        config = self._build_config()
+        invoker = MockInvokerAdapter().create_invoker(
+            config=config, options=self._options()
+        )
+        example = f'```crewplane-memory-candidates\n{{"schema_version":"{SCHEMA_VERSION}","lessons":[]}}\n```'
+        for node, prompt, findings in (
+            ("extract", f"Review this example.\n{example}", False),
+            ("other", example, False),
+            ("extract", f"{example}\nReview this format.", False),
+            ("extract", f"{example}\nReview this format.", True),
+        ):
+            output = self.tmp_path / f"{node}.md"
+            await invoker.invoke(
+                config.agents["alpha"],
+                "model-a",
+                prompt,
+                output,
+                self.tmp_path,
+                invocation_context=replace(
+                    self._context(), node_id=node, findings_enabled=findings
+                ),
+            )
+            rendered = output.read_text(encoding="utf-8")
+            self.assertIn("# Mock Invocation Output", rendered)
+            self.assertEqual(rendered.count("<!-- findings -->"), int(findings))
 
     async def test_default_options_accept_none_model(self) -> None:
         adapter = MockInvokerAdapter()

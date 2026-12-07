@@ -14,7 +14,6 @@ import typer
 from rich.console import Console
 
 from crewplane.cli import workflow_runner
-from crewplane.cli.memory.extraction import ExtractionResult
 from crewplane.cli.run import passes
 from crewplane.cli.run.completion import CompletedRun
 from crewplane.cli.workflow_context import (
@@ -22,7 +21,6 @@ from crewplane.cli.workflow_context import (
     CliWorkflowPaths,
     load_cli_workflow_context,
 )
-from crewplane.core.memory.lifecycle import CandidateIdentity
 from crewplane.runtime.agent.process.drain import (
     ProcessDrainError,
     ProcessDrainEvidence,
@@ -64,118 +62,56 @@ def learnable_completion(context: CliWorkflowContext, run_id: str) -> CompletedR
     )
 
 
-def candidate_result(record_id: str) -> ExtractionResult:
-    return ExtractionResult(
-        (CandidateIdentity(record_id, "revision", "digest", None),),
-        f"Retained {record_id}",
-    )
-
-
-@pytest.mark.parametrize("review_error_type", [OSError, ValueError, RuntimeError])
-def test_review_error_boundary_preserves_deferred_parent_failure(
-    pass_context: CliWorkflowContext,
-    monkeypatch: pytest.MonkeyPatch,
-    review_error_type: type[Exception],
-) -> None:
-    output = io.StringIO()
-    console = Console(file=output, width=200)
+@pytest.mark.parametrize(
+    "error",
+    [
+        OSError("reporting failed"),
+        ValueError("invalid report"),
+        RuntimeError("optional failure"),
+    ],
+)
+def test_learning_failure_preserves_deferred_parent_status(
+    pass_context, monkeypatch, error
+):
     parent_error = RuntimeError("parent failed")
-    review_error = review_error_type("review failed")
     first = learnable_completion(pass_context, "first")
     last = replace(first, outcome="failed", terminal_error=parent_error)
     execute = AsyncMock(side_effect=[first, last])
-    extract = AsyncMock(
-        side_effect=[candidate_result("lesson"), ValueError("extraction failed")]
-    )
-    review = AsyncMock(side_effect=review_error)
+    learn = AsyncMock(side_effect=[None, error])
+    monkeypatch.setattr(passes, "learn_from_run", learn)
     monkeypatch.setattr(
         passes, "load_cli_workflow_context", Mock(return_value=pass_context)
     )
-    monkeypatch.setattr(passes, "extract_memory", extract)
-    monkeypatch.setattr(passes, "interactive", Mock(return_value=True))
-    monkeypatch.setattr(passes, "review_candidates", review)
-    expected = review_error if review_error_type is RuntimeError else parent_error
-
-    with pytest.raises(type(expected)) as captured:
-        asyncio.run(passes.execute_passes(pass_context, False, True, console, execute))
-
-    assert captured.value is expected
-    assert execute.await_count == extract.await_count == 2
-    review.assert_awaited_once_with(
-        pass_context.paths.project_root, console, record_ids=frozenset({"lesson"})
-    )
-    assert "parent outcome is unchanged: extraction failed" in output.getvalue()
-    assert ("Memory review stopped after error" in output.getvalue()) == (
-        review_error_type is not RuntimeError
-    )
-    assert "Run 3 of" not in output.getvalue()
-
-
-def test_noninteractive_review_commands_use_sorted_unique_run_ids(
-    pass_context: CliWorkflowContext, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    output = io.StringIO()
-    execute = AsyncMock(
-        side_effect=[
-            learnable_completion(pass_context, run_id) for run_id in ("z", "a", "z")
-        ]
-    )
-    monkeypatch.setattr(
-        passes, "load_cli_workflow_context", Mock(return_value=pass_context)
-    )
-    monkeypatch.setattr(
-        passes, "extract_memory", AsyncMock(return_value=candidate_result("lesson"))
-    )
-    monkeypatch.setattr(passes, "interactive", Mock(return_value=False))
-    review = AsyncMock()
-    monkeypatch.setattr(passes, "review_candidates", review)
-
-    result = asyncio.run(
-        passes.execute_passes(
-            pass_context, False, True, Console(file=output, width=200), execute
+    stream = io.StringIO()
+    with pytest.raises(RuntimeError) as captured:
+        asyncio.run(
+            passes.execute_passes(
+                pass_context, False, True, Console(file=stream), execute
+            )
         )
-    )
-
-    assert result is None
-    assert output.getvalue().splitlines()[-2:] == [
-        f"Memory candidates remain pending. Review: crewplane memory review --run {run_id}"
-        for run_id in ("a", "z")
-    ]
-    review.assert_not_awaited()
+    assert captured.value is parent_error
+    assert [call.args[1] for call in learn.await_args_list] == [first, last]
+    assert "Run 3 of" not in stream.getvalue()
 
 
-@pytest.mark.parametrize("failure", ["process_cleanup", "task_cancellation"])
-def test_fatal_extraction_discards_queued_review_and_preserves_error_identity(
-    pass_context: CliWorkflowContext, monkeypatch: pytest.MonkeyPatch, failure: str
-) -> None:
-    error: BaseException
-    if failure == "process_cleanup":
-        error = ValueError("extraction failed during cleanup")
-        error.__cause__ = ProcessDrainError(
-            ProcessDrainEvidence(123, 123, True, False), "process group still alive"
-        )
-    else:
-        error = asyncio.CancelledError("extraction cancelled")
+@pytest.mark.parametrize(
+    "error",
+    [
+        ProcessDrainError(ProcessDrainEvidence(123, 123, True, False), "still alive"),
+        asyncio.CancelledError(),
+    ],
+)
+def test_fatal_learning_stops_remaining_passes(pass_context, monkeypatch, error):
     execute = AsyncMock(return_value=learnable_completion(pass_context, "first"))
-    extract = AsyncMock(side_effect=[candidate_result("lesson"), error])
-    review = AsyncMock()
-    monkeypatch.setattr(
-        passes, "load_cli_workflow_context", Mock(return_value=pass_context)
-    )
-    monkeypatch.setattr(passes, "extract_memory", extract)
-    monkeypatch.setattr(passes, "interactive", Mock(return_value=True))
-    monkeypatch.setattr(passes, "review_candidates", review)
-
+    monkeypatch.setattr(passes, "learn_from_run", AsyncMock(side_effect=error))
     with pytest.raises(type(error)) as captured:
         asyncio.run(
             passes.execute_passes(
                 pass_context, False, True, Console(file=io.StringIO()), execute
             )
         )
-
     assert captured.value is error
-    assert execute.await_count == extract.await_count == 2
-    review.assert_not_awaited()
+    execute.assert_awaited_once()
 
 
 @pytest.mark.race

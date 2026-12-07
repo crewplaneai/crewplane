@@ -13,8 +13,9 @@ from tests.helpers.foreach import (
     write_workflow_document,
 )
 from tests.helpers.project_memory import (
-    accepted_memory,
     compile_memory_workflow,
+    markdown_memory,
+    memory_config,
     memory_plan,
 )
 
@@ -27,10 +28,11 @@ def test_foreach_freezes_recall_once_and_only_remaps_selection_ownership(
     authored["memory"] = True
     write_workflow_document(path, authored, body)
     source = load_workflow_source_for_preflight(path, tmp_path)
-    snapshot = accepted_memory(
+    snapshot = markdown_memory(
         LessonProposal(title="Review chunks", body="Review the captured chunk bytes.")
     )
-    preview = compile_memory_workflow(tmp_path, source, snapshot)
+    config = memory_config()
+    preview = compile_memory_workflow(tmp_path, source, snapshot, config)
     assert not preview.has_errors(), preview.diagnostics
     plan = memory_plan(preview, tmp_path)
     template = plan.foreach_templates[0]
@@ -81,7 +83,7 @@ def test_foreach_freezes_recall_once_and_only_remaps_selection_ownership(
         for selection in damaged["memory_selections"]
         if ".i0." in selection["node_id"]
     )
-    generated["omissions"].append("tampered frozen inspection")
+    generated["diagnostic"] = "tampered frozen inspection"
     with pytest.raises(ValueError, match="Generated memory selections"):
         PreflightExecutionPlan.model_validate(damaged)
 

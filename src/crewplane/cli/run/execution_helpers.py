@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import asyncio
 from collections.abc import Collection
 from typing import Never
 
@@ -107,6 +108,16 @@ def handle_duplicate_skip(
     successful_run = resume_plan.decision.successful_run
     if successful_run is not None:
         fulfill_historical_branch_exports(context, preview, successful_run)
+        from crewplane.cli.memory.history import historical_report
+
+        try:
+            asyncio.run(
+                historical_report(context.project_root, successful_run, context.console)
+            )
+        except (ValueError, OSError) as error:
+            context.console.print(
+                f"Historical learning report unavailable: {error}", markup=False
+            )
     print_duplicate_context_message(
         context,
         successful_run.manifest.run_id if successful_run is not None else None,
@@ -144,11 +155,16 @@ def fulfill_historical_branch_exports(
             source_run,
             eligible_node_ids,
         )
-        refresh_historical_run_summary(plan, source_run)
     except Exception as exc:
         context.console.print(f"[red]Branch export failed:[/] {exc}")
         raise typer.Exit(code=1) from exc
     print_branch_export_fulfillments(branch_export_records, context.console)
+    try:
+        refresh_historical_run_summary(plan, source_run)
+    except (ValueError, OSError) as error:
+        context.console.print(
+            f"Historical summary refresh failed: {error}", markup=False
+        )
 
 
 def write_initial_run_manifest(

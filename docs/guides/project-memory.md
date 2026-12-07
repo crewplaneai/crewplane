@@ -1,292 +1,146 @@
-# Project Memory
+# Project memory
 
-Project memory recalls accepted lessons during preflight and can propose new
-lessons after a run. It is optional, project-local, and separate from any memory
-feature in your provider CLI. Curated project guidance remains authoritative.
-Recalled lessons provide historical evidence to verify before using them.
+Project memory recalls lessons from your checkout and can learn from runs. It is
+separate from provider-native memory. Run `crewplane memory init` in the project
+root to create `.crewplane/memory/MEMORY.md` without overwriting existing notes.
+Keyword search works immediately and needs no downloads.
 
-## Enable It Deliberately
-
-Run these commands from the project root. First initialize the store:
-
-```bash
-crewplane memory init
-```
-
-This creates `.crewplane/memory/store.json` and its persistent `store.lock`
-without overwriting existing records. No other command initializes memory.
-The generated starter workflow remains memory-disabled and provider-free.
-
-Learning sends retained task and output evidence to the configured provider **before**
-human review. Choose [recall without learning](#recall-without-learning) if you
-do not want this extraction. Task files and outputs can contain sensitive data,
-even though environment secrets are excluded from retrieval.
-
-Add a policy to `.crewplane/config.yml`. `codex` below must already be an agent
-configured for your chosen invoker; replace it with your configured agent ID.
-There is no automatic extractor selection or fallback.
+The directory enables memory by default for the checkout, and learning is on by
+default. After an eligible run, learning sends retained task and output evidence,
+a catalog of memory paths and headings, and selected existing lesson text to a
+provider. It can automatically save compatible lessons. Before running a workflow,
+set `settings.memory.learn: false` in `.crewplane/config.yml` for recall only:
 
 ```yaml
 settings:
   memory:
-    learn: true
-    extractor: codex
-    max_records: 5
-    max_chars: 8000
-    extraction_timeout_seconds: 120
+    learn: false
 ```
 
-Then add `memory: true` to your workflow's frontmatter. You can instead enable
-individual provider nodes. The
-[project-memory example](../../src/crewplane/example_templates/example-templates/project-memory-example.task.md)
-shows both inherited recall and a node-level opt-out. After `crewplane init`,
-its copy is under `.crewplane/workflows/example-templates/`.
+Set `memory: false` on a workflow to change its inherited default, or on a
+provider node to opt that node out. An explicit `memory: true` on a node or an
+imported workflow can override the workflow default; see the
+[precedence rules](../reference/workflow-syntax.md#memory). Another participating
+node may receive and repeat an opted-out node’s output.
 
-Validate and preview before running:
+Recalled and learned lessons can be wrong; verify them before use. Memory is not
+a security boundary or a defense against malicious instructions in recalled text.
+A provider may also have its own memory and filesystem access.
 
-```bash
-crewplane validate .crewplane/workflows/example-templates/project-memory-example.task.md
-crewplane run --dry-run --tasks .crewplane/workflows/example-templates/project-memory-example.task.md
-crewplane run --no-live --tasks .crewplane/workflows/example-templates/project-memory-example.task.md
+Give each lesson a heading and write its fact or procedure in the body. Include
+the conditions that make it applicable. A bare topic heading has no lesson text
+to recall. You can add topic files using the
+[supported paths](../reference/artifacts.md#project-memory).
+
+```markdown
+## Payment timeouts
+
+Retry a timed-out charge only when the request has an idempotency key.
+A charge may have completed before the client timed out.
 ```
 
-Initialize memory and configure the example's `codex` and `claude` agents first.
-Validation and dry-run read memory but allocate no run artifacts, extract no
-lessons, and open no review. Normal provider-validation behavior still applies.
-A missing, unsafe, corrupt, oversized, or unsupported store fails opted-in
-preflight rather than silently disabling recall.
+## Recall and edit lessons
 
-### Recall Without Learning
-
-Set `settings.memory.learn: false` to use accepted lessons without post-run
-extraction or review. This mode still requires an initialized store but does
-not require an extractor. A workflow with no enabled provider nodes does not
-read the store or require an extractor, regardless of this setting.
-
-### Choose Which Nodes Use Memory
-
-Set `memory: false` on a provider node to opt it out, even when its workflow
-enables memory. See the [workflow syntax reference](../reference/workflow-syntax.md#memory)
-for inheritance and valid declarations.
-
-An enabled node receives recall and allows its direct retained outputs to become
-learning evidence. An opt-out is not transitive information filtering: another
-enabled node may receive and repeat its output. It also does not disable a
-provider CLI's own memory or filesystem access.
-
-## Inspect What Recall Uses
-
-```bash
-crewplane memory list
-crewplane memory list --pending
-crewplane memory show RECORD_ID
-crewplane memory search 'protected file reads'
+```sh
+crewplane memory search "payment timeout retry"
+crewplane memory doctor
 ```
 
-Replace `RECORD_ID` with an ID from `list`. These commands do not call a provider.
-The `show` command displays each full revision and its evidence, along with the
-conditions for revision decisions and a digest of the record's current state.
-It shows saved excerpts and reports whether their originals are unchanged,
-changed, missing, or unsafe to read. Archiving an original leaves its accepted,
-saved evidence in the store.
+Each new execution plan captures current Markdown once. Recall uses each role’s
+task text and checks for exact matches to its node ID. Reviewers also inherit
+the executor’s task and its eligible static inputs, including referenced files.
 
-For each scheduled executor or reviewer, recall searches using the workflow
-prose, node and source-path names, captured nonsensitive variables and static
-files, and captured direct input-node `output` references. Available initial
-workspace content can contribute even when execution uses a workspace path.
-Recall does not reopen source files.
+Recall carries introductory text before the first heading into the sections it
+governs. A `Prerequisite` or `Prerequisites` heading applies to the procedures
+under the same parent heading. You can also name the parent, as in
+`Prerequisites for billing maintenance` under `Billing maintenance`.
+Use a sibling `Scope`, `Limitation`, or `Limitations` heading for conditions
+shared by procedures under the same parent. These headings can end with a colon,
+as in `Prerequisites:`. Keep each rule and its exceptions under a single heading.
+For a procedure with numbered steps, use a parent heading such as
+`## Replica upgrade procedure` with child headings such as `### 1. Drain traffic`
+and `### 2. Apply the upgrade`. Recall keeps the steps together.
 
-Excluded inputs include all environment values, secret handles, injected memory,
-provider-generated outputs (including retained terminal results), runtime
-candidate files, and unavailable collection-item data. Artifact path/size/hash
-references do not cause those artifacts to be opened for retrieval. A task whose
-meaning exists only in runtime input may therefore have no useful static match.
-`foreach` instances reuse their child template's selection; there is no per-item
-retrieval.
+For independent procedures, put their shared scope in its own paragraph, for
+example “These procedures apply only to the billing database.” You can declare
+independence with “Each entry below is an independent operating procedure.” or
+“The tasks below are independent.” Put the declaration in its own paragraph.
+Each selected procedure carries the full introduction. When a procedure and its
+qualifications exceed the recall budget, Crewplane skips it.
 
-Recall matches words and identifiers rather than meaning. It does not filter
-lessons by source version, so check whether a match still applies.
+The plan retains the source paths and exact text it delivers. Relative links in
+search results and recalled sections resolve from `.crewplane/memory/`. Edits
+and deletions take effect with the next plan. An active run and its `foreach`
+instances keep their frozen selections. Current workflow instructions govern
+the task.
 
-Recall includes only accepted revisions. By default each role receives at most
-five complete records and 8,000 rendered characters, including framing, titles,
-provenance, qualifications, and separators. Oversized records are skipped, not
-truncated; later matches may still fit. No match or no fit produces no block.
-Recalled lessons are treated as text, not workflow syntax.
+`validate` and `run --dry-run` read current Markdown without changing the project.
+An actual run or search can refresh `.crewplane/cache/memory-index.sqlite3`.
+Crewplane creates this file with owner-only permissions because it contains lesson text.
+You may delete this cache. If Markdown is unreadable or unstable, exceeds the
+16 MiB source or 32 MiB preparation budget, or exceeds the per-file parser
+limits, the plan records a diagnostic and the run continues without recalled
+context.
 
-For an executed opted-in run, inspect:
+Crewplane matches words and identifiers for workflow recall and `memory search`.
+`crewplane memory doctor` shows search readiness and the installation status
+of any assets prepared for maintainer evaluation.
 
-```text
-.crewplane/execution-stages/<run-key>/preflight/execution-plan.json
-.crewplane/execution-stages/<run-key>/preflight/memory-selection.json
+## Learning after a run
+
+After recording the parent result, completing cleanup and releasing the
+execution lock, Crewplane sends bounded retained evidence to the first
+participating executor. An explicitly configured `settings.memory.extractor`
+selects another agent. Agent reports, partial failures and unverified claims
+retain their qualifications. A failed workflow can still supply evidence.
+
+Crewplane reports up to five complete proposals and automatically appends
+compatible new lessons to Markdown. Different topics can use the same lesson
+heading, such as `Expiration` for login sessions and cached thumbnails. When a
+title matches and the topic is unclear, the proposal stays in the run report
+for manual review. Lessons remain eligible for future recall while present in
+canonical Markdown. Crewplane can group related sections into
+topic files. If a concurrent edit removes a lesson after its append was
+confirmed, the report retains the append confirmation and marks the current
+location unconfirmed. Edit or delete Markdown to correct the project’s knowledge.
+
+The terminal and `.crewplane/execution-stages/<artifact-key>/logs/summary.md`
+show the complete lessons, their evidence, actual save locations and any manual
+work. An artifact adapter can choose a different summary path inside the same
+run. The structured receipt is
+`.crewplane/execution-results/<artifact-key>/memory-learning.json`. Long evidence
+quotes are marked `Excerpt shortened.` in the lesson. The receipt keeps the full
+retained excerpt for each citation. Relative links in a saved excerpt resolve to
+the same targets as in the original report, including references defined later
+in that report. If the report or its reference definitions exceed processing
+limits, the receipt directs you to the original for reference links. For an
+unsaved lesson, inspect the destination and check its qualifications. If it
+conflicts with an existing lesson, reconcile the claims before editing. Add the
+appropriate text and retain its generated HTML comment delimiters so recall
+delivers the lesson, qualifications and evidence together. For an unconfirmed
+save or changed evidence, inspect the destination before retrying. Historical
+reports are excluded from recall.
+
+Reopen the original report using the `Artifact key` printed by `crewplane run`.
+
+```sh
+crewplane memory report --run <artifact-key>
 ```
 
-The selection receipt is present even when nothing is selected. Treat both files
-as potentially sensitive task records. See the [artifact reference](../reference/artifacts.md#project-memory-records)
-for their contents.
+The command displays proposals from the original attempt. You can still read a
+finalized report after moving the project. Lesson locations reflect what the run
+confirmed at the time. Manual copy and inspection instructions use the current
+checkout. Recovery of an interrupted report requires the original location.
 
-### Reuse and Active Runs
+## Participation and version control
 
-One snapshot feeds the entire compilation, including child templates. Changes to selected lessons affect `workflow_signature`: acceptance, correction, or
-forgetting can change which prior work is reusable. Unrelated proposals,
-rejections, whole-store transaction IDs, timestamps, and inspection-only
-explanations do not change the signature. Learning-only settings are excluded;
-existing adapter-registration identity rules still apply.
+Removing the canonical directory disables the source. Recreate it or run
+`crewplane memory init` to enable it again. Deleting a lesson does not erase it
+from earlier plans, logs, backups, or active runs; these records can contain
+sensitive data.
 
-`--force` compiles current memory before bypassing history. Resume also compiles
-current memory and requires matching identity and verified artifacts. Frozen
-child selections are preserved when reconstructing generated work. A mismatched
-plan or memory receipt is an error, not a reason to repair it from today's store.
-Changes to the store do not alter already compiled or active runs.
-
-## Review Proposed Lessons
-
-With learning enabled, eligible runs visibly capture evidence and start a
-separate extraction workflow after the parent result has been committed,
-required cleanup has completed, its execution lock has been released, and its
-result has been displayed. Extraction uses the configured agent and adds its
-own provider cost and usage records. It is not a hidden parent DAG node.
-
-Only new usable retained evidence from enabled nodes qualifies. Duplicate skips,
-setup-only failures, and entirely reused work do not learn. A failed parent may
-still qualify through earlier completed work. Parent cancellation or unconfirmed
-cleanup skips extraction and review. For non-cancelled executed runs, Crewplane
-attempts to retain these completion facts in `manifests/completion.json`,
-including in recall-only mode. Failure to retain the receipt skips automatic
-learning without changing the parent outcome.
-
-The extractor proposes zero to five lessons. No useful lesson is a valid result.
-Valid proposals are imported as **pending**, never automatically accepted. In
-an interactive terminal, inspect the cards and choose actions:
-
-- `inspect N` shows the complete revision, qualifications, evidence, and any
-  correction diff.
-- `edit N` creates a new candidate revision against the currently inspected
-  accepted revision, preserves its retained evidence, and returns to preview;
-  the edited revision is not selected automatically.
-- `accept N` or `reject N` displays the exact revision and asks for confirmation.
-- `defer N` clears that selection; unchecked means deferred, not rejected.
-- `apply` submits selected decisions as one atomic batch; `quit` defers them.
-
-Nothing is selected by default. A stale revision, digest, or accepted predecessor
-rejects the whole batch without losing unrelated updates. Inspect current state
-again before deciding. No human prompt, editor, or provider call holds the store
-lock. EOF or dismissal applies no unsubmitted decisions.
-
-Non-TTY input or output leaves candidates pending and prints a review command:
-
-```bash
-crewplane memory review
-crewplane memory review --run PARENT_RUN_ID
-```
-
-Use the parent run ID printed by Crewplane, not its full artifact key, for this
-review filter. Review never invokes extraction. With `repeat_force_run_count`,
-eligible passes may generate candidates, but review occurs once after the
-sequence, not between passes. Independently accepted external changes can still
-affect the next pass's normal fresh compilation. `--no-live`, missing tmux, and
-disabled raw provider logs do not disable learning.
-
-### Evidence Is Not Verification
-
-An output saying “tests passed” records an agent's claim. A framework outcome
-records invocation status; a provider-process receipt records a process exit.
-Neither proves that tests passed. Captured check content supports only the
-checks it actually records; there is no general automatic test-result verifier.
-Human acceptance does not upgrade the evidence category.
-
-Evidence packets retain verified source identity, bounded excerpts and excerpt
-hashes, dates, and available outcome/review/invocation/workspace provenance.
-Host-owned parent outcome limitations remain attached to imported evidence, even
-if the model omits them or original run artifacts are later archived. Partial
-failures, unresolved reviews, and reused work remain qualified. Missing
-provenance is unknown, not approval. Capture does not scan arbitrary history,
-raw transcripts, or the mutable checkout.
-
-## Propose, Correct, or Forget Manually
-
-`crewplane memory propose` prompts for a pending human-authored lesson in an
-interactive terminal. For scripted input, save a strict JSON candidate document
-and use `crewplane memory propose --file lesson.json`:
-
-```json
-{
-  "schema_version": "1.0",
-  "lessons": [
-    {
-      "title": "Preserve protected file reads",
-      "body": "Keep the existing symlink and containment checks when changing file-token resolution.",
-      "tags": ["file-token"],
-      "qualifications": ["Recheck against the current file-access contract."],
-      "evidence_ids": []
-    }
-  ]
-}
-```
-
-Manual imports cannot assign host evidence or acceptance metadata. A correction
-adds both `corrects_record` and `expected_accepted_revision` using inspected IDs.
-Pending corrections leave current recall unchanged. Accepting one supersedes its
-predecessor atomically; each record has at most one recallable revision. Other
-pending corrections against the old predecessor stay non-retrievable. Before
-rejecting one, inspect the record again and pass its **current** accepted revision
-as `--expected-accepted`; do not copy the stale candidate's old predecessor.
-Acceptance still requires both that candidate's original predecessor and the
-current pointer to agree. Edit and reinspect a stale correction before considering
-its acceptance.
-
-For exact scripted `accept`, `reject`, and `forget` syntax, see the
-[command reference](../reference/commands.md#crewplane-memory). They require
-inspected revision/digest preconditions. Do not guess those values or retry a
-stale approval blindly. Reimporting the same proposal returns its existing
-identity, including after rejection. Forgetting removes the complete record,
-revisions, retained evidence, and proposal identities from the store. Reimport
-after forgetting creates a fresh pending candidate requiring acceptance again.
-
-## Retry Extraction and Handle Failures
-
-```bash
-crewplane memory extract --run PARENT_RUN_ID_OR_KEY
-crewplane memory extract --run PARENT_RUN_ID_OR_KEY --regenerate
-```
-
-Extraction accepts an unambiguous completed parent run ID or its exact artifact
-key, with matching retained completion evidence proving cleanup and release.
-An older run without that receipt, or one with unconfirmed completion facts,
-cannot be used; a terminal manifest or missing lock is not sufficient proof.
-Retry reuses the saved packet and any retained canonical result. A malformed
-but successfully produced result is revalidated and reported without another
-model call. Only `--regenerate` explicitly requests a new attempt. A failed
-attempt without usable canonical output follows the normal execution path.
-
-The extraction deadline defaults to 120 seconds across model work and retry/quota
-waits. Expiry cancels that work and awaits required cleanup, so return can take
-longer than the nominal deadline. Human review has no acceptance deadline.
-Ordinary extraction timeout, provider failure, malformed candidates, or import
-failure is reported separately and does not change the parent outcome. An
-unconfirmed extraction cleanup remains a fatal command-level error while the
-parent manifest stays unchanged.
-
-See the [artifact reference](../reference/artifacts.md#project-memory-records)
-for extraction records and storage limits. If required evidence cannot fit,
-extraction is skipped with an explanation; state exceeding its bounds is rejected,
-not silently trimmed.
-
-Only initialization creates the persistent lock. An interrupted lock-only
-initialization can be finished with `memory init`; an existing store missing its
-lock is an integrity error. Do not remove or recreate the lock to bypass it.
-If publication reports an uncertain outcome, inspect the reported transaction
-and current state before retrying: atomic replacement may already have occurred.
-
-## Security and Scope
-
-Acceptance is a workflow control, not a security boundary. Historical framing
-does not neutralize prompt injection. A provider running as your OS user may
-access writable files.
-
-The mutable store is excluded from source capture and `{{file:...}}` access,
-including aliases and allowlisted attempts. This is not provider sandboxing.
-Forgetting stops future recall but does not erase old plans, prompts, logs,
-backups, or active invocations. Stores are project-local; there is no sharing,
-automatic guidance rewriting, semantic merging, or provider-native synchronization.
-Locking is supported on Linux, macOS, and WSL; this feature does not add native
-Windows support. No productivity or usefulness benefit is assumed.
+Track the canonical Markdown you want to share. Keep the index, its sidecars,
+lock and temporary files, and execution artifacts ignored. If the repository
+ignores the whole `.crewplane/` directory, explicitly add the intended Markdown
+files or adjust the parent ignore rules. Workspace-enabled runs require a clean
+tracked checkout. See the [workspace guide](workspace-isolation.md).

@@ -3,6 +3,7 @@ from pathlib import Path
 import pytest
 from pydantic import ValidationError
 
+from crewplane.core.preflight.source import load_workflow_source_for_preflight
 from crewplane.core.workflow.markdown import parse_workflow_markdown_document
 from crewplane.core.workflow.markdown.models import (
     WorkflowFrontmatter,
@@ -69,3 +70,20 @@ def test_input_and_foreach_cannot_declare_memory(
         declaration["source"] = "{{file:input.md}}"
     with pytest.raises(ValidationError, match="memory"):
         model.model_validate(declaration)
+
+
+def test_yaml_uses_project_marker_and_preserves_explicit_opt_out(
+    tmp_path: Path,
+) -> None:
+    path = tmp_path / "task.yaml"
+    path.write_bytes(
+        b"name: Task\nnodes:\n"
+        b"  - {id: inherit, mode: parallel, providers: [{provider: alpha}]}\n"
+        b"  - {id: off_node, mode: parallel, providers: [{provider: alpha}], memory: false}\n"
+    )
+    before = load_workflow_source_for_preflight(path, tmp_path)
+    (tmp_path / ".crewplane/memory").mkdir(parents=True)
+    after = load_workflow_source_for_preflight(path, tmp_path)
+
+    assert [node.memory for node in before.workflow.nodes] == [False, False]
+    assert [node.memory for node in after.workflow.nodes] == [True, False]

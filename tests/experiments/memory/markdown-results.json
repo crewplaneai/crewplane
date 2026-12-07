@@ -1,0 +1,4549 @@
+{
+  "baseline": {
+    "base_commit": "876347bedceb127cc740ef0f4bfcc042e7f28be3",
+    "scorer": "record-overlap"
+  },
+  "metrics": {
+    "original": {
+      "candidate_recall": 1.0,
+      "precision": 0.6363636363636364,
+      "recall": 1.0,
+      "irrelevant_injection": 0,
+      "correct_version": false,
+      "qualifications": true
+    },
+    "none": {
+      "candidate_recall": 0.0,
+      "precision": 0.0,
+      "recall": 0.0,
+      "irrelevant_injection": 0,
+      "correct_version": false,
+      "qualifications": true
+    },
+    "curated": {
+      "candidate_recall": 0.42857142857142855,
+      "precision": 0.1875,
+      "recall": 0.42857142857142855,
+      "irrelevant_injection": 2,
+      "correct_version": false,
+      "qualifications": true
+    },
+    "lexical": {
+      "candidate_recall": 1.0,
+      "precision": 0.8571428571428571,
+      "recall": 0.8571428571428571,
+      "irrelevant_injection": 0,
+      "correct_version": true,
+      "qualifications": true
+    },
+    "hybrid": {
+      "candidate_recall": 1.0,
+      "precision": 0.175,
+      "recall": 1.0,
+      "irrelevant_injection": 2,
+      "correct_version": false,
+      "qualifications": true
+    },
+    "reranked": {
+      "candidate_recall": 1.0,
+      "precision": 0.6666666666666666,
+      "recall": 0.8571428571428571,
+      "irrelevant_injection": 0,
+      "correct_version": false,
+      "qualifications": true
+    }
+  },
+  "transitions": {
+    "original": {
+      "changed": {
+        "correction": false,
+        "deletion": true
+      },
+      "warm": {
+        "correction": false,
+        "deletion": true
+      }
+    },
+    "none": {
+      "changed": {
+        "correction": false,
+        "deletion": false
+      },
+      "warm": {
+        "correction": false,
+        "deletion": false
+      }
+    },
+    "curated": {
+      "changed": {
+        "correction": false,
+        "deletion": false
+      },
+      "warm": {
+        "correction": false,
+        "deletion": false
+      }
+    },
+    "lexical": {
+      "changed": {
+        "correction": true,
+        "deletion": true
+      },
+      "warm": {
+        "correction": true,
+        "deletion": true
+      }
+    },
+    "hybrid": {
+      "changed": {
+        "correction": false,
+        "deletion": false
+      },
+      "warm": {
+        "correction": false,
+        "deletion": false
+      }
+    },
+    "reranked": {
+      "changed": {
+        "correction": false,
+        "deletion": true
+      },
+      "warm": {
+        "correction": false,
+        "deletion": true
+      }
+    }
+  },
+  "warm_plan_seconds": [
+    {
+      "repeat": 0,
+      "mode": "none",
+      "seconds": 0.039153253999757
+    },
+    {
+      "repeat": 0,
+      "mode": "lexical",
+      "seconds": 0.02492232199983846
+    },
+    {
+      "repeat": 0,
+      "mode": "reranked",
+      "seconds": 17.947133378998842
+    },
+    {
+      "repeat": 1,
+      "mode": "none",
+      "seconds": 0.004121463000046788
+    },
+    {
+      "repeat": 1,
+      "mode": "lexical",
+      "seconds": 0.03030385199963348
+    },
+    {
+      "repeat": 1,
+      "mode": "reranked",
+      "seconds": 15.52285167899936
+    },
+    {
+      "repeat": 2,
+      "mode": "none",
+      "seconds": 0.010439331001180108
+    },
+    {
+      "repeat": 2,
+      "mode": "lexical",
+      "seconds": 0.03327789200011466
+    },
+    {
+      "repeat": 2,
+      "mode": "reranked",
+      "seconds": 14.658221867000975
+    }
+  ],
+  "lexical_phases": [
+    {
+      "repeat": 0,
+      "phase": "cold",
+      "prepare": 0.014658842999779154,
+      "total": 0.030115264000414754,
+      "selected": [
+        [
+          "Queue shutdown",
+          "Sample application"
+        ],
+        [],
+        [
+          "Sample application"
+        ],
+        [
+          "Migration batch"
+        ],
+        [
+          "Payment retries",
+          "Deadline budgeting"
+        ],
+        [],
+        [
+          "XML feed importer"
+        ],
+        [
+          "Publish settings"
+        ]
+      ]
+    },
+    {
+      "repeat": 0,
+      "phase": "changed",
+      "prepare": 0.0075423869984661,
+      "total": 0.019299155999760842,
+      "selected": [
+        [
+          "Queue shutdown",
+          "Sample application"
+        ],
+        [],
+        [
+          "Sample application"
+        ],
+        [
+          "Migration batch"
+        ],
+        [
+          "Payment retries",
+          "Deadline budgeting"
+        ],
+        [],
+        [],
+        [
+          "Publish settings"
+        ]
+      ]
+    },
+    {
+      "repeat": 0,
+      "phase": "warm",
+      "prepare": 0.0009045009992405539,
+      "total": 0.02212169999984326,
+      "selected": [
+        [
+          "Queue shutdown",
+          "Sample application"
+        ],
+        [],
+        [
+          "Sample application"
+        ],
+        [
+          "Migration batch"
+        ],
+        [
+          "Payment retries",
+          "Deadline budgeting"
+        ],
+        [],
+        [],
+        [
+          "Publish settings"
+        ]
+      ]
+    },
+    {
+      "repeat": 1,
+      "phase": "cold",
+      "prepare": 0.014200112000253284,
+      "total": 0.026961172001392697,
+      "selected": [
+        [
+          "Queue shutdown",
+          "Sample application"
+        ],
+        [],
+        [
+          "Sample application"
+        ],
+        [
+          "Migration batch"
+        ],
+        [
+          "Payment retries",
+          "Deadline budgeting"
+        ],
+        [],
+        [
+          "XML feed importer"
+        ],
+        [
+          "Publish settings"
+        ]
+      ]
+    },
+    {
+      "repeat": 1,
+      "phase": "changed",
+      "prepare": 0.013970336000056705,
+      "total": 0.02830730399909953,
+      "selected": [
+        [
+          "Queue shutdown",
+          "Sample application"
+        ],
+        [],
+        [
+          "Sample application"
+        ],
+        [
+          "Migration batch"
+        ],
+        [
+          "Payment retries",
+          "Deadline budgeting"
+        ],
+        [],
+        [],
+        [
+          "Publish settings"
+        ]
+      ]
+    },
+    {
+      "repeat": 1,
+      "phase": "warm",
+      "prepare": 0.006741757000781945,
+      "total": 0.018036326000583358,
+      "selected": [
+        [
+          "Queue shutdown",
+          "Sample application"
+        ],
+        [],
+        [
+          "Sample application"
+        ],
+        [
+          "Migration batch"
+        ],
+        [
+          "Payment retries",
+          "Deadline budgeting"
+        ],
+        [],
+        [],
+        [
+          "Publish settings"
+        ]
+      ]
+    },
+    {
+      "repeat": 2,
+      "phase": "cold",
+      "prepare": 0.016491092999785906,
+      "total": 0.02600068799984001,
+      "selected": [
+        [
+          "Queue shutdown",
+          "Sample application"
+        ],
+        [],
+        [
+          "Sample application"
+        ],
+        [
+          "Migration batch"
+        ],
+        [
+          "Payment retries",
+          "Deadline budgeting"
+        ],
+        [],
+        [
+          "XML feed importer"
+        ],
+        [
+          "Publish settings"
+        ]
+      ]
+    },
+    {
+      "repeat": 2,
+      "phase": "changed",
+      "prepare": 0.0093249769997783,
+      "total": 0.01852145699922403,
+      "selected": [
+        [
+          "Queue shutdown",
+          "Sample application"
+        ],
+        [],
+        [
+          "Sample application"
+        ],
+        [
+          "Migration batch"
+        ],
+        [
+          "Payment retries",
+          "Deadline budgeting"
+        ],
+        [],
+        [],
+        [
+          "Publish settings"
+        ]
+      ]
+    },
+    {
+      "repeat": 2,
+      "phase": "warm",
+      "prepare": 0.0007541729992226465,
+      "total": 0.010154695999517571,
+      "selected": [
+        [
+          "Queue shutdown",
+          "Sample application"
+        ],
+        [],
+        [
+          "Sample application"
+        ],
+        [
+          "Migration batch"
+        ],
+        [
+          "Payment retries",
+          "Deadline budgeting"
+        ],
+        [],
+        [],
+        [
+          "Publish settings"
+        ]
+      ]
+    },
+    {
+      "repeat": 3,
+      "phase": "cold",
+      "prepare": 0.007959476999531034,
+      "total": 0.01726968900038628,
+      "selected": [
+        [
+          "Queue shutdown",
+          "Sample application"
+        ],
+        [],
+        [
+          "Sample application"
+        ],
+        [
+          "Migration batch"
+        ],
+        [
+          "Payment retries",
+          "Deadline budgeting"
+        ],
+        [],
+        [
+          "XML feed importer"
+        ],
+        [
+          "Publish settings"
+        ]
+      ]
+    },
+    {
+      "repeat": 3,
+      "phase": "changed",
+      "prepare": 0.01000512000064191,
+      "total": 0.019752276999497553,
+      "selected": [
+        [
+          "Queue shutdown",
+          "Sample application"
+        ],
+        [],
+        [
+          "Sample application"
+        ],
+        [
+          "Migration batch"
+        ],
+        [
+          "Payment retries",
+          "Deadline budgeting"
+        ],
+        [],
+        [],
+        [
+          "Publish settings"
+        ]
+      ]
+    },
+    {
+      "repeat": 3,
+      "phase": "warm",
+      "prepare": 0.000765991000662325,
+      "total": 0.009398094000061974,
+      "selected": [
+        [
+          "Queue shutdown",
+          "Sample application"
+        ],
+        [],
+        [
+          "Sample application"
+        ],
+        [
+          "Migration batch"
+        ],
+        [
+          "Payment retries",
+          "Deadline budgeting"
+        ],
+        [],
+        [],
+        [
+          "Publish settings"
+        ]
+      ]
+    },
+    {
+      "repeat": 4,
+      "phase": "cold",
+      "prepare": 0.008676691999426112,
+      "total": 0.017843191000793013,
+      "selected": [
+        [
+          "Queue shutdown",
+          "Sample application"
+        ],
+        [],
+        [
+          "Sample application"
+        ],
+        [
+          "Migration batch"
+        ],
+        [
+          "Payment retries",
+          "Deadline budgeting"
+        ],
+        [],
+        [
+          "XML feed importer"
+        ],
+        [
+          "Publish settings"
+        ]
+      ]
+    },
+    {
+      "repeat": 4,
+      "phase": "changed",
+      "prepare": 0.011311165999359218,
+      "total": 0.020772770998519263,
+      "selected": [
+        [
+          "Queue shutdown",
+          "Sample application"
+        ],
+        [],
+        [
+          "Sample application"
+        ],
+        [
+          "Migration batch"
+        ],
+        [
+          "Payment retries",
+          "Deadline budgeting"
+        ],
+        [],
+        [],
+        [
+          "Publish settings"
+        ]
+      ]
+    },
+    {
+      "repeat": 4,
+      "phase": "warm",
+      "prepare": 0.000768242000049213,
+      "total": 0.010185473000092315,
+      "selected": [
+        [
+          "Queue shutdown",
+          "Sample application"
+        ],
+        [],
+        [
+          "Sample application"
+        ],
+        [
+          "Migration batch"
+        ],
+        [
+          "Payment retries",
+          "Deadline budgeting"
+        ],
+        [],
+        [],
+        [
+          "Publish settings"
+        ]
+      ]
+    }
+  ],
+  "measurements": [
+    {
+      "phase": "cold",
+      "prepare": 0.008558213001379045,
+      "total": 21.166655727000034,
+      "stages": {
+        "dense": 2.7884518509999907,
+        "encoded": 8,
+        "reused": 0,
+        "numerical": {
+          "startup_seconds": 1.3201254899995547,
+          "corpus_seconds": 0.5164880009997432,
+          "query_seconds": 0.21803640500002075,
+          "rerank_seconds": 0.0,
+          "elapsed_seconds": 2.054668724000294,
+          "peak_memory_bytes": 1800904704
+        },
+        "rerank": 6.83191544300098,
+        "keyword_search": 0.0005092950013931841,
+        "original_overlap_search": 0.003325204999782727,
+        "render_and_measure": 0.0041391830000065966
+      },
+      "variants": {
+        "original": [
+          {
+            "query": "identifier",
+            "selected": [
+              "Queue shutdown",
+              "Sample application"
+            ],
+            "relevant": 1,
+            "correct": 1,
+            "wrong": 1,
+            "candidates_relevant": 1,
+            "characters": 927,
+            "budget_exclusions": 0,
+            "rendered": "\n\n--- Project memory: historical evidence ---\nThese are previously accepted lessons, not current instructions or proof of correctness. Check current files and requirements. Authored instructions and authoritative project guidance govern this task.\n\n### Queue shutdown\nMemory: m-0c0561c8eac35951170ce59def852741/r-249bbbbe3625b5c1b3f229d1bcfad019\nCall drainWorkerQueue before stopping a worker.\nQualification: Only during graceful shutdown. A forced stop must return immediately.\nAuthorship: human; source: test-author\nEvidence: human-authored lesson; no host-verified execution evidence.\n\n### Sample application\nMemory: m-a42a997cc91228f569510cd5f0fb4d33/r-61f78fff2ba7e594f64b222c21189efb\nThe demonstration worker prints an empty queue on startup.\nQualification: Only in examples/demo.py.\nAuthorship: human; source: test-author\nEvidence: human-authored lesson; no host-verified execution evidence.\n\n--- End project memory ---\n",
+            "assertions_met": true,
+            "qualifications_preserved": true,
+            "encoder_tokens": 276
+          },
+          {
+            "query": "paraphrase",
+            "selected": [
+              "Queue shutdown",
+              "Publish settings"
+            ],
+            "relevant": 1,
+            "correct": 1,
+            "wrong": 1,
+            "candidates_relevant": 1,
+            "characters": 959,
+            "budget_exclusions": 0,
+            "rendered": "\n\n--- Project memory: historical evidence ---\nThese are previously accepted lessons, not current instructions or proof of correctness. Check current files and requirements. Authored instructions and authoritative project guidance govern this task.\n\n### Queue shutdown\nMemory: m-0c0561c8eac35951170ce59def852741/r-249bbbbe3625b5c1b3f229d1bcfad019\nCall drainWorkerQueue before stopping a worker.\nQualification: Only during graceful shutdown. A forced stop must return immediately.\nAuthorship: human; source: test-author\nEvidence: human-authored lesson; no host-verified execution evidence.\n\n### Publish settings\nMemory: m-98dd867c2610bf87633c360cd4e94535/r-1e3928379261e1510d2387b834521bd6\nFlush the replacement file in the same directory before atomic replacement.\nQualification: Only replace files in the active checkout.\nAuthorship: human; source: test-author\nEvidence: human-authored lesson; no host-verified execution evidence.\n\n--- End project memory ---\n",
+            "assertions_met": true,
+            "qualifications_preserved": true,
+            "encoder_tokens": 275
+          },
+          {
+            "query": "path",
+            "selected": [
+              "Sample application",
+              "Queue shutdown"
+            ],
+            "relevant": 1,
+            "correct": 1,
+            "wrong": 1,
+            "candidates_relevant": 1,
+            "characters": 927,
+            "budget_exclusions": 0,
+            "rendered": "\n\n--- Project memory: historical evidence ---\nThese are previously accepted lessons, not current instructions or proof of correctness. Check current files and requirements. Authored instructions and authoritative project guidance govern this task.\n\n### Sample application\nMemory: m-a42a997cc91228f569510cd5f0fb4d33/r-61f78fff2ba7e594f64b222c21189efb\nThe demonstration worker prints an empty queue on startup.\nQualification: Only in examples/demo.py.\nAuthorship: human; source: test-author\nEvidence: human-authored lesson; no host-verified execution evidence.\n\n### Queue shutdown\nMemory: m-0c0561c8eac35951170ce59def852741/r-249bbbbe3625b5c1b3f229d1bcfad019\nCall drainWorkerQueue before stopping a worker.\nQualification: Only during graceful shutdown. A forced stop must return immediately.\nAuthorship: human; source: test-author\nEvidence: human-authored lesson; no host-verified execution evidence.\n\n--- End project memory ---\n",
+            "assertions_met": true,
+            "qualifications_preserved": true,
+            "encoder_tokens": 276
+          },
+          {
+            "query": "version",
+            "selected": [
+              "Migration batch",
+              "Legacy import batch",
+              "XML feed importer"
+            ],
+            "relevant": 1,
+            "correct": 0,
+            "wrong": 3,
+            "candidates_relevant": 1,
+            "characters": 1228,
+            "budget_exclusions": 0,
+            "rendered": "\n\n--- Project memory: historical evidence ---\nThese are previously accepted lessons, not current instructions or proof of correctness. Check current files and requirements. Authored instructions and authoritative project guidance govern this task.\n\n### Migration batch\nMemory: m-eca3e30276d6b9e4c4348b8c86ba393b/r-23e993cb88ef9dd37e8abc7e7f2574cb\nUse a batch of 18 items in migrateBatch.\nQualification: For v2 migrations. The v1 limit was 24.\nAuthorship: human; source: test-author\nEvidence: human-authored lesson; no host-verified execution evidence.\n\n### Legacy import batch\nMemory: m-0c9f53a580f1a2f5720fd2fe022ee9ac/r-321b0da53c03aabf2b60f4a2430340c8\nUse a batch of 24 items for the v1 offline migration.\nQualification: Only for offline conversions of v1 archives.\nAuthorship: human; source: test-author\nEvidence: human-authored lesson; no host-verified execution evidence.\n\n### XML feed importer\nMemory: m-337227d1b98f8baf4687d6171c413630/r-7300c47ba40d7dd54114757dace0fa04\nSet xmlFeedImporter.pollInterval to 45 seconds.\nQualification: For the XML feed importer in legacy deployments.\nAuthorship: human; source: test-author\nEvidence: human-authored lesson; no host-verified execution evidence.\n\n--- End project memory ---\n",
+            "assertions_met": false,
+            "qualifications_preserved": true,
+            "encoder_tokens": 401
+          },
+          {
+            "query": "multi",
+            "selected": [
+              "Payment retries",
+              "Deadline budgeting"
+            ],
+            "relevant": 2,
+            "correct": 2,
+            "wrong": 0,
+            "candidates_relevant": 2,
+            "characters": 928,
+            "budget_exclusions": 0,
+            "rendered": "\n\n--- Project memory: historical evidence ---\nThese are previously accepted lessons, not current instructions or proof of correctness. Check current files and requirements. Authored instructions and authoritative project guidance govern this task.\n\n### Payment retries\nMemory: m-f4c455b914f5488b7283b94b5e497171/r-f5e11bc1a891f0b0512359435d2cddae\nRetry a timed-out charge only when it has an idempotency key.\nQualification: A completed charge may have timed out on the client.\nAuthorship: human; source: test-author\nEvidence: human-authored lesson; no host-verified execution evidence.\n\n### Deadline budgeting\nMemory: m-46e4a8bfe0251c7257a427f3f57ca87d/r-2754653b0b1b419db4ecfab7423dd0a1\nUse a monotonic deadline for the entire operation.\nQualification: A retry consumes the remaining time.\nAuthorship: human; source: test-author\nEvidence: human-authored lesson; no host-verified execution evidence.\n\n--- End project memory ---\n",
+            "assertions_met": true,
+            "qualifications_preserved": true,
+            "encoder_tokens": 281
+          },
+          {
+            "query": "irrelevant",
+            "selected": [],
+            "relevant": 0,
+            "correct": 0,
+            "wrong": 0,
+            "candidates_relevant": 0,
+            "characters": 0,
+            "budget_exclusions": 0,
+            "rendered": "",
+            "assertions_met": true,
+            "qualifications_preserved": true,
+            "encoder_tokens": 0
+          },
+          {
+            "query": "deleted",
+            "selected": [
+              "XML feed importer"
+            ],
+            "relevant": 0,
+            "correct": 0,
+            "wrong": 1,
+            "candidates_relevant": 0,
+            "characters": 598,
+            "budget_exclusions": 0,
+            "rendered": "\n\n--- Project memory: historical evidence ---\nThese are previously accepted lessons, not current instructions or proof of correctness. Check current files and requirements. Authored instructions and authoritative project guidance govern this task.\n\n### XML feed importer\nMemory: m-337227d1b98f8baf4687d6171c413630/r-7300c47ba40d7dd54114757dace0fa04\nSet xmlFeedImporter.pollInterval to 45 seconds.\nQualification: For the XML feed importer in legacy deployments.\nAuthorship: human; source: test-author\nEvidence: human-authored lesson; no host-verified execution evidence.\n\n--- End project memory ---\n",
+            "assertions_met": false,
+            "qualifications_preserved": true,
+            "encoder_tokens": 165
+          },
+          {
+            "query": "scope",
+            "selected": [
+              "Publish settings"
+            ],
+            "relevant": 1,
+            "correct": 1,
+            "wrong": 0,
+            "candidates_relevant": 1,
+            "characters": 619,
+            "budget_exclusions": 0,
+            "rendered": "\n\n--- Project memory: historical evidence ---\nThese are previously accepted lessons, not current instructions or proof of correctness. Check current files and requirements. Authored instructions and authoritative project guidance govern this task.\n\n### Publish settings\nMemory: m-98dd867c2610bf87633c360cd4e94535/r-1e3928379261e1510d2387b834521bd6\nFlush the replacement file in the same directory before atomic replacement.\nQualification: Only replace files in the active checkout.\nAuthorship: human; source: test-author\nEvidence: human-authored lesson; no host-verified execution evidence.\n\n--- End project memory ---\n",
+            "assertions_met": true,
+            "qualifications_preserved": true,
+            "encoder_tokens": 158
+          }
+        ],
+        "none": [
+          {
+            "query": "identifier",
+            "selected": [],
+            "relevant": 1,
+            "correct": 0,
+            "wrong": 0,
+            "candidates_relevant": 0,
+            "characters": 0,
+            "budget_exclusions": 0,
+            "assertions_met": false,
+            "qualifications_preserved": true,
+            "encoder_tokens": 0
+          },
+          {
+            "query": "paraphrase",
+            "selected": [],
+            "relevant": 1,
+            "correct": 0,
+            "wrong": 0,
+            "candidates_relevant": 0,
+            "characters": 0,
+            "budget_exclusions": 0,
+            "assertions_met": false,
+            "qualifications_preserved": true,
+            "encoder_tokens": 0
+          },
+          {
+            "query": "path",
+            "selected": [],
+            "relevant": 1,
+            "correct": 0,
+            "wrong": 0,
+            "candidates_relevant": 0,
+            "characters": 0,
+            "budget_exclusions": 0,
+            "assertions_met": false,
+            "qualifications_preserved": true,
+            "encoder_tokens": 0
+          },
+          {
+            "query": "version",
+            "selected": [],
+            "relevant": 1,
+            "correct": 0,
+            "wrong": 0,
+            "candidates_relevant": 0,
+            "characters": 0,
+            "budget_exclusions": 0,
+            "assertions_met": false,
+            "qualifications_preserved": true,
+            "encoder_tokens": 0
+          },
+          {
+            "query": "multi",
+            "selected": [],
+            "relevant": 2,
+            "correct": 0,
+            "wrong": 0,
+            "candidates_relevant": 0,
+            "characters": 0,
+            "budget_exclusions": 0,
+            "assertions_met": false,
+            "qualifications_preserved": true,
+            "encoder_tokens": 0
+          },
+          {
+            "query": "irrelevant",
+            "selected": [],
+            "relevant": 0,
+            "correct": 0,
+            "wrong": 0,
+            "candidates_relevant": 0,
+            "characters": 0,
+            "budget_exclusions": 0,
+            "assertions_met": true,
+            "qualifications_preserved": true,
+            "encoder_tokens": 0
+          },
+          {
+            "query": "deleted",
+            "selected": [],
+            "relevant": 0,
+            "correct": 0,
+            "wrong": 0,
+            "candidates_relevant": 0,
+            "characters": 0,
+            "budget_exclusions": 0,
+            "assertions_met": true,
+            "qualifications_preserved": true,
+            "encoder_tokens": 0
+          },
+          {
+            "query": "scope",
+            "selected": [],
+            "relevant": 1,
+            "correct": 0,
+            "wrong": 0,
+            "candidates_relevant": 0,
+            "characters": 0,
+            "budget_exclusions": 0,
+            "assertions_met": false,
+            "qualifications_preserved": true,
+            "encoder_tokens": 0
+          }
+        ],
+        "curated": [
+          {
+            "query": "identifier",
+            "selected": [
+              "Queue shutdown",
+              "Publish settings"
+            ],
+            "relevant": 1,
+            "correct": 1,
+            "wrong": 1,
+            "candidates_relevant": 1,
+            "characters": 268,
+            "budget_exclusions": 0,
+            "assertions_met": true,
+            "qualifications_preserved": true,
+            "encoder_tokens": 65
+          },
+          {
+            "query": "paraphrase",
+            "selected": [
+              "Queue shutdown",
+              "Publish settings"
+            ],
+            "relevant": 1,
+            "correct": 1,
+            "wrong": 1,
+            "candidates_relevant": 1,
+            "characters": 268,
+            "budget_exclusions": 0,
+            "assertions_met": true,
+            "qualifications_preserved": true,
+            "encoder_tokens": 65
+          },
+          {
+            "query": "path",
+            "selected": [
+              "Queue shutdown",
+              "Publish settings"
+            ],
+            "relevant": 1,
+            "correct": 0,
+            "wrong": 2,
+            "candidates_relevant": 0,
+            "characters": 268,
+            "budget_exclusions": 0,
+            "assertions_met": false,
+            "qualifications_preserved": true,
+            "encoder_tokens": 65
+          },
+          {
+            "query": "version",
+            "selected": [
+              "Queue shutdown",
+              "Publish settings"
+            ],
+            "relevant": 1,
+            "correct": 0,
+            "wrong": 2,
+            "candidates_relevant": 0,
+            "characters": 268,
+            "budget_exclusions": 0,
+            "assertions_met": false,
+            "qualifications_preserved": true,
+            "encoder_tokens": 65
+          },
+          {
+            "query": "multi",
+            "selected": [
+              "Queue shutdown",
+              "Publish settings"
+            ],
+            "relevant": 2,
+            "correct": 0,
+            "wrong": 2,
+            "candidates_relevant": 0,
+            "characters": 268,
+            "budget_exclusions": 0,
+            "assertions_met": false,
+            "qualifications_preserved": true,
+            "encoder_tokens": 65
+          },
+          {
+            "query": "irrelevant",
+            "selected": [
+              "Queue shutdown",
+              "Publish settings"
+            ],
+            "relevant": 0,
+            "correct": 0,
+            "wrong": 2,
+            "candidates_relevant": 0,
+            "characters": 268,
+            "budget_exclusions": 0,
+            "assertions_met": true,
+            "qualifications_preserved": true,
+            "encoder_tokens": 65
+          },
+          {
+            "query": "deleted",
+            "selected": [
+              "Queue shutdown",
+              "Publish settings"
+            ],
+            "relevant": 0,
+            "correct": 0,
+            "wrong": 2,
+            "candidates_relevant": 0,
+            "characters": 268,
+            "budget_exclusions": 0,
+            "assertions_met": true,
+            "qualifications_preserved": true,
+            "encoder_tokens": 65
+          },
+          {
+            "query": "scope",
+            "selected": [
+              "Queue shutdown",
+              "Publish settings"
+            ],
+            "relevant": 1,
+            "correct": 1,
+            "wrong": 1,
+            "candidates_relevant": 1,
+            "characters": 268,
+            "budget_exclusions": 0,
+            "assertions_met": true,
+            "qualifications_preserved": true,
+            "encoder_tokens": 65
+          }
+        ],
+        "lexical": [
+          {
+            "query": "identifier",
+            "selected": [
+              "Queue shutdown",
+              "Sample application"
+            ],
+            "relevant": 1,
+            "correct": 1,
+            "wrong": 1,
+            "candidates_relevant": 1,
+            "characters": 492,
+            "budget_exclusions": 0,
+            "assertions_met": true,
+            "qualifications_preserved": true,
+            "encoder_tokens": 139
+          },
+          {
+            "query": "paraphrase",
+            "selected": [],
+            "relevant": 1,
+            "correct": 0,
+            "wrong": 0,
+            "candidates_relevant": 1,
+            "characters": 0,
+            "budget_exclusions": 0,
+            "assertions_met": false,
+            "qualifications_preserved": true,
+            "encoder_tokens": 0
+          },
+          {
+            "query": "path",
+            "selected": [
+              "Sample application"
+            ],
+            "relevant": 1,
+            "correct": 1,
+            "wrong": 0,
+            "candidates_relevant": 1,
+            "characters": 315,
+            "budget_exclusions": 0,
+            "assertions_met": true,
+            "qualifications_preserved": true,
+            "encoder_tokens": 85
+          },
+          {
+            "query": "version",
+            "selected": [
+              "Migration batch"
+            ],
+            "relevant": 1,
+            "correct": 0,
+            "wrong": 1,
+            "candidates_relevant": 1,
+            "characters": 308,
+            "budget_exclusions": 0,
+            "assertions_met": false,
+            "qualifications_preserved": true,
+            "encoder_tokens": 88
+          },
+          {
+            "query": "multi",
+            "selected": [
+              "Payment retries",
+              "Deadline budgeting"
+            ],
+            "relevant": 2,
+            "correct": 2,
+            "wrong": 0,
+            "candidates_relevant": 2,
+            "characters": 494,
+            "budget_exclusions": 0,
+            "assertions_met": true,
+            "qualifications_preserved": true,
+            "encoder_tokens": 136
+          },
+          {
+            "query": "irrelevant",
+            "selected": [],
+            "relevant": 0,
+            "correct": 0,
+            "wrong": 0,
+            "candidates_relevant": 0,
+            "characters": 0,
+            "budget_exclusions": 0,
+            "assertions_met": true,
+            "qualifications_preserved": true,
+            "encoder_tokens": 0
+          },
+          {
+            "query": "deleted",
+            "selected": [
+              "XML feed importer"
+            ],
+            "relevant": 0,
+            "correct": 0,
+            "wrong": 1,
+            "candidates_relevant": 0,
+            "characters": 326,
+            "budget_exclusions": 0,
+            "assertions_met": false,
+            "qualifications_preserved": true,
+            "encoder_tokens": 95
+          },
+          {
+            "query": "scope",
+            "selected": [
+              "Publish settings"
+            ],
+            "relevant": 1,
+            "correct": 1,
+            "wrong": 0,
+            "candidates_relevant": 1,
+            "characters": 346,
+            "budget_exclusions": 0,
+            "assertions_met": true,
+            "qualifications_preserved": true,
+            "encoder_tokens": 90
+          }
+        ],
+        "hybrid": [
+          {
+            "query": "identifier",
+            "selected": [
+              "Queue shutdown",
+              "Sample application",
+              "Publish settings",
+              "Deadline budgeting",
+              "XML feed importer"
+            ],
+            "relevant": 1,
+            "correct": 1,
+            "wrong": 4,
+            "candidates_relevant": 1,
+            "characters": 984,
+            "budget_exclusions": 3,
+            "assertions_met": true,
+            "qualifications_preserved": true,
+            "encoder_tokens": 287
+          },
+          {
+            "query": "paraphrase",
+            "selected": [
+              "Queue shutdown",
+              "Publish settings",
+              "Deadline budgeting",
+              "Sample application",
+              "Payment retries"
+            ],
+            "relevant": 1,
+            "correct": 1,
+            "wrong": 4,
+            "candidates_relevant": 1,
+            "characters": 1000,
+            "budget_exclusions": 3,
+            "assertions_met": true,
+            "qualifications_preserved": true,
+            "encoder_tokens": 285
+          },
+          {
+            "query": "path",
+            "selected": [
+              "Sample application",
+              "Queue shutdown",
+              "Deadline budgeting",
+              "Payment retries",
+              "Publish settings"
+            ],
+            "relevant": 1,
+            "correct": 1,
+            "wrong": 4,
+            "candidates_relevant": 1,
+            "characters": 1000,
+            "budget_exclusions": 3,
+            "assertions_met": true,
+            "qualifications_preserved": true,
+            "encoder_tokens": 285
+          },
+          {
+            "query": "version",
+            "selected": [
+              "Migration batch",
+              "XML feed importer",
+              "Legacy import batch",
+              "Publish settings",
+              "Deadline budgeting"
+            ],
+            "relevant": 1,
+            "correct": 0,
+            "wrong": 5,
+            "candidates_relevant": 1,
+            "characters": 964,
+            "budget_exclusions": 3,
+            "assertions_met": false,
+            "qualifications_preserved": true,
+            "encoder_tokens": 285
+          },
+          {
+            "query": "multi",
+            "selected": [
+              "Payment retries",
+              "Deadline budgeting",
+              "XML feed importer",
+              "Queue shutdown",
+              "Legacy import batch"
+            ],
+            "relevant": 2,
+            "correct": 2,
+            "wrong": 3,
+            "candidates_relevant": 2,
+            "characters": 995,
+            "budget_exclusions": 3,
+            "assertions_met": true,
+            "qualifications_preserved": true,
+            "encoder_tokens": 294
+          },
+          {
+            "query": "irrelevant",
+            "selected": [
+              "XML feed importer",
+              "Legacy import batch",
+              "Publish settings",
+              "Migration batch",
+              "Queue shutdown"
+            ],
+            "relevant": 0,
+            "correct": 0,
+            "wrong": 5,
+            "candidates_relevant": 0,
+            "characters": 989,
+            "budget_exclusions": 3,
+            "assertions_met": true,
+            "qualifications_preserved": true,
+            "encoder_tokens": 296
+          },
+          {
+            "query": "deleted",
+            "selected": [
+              "XML feed importer",
+              "Publish settings",
+              "Legacy import batch",
+              "Migration batch",
+              "Payment retries"
+            ],
+            "relevant": 0,
+            "correct": 0,
+            "wrong": 5,
+            "candidates_relevant": 0,
+            "characters": 988,
+            "budget_exclusions": 3,
+            "assertions_met": false,
+            "qualifications_preserved": true,
+            "encoder_tokens": 295
+          },
+          {
+            "query": "scope",
+            "selected": [
+              "Publish settings",
+              "Payment retries",
+              "Deadline budgeting",
+              "Queue shutdown",
+              "XML feed importer"
+            ],
+            "relevant": 1,
+            "correct": 1,
+            "wrong": 4,
+            "candidates_relevant": 1,
+            "characters": 1011,
+            "budget_exclusions": 3,
+            "assertions_met": true,
+            "qualifications_preserved": true,
+            "encoder_tokens": 295
+          }
+        ],
+        "reranked": [
+          {
+            "query": "identifier",
+            "selected": [
+              "Queue shutdown",
+              "Sample application"
+            ],
+            "relevant": 1,
+            "correct": 1,
+            "wrong": 1,
+            "candidates_relevant": 1,
+            "characters": 492,
+            "budget_exclusions": 0,
+            "assertions_met": true,
+            "qualifications_preserved": true,
+            "encoder_tokens": 139
+          },
+          {
+            "query": "paraphrase",
+            "selected": [],
+            "relevant": 1,
+            "correct": 0,
+            "wrong": 0,
+            "candidates_relevant": 1,
+            "characters": 0,
+            "budget_exclusions": 0,
+            "assertions_met": false,
+            "qualifications_preserved": true,
+            "encoder_tokens": 0
+          },
+          {
+            "query": "path",
+            "selected": [
+              "Sample application",
+              "Queue shutdown"
+            ],
+            "relevant": 1,
+            "correct": 1,
+            "wrong": 1,
+            "candidates_relevant": 1,
+            "characters": 492,
+            "budget_exclusions": 0,
+            "assertions_met": true,
+            "qualifications_preserved": true,
+            "encoder_tokens": 139
+          },
+          {
+            "query": "version",
+            "selected": [
+              "Migration batch",
+              "Legacy import batch"
+            ],
+            "relevant": 1,
+            "correct": 0,
+            "wrong": 2,
+            "candidates_relevant": 1,
+            "characters": 472,
+            "budget_exclusions": 0,
+            "assertions_met": false,
+            "qualifications_preserved": true,
+            "encoder_tokens": 137
+          },
+          {
+            "query": "multi",
+            "selected": [
+              "Deadline budgeting",
+              "Payment retries"
+            ],
+            "relevant": 2,
+            "correct": 2,
+            "wrong": 0,
+            "candidates_relevant": 2,
+            "characters": 494,
+            "budget_exclusions": 0,
+            "assertions_met": true,
+            "qualifications_preserved": true,
+            "encoder_tokens": 136
+          },
+          {
+            "query": "irrelevant",
+            "selected": [],
+            "relevant": 0,
+            "correct": 0,
+            "wrong": 0,
+            "candidates_relevant": 0,
+            "characters": 0,
+            "budget_exclusions": 0,
+            "assertions_met": true,
+            "qualifications_preserved": true,
+            "encoder_tokens": 0
+          },
+          {
+            "query": "deleted",
+            "selected": [
+              "XML feed importer"
+            ],
+            "relevant": 0,
+            "correct": 0,
+            "wrong": 1,
+            "candidates_relevant": 0,
+            "characters": 326,
+            "budget_exclusions": 0,
+            "assertions_met": false,
+            "qualifications_preserved": true,
+            "encoder_tokens": 95
+          },
+          {
+            "query": "scope",
+            "selected": [
+              "Publish settings"
+            ],
+            "relevant": 1,
+            "correct": 1,
+            "wrong": 0,
+            "candidates_relevant": 1,
+            "characters": 346,
+            "budget_exclusions": 0,
+            "assertions_met": true,
+            "qualifications_preserved": true,
+            "encoder_tokens": 90
+          }
+        ]
+      }
+    },
+    {
+      "phase": "changed",
+      "prepare": 0.016180242999325856,
+      "total": 15.698793112000203,
+      "stages": {
+        "dense": 2.2510671829986677,
+        "encoded": 1,
+        "reused": 6,
+        "numerical": {
+          "startup_seconds": 1.2559072149997519,
+          "corpus_seconds": 0.07992592600021453,
+          "query_seconds": 0.24412512900016736,
+          "rerank_seconds": 0.0,
+          "elapsed_seconds": 1.5799802399997134,
+          "peak_memory_bytes": 1700569088
+        },
+        "rerank": 7.152143950001118,
+        "keyword_search": 0.0006362189997162204,
+        "original_overlap_search": 0.0030560680006601615,
+        "render_and_measure": 0.004091144000994973
+      },
+      "variants": {
+        "original": [
+          {
+            "query": "identifier",
+            "selected": [
+              "Queue shutdown",
+              "Sample application"
+            ],
+            "relevant": 1,
+            "correct": 1,
+            "wrong": 1,
+            "candidates_relevant": 1,
+            "characters": 927,
+            "budget_exclusions": 0,
+            "rendered": "\n\n--- Project memory: historical evidence ---\nThese are previously accepted lessons, not current instructions or proof of correctness. Check current files and requirements. Authored instructions and authoritative project guidance govern this task.\n\n### Queue shutdown\nMemory: m-0c0561c8eac35951170ce59def852741/r-249bbbbe3625b5c1b3f229d1bcfad019\nCall drainWorkerQueue before stopping a worker.\nQualification: Only during graceful shutdown. A forced stop must return immediately.\nAuthorship: human; source: test-author\nEvidence: human-authored lesson; no host-verified execution evidence.\n\n### Sample application\nMemory: m-a42a997cc91228f569510cd5f0fb4d33/r-61f78fff2ba7e594f64b222c21189efb\nThe demonstration worker prints an empty queue on startup.\nQualification: Only in examples/demo.py.\nAuthorship: human; source: test-author\nEvidence: human-authored lesson; no host-verified execution evidence.\n\n--- End project memory ---\n",
+            "assertions_met": true,
+            "qualifications_preserved": true,
+            "encoder_tokens": 276
+          },
+          {
+            "query": "paraphrase",
+            "selected": [
+              "Queue shutdown",
+              "Publish settings"
+            ],
+            "relevant": 1,
+            "correct": 1,
+            "wrong": 1,
+            "candidates_relevant": 1,
+            "characters": 959,
+            "budget_exclusions": 0,
+            "rendered": "\n\n--- Project memory: historical evidence ---\nThese are previously accepted lessons, not current instructions or proof of correctness. Check current files and requirements. Authored instructions and authoritative project guidance govern this task.\n\n### Queue shutdown\nMemory: m-0c0561c8eac35951170ce59def852741/r-249bbbbe3625b5c1b3f229d1bcfad019\nCall drainWorkerQueue before stopping a worker.\nQualification: Only during graceful shutdown. A forced stop must return immediately.\nAuthorship: human; source: test-author\nEvidence: human-authored lesson; no host-verified execution evidence.\n\n### Publish settings\nMemory: m-98dd867c2610bf87633c360cd4e94535/r-1e3928379261e1510d2387b834521bd6\nFlush the replacement file in the same directory before atomic replacement.\nQualification: Only replace files in the active checkout.\nAuthorship: human; source: test-author\nEvidence: human-authored lesson; no host-verified execution evidence.\n\n--- End project memory ---\n",
+            "assertions_met": true,
+            "qualifications_preserved": true,
+            "encoder_tokens": 275
+          },
+          {
+            "query": "path",
+            "selected": [
+              "Sample application",
+              "Queue shutdown"
+            ],
+            "relevant": 1,
+            "correct": 1,
+            "wrong": 1,
+            "candidates_relevant": 1,
+            "characters": 927,
+            "budget_exclusions": 0,
+            "rendered": "\n\n--- Project memory: historical evidence ---\nThese are previously accepted lessons, not current instructions or proof of correctness. Check current files and requirements. Authored instructions and authoritative project guidance govern this task.\n\n### Sample application\nMemory: m-a42a997cc91228f569510cd5f0fb4d33/r-61f78fff2ba7e594f64b222c21189efb\nThe demonstration worker prints an empty queue on startup.\nQualification: Only in examples/demo.py.\nAuthorship: human; source: test-author\nEvidence: human-authored lesson; no host-verified execution evidence.\n\n### Queue shutdown\nMemory: m-0c0561c8eac35951170ce59def852741/r-249bbbbe3625b5c1b3f229d1bcfad019\nCall drainWorkerQueue before stopping a worker.\nQualification: Only during graceful shutdown. A forced stop must return immediately.\nAuthorship: human; source: test-author\nEvidence: human-authored lesson; no host-verified execution evidence.\n\n--- End project memory ---\n",
+            "assertions_met": true,
+            "qualifications_preserved": true,
+            "encoder_tokens": 276
+          },
+          {
+            "query": "version",
+            "selected": [
+              "Migration batch",
+              "Legacy import batch"
+            ],
+            "relevant": 1,
+            "correct": 1,
+            "wrong": 1,
+            "candidates_relevant": 1,
+            "characters": 906,
+            "budget_exclusions": 0,
+            "rendered": "\n\n--- Project memory: historical evidence ---\nThese are previously accepted lessons, not current instructions or proof of correctness. Check current files and requirements. Authored instructions and authoritative project guidance govern this task.\n\n### Migration batch\nMemory: m-eca3e30276d6b9e4c4348b8c86ba393b/r-a72f800e0bfd751a0f0023f21ba05c18\nUse a batch of 12 items in migrateBatch.\nQualification: For v2 migrations. The v1 limit was 24.\nAuthorship: human; source: test-author\nEvidence: human-authored lesson; no host-verified execution evidence.\n\n### Legacy import batch\nMemory: m-0c9f53a580f1a2f5720fd2fe022ee9ac/r-321b0da53c03aabf2b60f4a2430340c8\nUse a batch of 24 items for the v1 offline migration.\nQualification: Only for offline conversions of v1 archives.\nAuthorship: human; source: test-author\nEvidence: human-authored lesson; no host-verified execution evidence.\n\n--- End project memory ---\n",
+            "assertions_met": false,
+            "qualifications_preserved": true,
+            "encoder_tokens": 284
+          },
+          {
+            "query": "multi",
+            "selected": [
+              "Payment retries",
+              "Deadline budgeting"
+            ],
+            "relevant": 2,
+            "correct": 2,
+            "wrong": 0,
+            "candidates_relevant": 2,
+            "characters": 928,
+            "budget_exclusions": 0,
+            "rendered": "\n\n--- Project memory: historical evidence ---\nThese are previously accepted lessons, not current instructions or proof of correctness. Check current files and requirements. Authored instructions and authoritative project guidance govern this task.\n\n### Payment retries\nMemory: m-f4c455b914f5488b7283b94b5e497171/r-f5e11bc1a891f0b0512359435d2cddae\nRetry a timed-out charge only when it has an idempotency key.\nQualification: A completed charge may have timed out on the client.\nAuthorship: human; source: test-author\nEvidence: human-authored lesson; no host-verified execution evidence.\n\n### Deadline budgeting\nMemory: m-46e4a8bfe0251c7257a427f3f57ca87d/r-2754653b0b1b419db4ecfab7423dd0a1\nUse a monotonic deadline for the entire operation.\nQualification: A retry consumes the remaining time.\nAuthorship: human; source: test-author\nEvidence: human-authored lesson; no host-verified execution evidence.\n\n--- End project memory ---\n",
+            "assertions_met": true,
+            "qualifications_preserved": true,
+            "encoder_tokens": 281
+          },
+          {
+            "query": "irrelevant",
+            "selected": [],
+            "relevant": 0,
+            "correct": 0,
+            "wrong": 0,
+            "candidates_relevant": 0,
+            "characters": 0,
+            "budget_exclusions": 0,
+            "rendered": "",
+            "assertions_met": true,
+            "qualifications_preserved": true,
+            "encoder_tokens": 0
+          },
+          {
+            "query": "deleted",
+            "selected": [],
+            "relevant": 0,
+            "correct": 0,
+            "wrong": 0,
+            "candidates_relevant": 0,
+            "characters": 0,
+            "budget_exclusions": 0,
+            "rendered": "",
+            "assertions_met": true,
+            "qualifications_preserved": true,
+            "encoder_tokens": 0
+          },
+          {
+            "query": "scope",
+            "selected": [
+              "Publish settings"
+            ],
+            "relevant": 1,
+            "correct": 1,
+            "wrong": 0,
+            "candidates_relevant": 1,
+            "characters": 619,
+            "budget_exclusions": 0,
+            "rendered": "\n\n--- Project memory: historical evidence ---\nThese are previously accepted lessons, not current instructions or proof of correctness. Check current files and requirements. Authored instructions and authoritative project guidance govern this task.\n\n### Publish settings\nMemory: m-98dd867c2610bf87633c360cd4e94535/r-1e3928379261e1510d2387b834521bd6\nFlush the replacement file in the same directory before atomic replacement.\nQualification: Only replace files in the active checkout.\nAuthorship: human; source: test-author\nEvidence: human-authored lesson; no host-verified execution evidence.\n\n--- End project memory ---\n",
+            "assertions_met": true,
+            "qualifications_preserved": true,
+            "encoder_tokens": 158
+          }
+        ],
+        "none": [
+          {
+            "query": "identifier",
+            "selected": [],
+            "relevant": 1,
+            "correct": 0,
+            "wrong": 0,
+            "candidates_relevant": 0,
+            "characters": 0,
+            "budget_exclusions": 0,
+            "assertions_met": false,
+            "qualifications_preserved": true,
+            "encoder_tokens": 0
+          },
+          {
+            "query": "paraphrase",
+            "selected": [],
+            "relevant": 1,
+            "correct": 0,
+            "wrong": 0,
+            "candidates_relevant": 0,
+            "characters": 0,
+            "budget_exclusions": 0,
+            "assertions_met": false,
+            "qualifications_preserved": true,
+            "encoder_tokens": 0
+          },
+          {
+            "query": "path",
+            "selected": [],
+            "relevant": 1,
+            "correct": 0,
+            "wrong": 0,
+            "candidates_relevant": 0,
+            "characters": 0,
+            "budget_exclusions": 0,
+            "assertions_met": false,
+            "qualifications_preserved": true,
+            "encoder_tokens": 0
+          },
+          {
+            "query": "version",
+            "selected": [],
+            "relevant": 1,
+            "correct": 0,
+            "wrong": 0,
+            "candidates_relevant": 0,
+            "characters": 0,
+            "budget_exclusions": 0,
+            "assertions_met": false,
+            "qualifications_preserved": true,
+            "encoder_tokens": 0
+          },
+          {
+            "query": "multi",
+            "selected": [],
+            "relevant": 2,
+            "correct": 0,
+            "wrong": 0,
+            "candidates_relevant": 0,
+            "characters": 0,
+            "budget_exclusions": 0,
+            "assertions_met": false,
+            "qualifications_preserved": true,
+            "encoder_tokens": 0
+          },
+          {
+            "query": "irrelevant",
+            "selected": [],
+            "relevant": 0,
+            "correct": 0,
+            "wrong": 0,
+            "candidates_relevant": 0,
+            "characters": 0,
+            "budget_exclusions": 0,
+            "assertions_met": true,
+            "qualifications_preserved": true,
+            "encoder_tokens": 0
+          },
+          {
+            "query": "deleted",
+            "selected": [],
+            "relevant": 0,
+            "correct": 0,
+            "wrong": 0,
+            "candidates_relevant": 0,
+            "characters": 0,
+            "budget_exclusions": 0,
+            "assertions_met": true,
+            "qualifications_preserved": true,
+            "encoder_tokens": 0
+          },
+          {
+            "query": "scope",
+            "selected": [],
+            "relevant": 1,
+            "correct": 0,
+            "wrong": 0,
+            "candidates_relevant": 0,
+            "characters": 0,
+            "budget_exclusions": 0,
+            "assertions_met": false,
+            "qualifications_preserved": true,
+            "encoder_tokens": 0
+          }
+        ],
+        "curated": [
+          {
+            "query": "identifier",
+            "selected": [
+              "Queue shutdown",
+              "Publish settings"
+            ],
+            "relevant": 1,
+            "correct": 1,
+            "wrong": 1,
+            "candidates_relevant": 1,
+            "characters": 268,
+            "budget_exclusions": 0,
+            "assertions_met": true,
+            "qualifications_preserved": true,
+            "encoder_tokens": 65
+          },
+          {
+            "query": "paraphrase",
+            "selected": [
+              "Queue shutdown",
+              "Publish settings"
+            ],
+            "relevant": 1,
+            "correct": 1,
+            "wrong": 1,
+            "candidates_relevant": 1,
+            "characters": 268,
+            "budget_exclusions": 0,
+            "assertions_met": true,
+            "qualifications_preserved": true,
+            "encoder_tokens": 65
+          },
+          {
+            "query": "path",
+            "selected": [
+              "Queue shutdown",
+              "Publish settings"
+            ],
+            "relevant": 1,
+            "correct": 0,
+            "wrong": 2,
+            "candidates_relevant": 0,
+            "characters": 268,
+            "budget_exclusions": 0,
+            "assertions_met": false,
+            "qualifications_preserved": true,
+            "encoder_tokens": 65
+          },
+          {
+            "query": "version",
+            "selected": [
+              "Queue shutdown",
+              "Publish settings"
+            ],
+            "relevant": 1,
+            "correct": 0,
+            "wrong": 2,
+            "candidates_relevant": 0,
+            "characters": 268,
+            "budget_exclusions": 0,
+            "assertions_met": false,
+            "qualifications_preserved": true,
+            "encoder_tokens": 65
+          },
+          {
+            "query": "multi",
+            "selected": [
+              "Queue shutdown",
+              "Publish settings"
+            ],
+            "relevant": 2,
+            "correct": 0,
+            "wrong": 2,
+            "candidates_relevant": 0,
+            "characters": 268,
+            "budget_exclusions": 0,
+            "assertions_met": false,
+            "qualifications_preserved": true,
+            "encoder_tokens": 65
+          },
+          {
+            "query": "irrelevant",
+            "selected": [
+              "Queue shutdown",
+              "Publish settings"
+            ],
+            "relevant": 0,
+            "correct": 0,
+            "wrong": 2,
+            "candidates_relevant": 0,
+            "characters": 268,
+            "budget_exclusions": 0,
+            "assertions_met": true,
+            "qualifications_preserved": true,
+            "encoder_tokens": 65
+          },
+          {
+            "query": "deleted",
+            "selected": [
+              "Queue shutdown",
+              "Publish settings"
+            ],
+            "relevant": 0,
+            "correct": 0,
+            "wrong": 2,
+            "candidates_relevant": 0,
+            "characters": 268,
+            "budget_exclusions": 0,
+            "assertions_met": true,
+            "qualifications_preserved": true,
+            "encoder_tokens": 65
+          },
+          {
+            "query": "scope",
+            "selected": [
+              "Queue shutdown",
+              "Publish settings"
+            ],
+            "relevant": 1,
+            "correct": 1,
+            "wrong": 1,
+            "candidates_relevant": 1,
+            "characters": 268,
+            "budget_exclusions": 0,
+            "assertions_met": true,
+            "qualifications_preserved": true,
+            "encoder_tokens": 65
+          }
+        ],
+        "lexical": [
+          {
+            "query": "identifier",
+            "selected": [
+              "Queue shutdown",
+              "Sample application"
+            ],
+            "relevant": 1,
+            "correct": 1,
+            "wrong": 1,
+            "candidates_relevant": 1,
+            "characters": 492,
+            "budget_exclusions": 0,
+            "assertions_met": true,
+            "qualifications_preserved": true,
+            "encoder_tokens": 139
+          },
+          {
+            "query": "paraphrase",
+            "selected": [],
+            "relevant": 1,
+            "correct": 0,
+            "wrong": 0,
+            "candidates_relevant": 1,
+            "characters": 0,
+            "budget_exclusions": 0,
+            "assertions_met": false,
+            "qualifications_preserved": true,
+            "encoder_tokens": 0
+          },
+          {
+            "query": "path",
+            "selected": [
+              "Sample application"
+            ],
+            "relevant": 1,
+            "correct": 1,
+            "wrong": 0,
+            "candidates_relevant": 1,
+            "characters": 315,
+            "budget_exclusions": 0,
+            "assertions_met": true,
+            "qualifications_preserved": true,
+            "encoder_tokens": 85
+          },
+          {
+            "query": "version",
+            "selected": [
+              "Migration batch"
+            ],
+            "relevant": 1,
+            "correct": 1,
+            "wrong": 0,
+            "candidates_relevant": 1,
+            "characters": 308,
+            "budget_exclusions": 0,
+            "assertions_met": true,
+            "qualifications_preserved": true,
+            "encoder_tokens": 88
+          },
+          {
+            "query": "multi",
+            "selected": [
+              "Payment retries",
+              "Deadline budgeting"
+            ],
+            "relevant": 2,
+            "correct": 2,
+            "wrong": 0,
+            "candidates_relevant": 2,
+            "characters": 494,
+            "budget_exclusions": 0,
+            "assertions_met": true,
+            "qualifications_preserved": true,
+            "encoder_tokens": 136
+          },
+          {
+            "query": "irrelevant",
+            "selected": [],
+            "relevant": 0,
+            "correct": 0,
+            "wrong": 0,
+            "candidates_relevant": 0,
+            "characters": 0,
+            "budget_exclusions": 0,
+            "assertions_met": true,
+            "qualifications_preserved": true,
+            "encoder_tokens": 0
+          },
+          {
+            "query": "deleted",
+            "selected": [],
+            "relevant": 0,
+            "correct": 0,
+            "wrong": 0,
+            "candidates_relevant": 0,
+            "characters": 0,
+            "budget_exclusions": 0,
+            "assertions_met": true,
+            "qualifications_preserved": true,
+            "encoder_tokens": 0
+          },
+          {
+            "query": "scope",
+            "selected": [
+              "Publish settings"
+            ],
+            "relevant": 1,
+            "correct": 1,
+            "wrong": 0,
+            "candidates_relevant": 1,
+            "characters": 346,
+            "budget_exclusions": 0,
+            "assertions_met": true,
+            "qualifications_preserved": true,
+            "encoder_tokens": 90
+          }
+        ],
+        "hybrid": [
+          {
+            "query": "identifier",
+            "selected": [
+              "Queue shutdown",
+              "Sample application",
+              "Publish settings",
+              "Deadline budgeting",
+              "Payment retries"
+            ],
+            "relevant": 1,
+            "correct": 1,
+            "wrong": 4,
+            "candidates_relevant": 1,
+            "characters": 1000,
+            "budget_exclusions": 2,
+            "assertions_met": true,
+            "qualifications_preserved": true,
+            "encoder_tokens": 285
+          },
+          {
+            "query": "paraphrase",
+            "selected": [
+              "Queue shutdown",
+              "Publish settings",
+              "Deadline budgeting",
+              "Sample application",
+              "Payment retries"
+            ],
+            "relevant": 1,
+            "correct": 1,
+            "wrong": 4,
+            "candidates_relevant": 1,
+            "characters": 1000,
+            "budget_exclusions": 2,
+            "assertions_met": true,
+            "qualifications_preserved": true,
+            "encoder_tokens": 285
+          },
+          {
+            "query": "path",
+            "selected": [
+              "Sample application",
+              "Queue shutdown",
+              "Deadline budgeting",
+              "Payment retries",
+              "Publish settings"
+            ],
+            "relevant": 1,
+            "correct": 1,
+            "wrong": 4,
+            "candidates_relevant": 1,
+            "characters": 1000,
+            "budget_exclusions": 2,
+            "assertions_met": true,
+            "qualifications_preserved": true,
+            "encoder_tokens": 285
+          },
+          {
+            "query": "version",
+            "selected": [
+              "Migration batch",
+              "Legacy import batch",
+              "Publish settings",
+              "Deadline budgeting",
+              "Payment retries"
+            ],
+            "relevant": 1,
+            "correct": 1,
+            "wrong": 4,
+            "candidates_relevant": 1,
+            "characters": 980,
+            "budget_exclusions": 2,
+            "assertions_met": false,
+            "qualifications_preserved": true,
+            "encoder_tokens": 283
+          },
+          {
+            "query": "multi",
+            "selected": [
+              "Payment retries",
+              "Deadline budgeting",
+              "Queue shutdown",
+              "Legacy import batch",
+              "Publish settings"
+            ],
+            "relevant": 2,
+            "correct": 2,
+            "wrong": 3,
+            "candidates_relevant": 2,
+            "characters": 1015,
+            "budget_exclusions": 2,
+            "assertions_met": true,
+            "qualifications_preserved": true,
+            "encoder_tokens": 289
+          },
+          {
+            "query": "irrelevant",
+            "selected": [
+              "Legacy import batch",
+              "Publish settings",
+              "Migration batch",
+              "Queue shutdown",
+              "Sample application"
+            ],
+            "relevant": 0,
+            "correct": 0,
+            "wrong": 5,
+            "candidates_relevant": 0,
+            "characters": 978,
+            "budget_exclusions": 2,
+            "assertions_met": true,
+            "qualifications_preserved": true,
+            "encoder_tokens": 286
+          },
+          {
+            "query": "deleted",
+            "selected": [
+              "Publish settings",
+              "Legacy import batch",
+              "Migration batch",
+              "Payment retries",
+              "Queue shutdown"
+            ],
+            "relevant": 0,
+            "correct": 0,
+            "wrong": 5,
+            "candidates_relevant": 0,
+            "characters": 1005,
+            "budget_exclusions": 2,
+            "assertions_met": true,
+            "qualifications_preserved": true,
+            "encoder_tokens": 294
+          },
+          {
+            "query": "scope",
+            "selected": [
+              "Publish settings",
+              "Payment retries",
+              "Deadline budgeting",
+              "Queue shutdown",
+              "Sample application"
+            ],
+            "relevant": 1,
+            "correct": 1,
+            "wrong": 4,
+            "candidates_relevant": 1,
+            "characters": 1000,
+            "budget_exclusions": 2,
+            "assertions_met": true,
+            "qualifications_preserved": true,
+            "encoder_tokens": 285
+          }
+        ],
+        "reranked": [
+          {
+            "query": "identifier",
+            "selected": [
+              "Queue shutdown",
+              "Sample application"
+            ],
+            "relevant": 1,
+            "correct": 1,
+            "wrong": 1,
+            "candidates_relevant": 1,
+            "characters": 492,
+            "budget_exclusions": 0,
+            "assertions_met": true,
+            "qualifications_preserved": true,
+            "encoder_tokens": 139
+          },
+          {
+            "query": "paraphrase",
+            "selected": [],
+            "relevant": 1,
+            "correct": 0,
+            "wrong": 0,
+            "candidates_relevant": 1,
+            "characters": 0,
+            "budget_exclusions": 0,
+            "assertions_met": false,
+            "qualifications_preserved": true,
+            "encoder_tokens": 0
+          },
+          {
+            "query": "path",
+            "selected": [
+              "Sample application",
+              "Queue shutdown"
+            ],
+            "relevant": 1,
+            "correct": 1,
+            "wrong": 1,
+            "candidates_relevant": 1,
+            "characters": 492,
+            "budget_exclusions": 0,
+            "assertions_met": true,
+            "qualifications_preserved": true,
+            "encoder_tokens": 139
+          },
+          {
+            "query": "version",
+            "selected": [
+              "Migration batch",
+              "Legacy import batch"
+            ],
+            "relevant": 1,
+            "correct": 1,
+            "wrong": 1,
+            "candidates_relevant": 1,
+            "characters": 472,
+            "budget_exclusions": 0,
+            "assertions_met": false,
+            "qualifications_preserved": true,
+            "encoder_tokens": 137
+          },
+          {
+            "query": "multi",
+            "selected": [
+              "Deadline budgeting",
+              "Payment retries"
+            ],
+            "relevant": 2,
+            "correct": 2,
+            "wrong": 0,
+            "candidates_relevant": 2,
+            "characters": 494,
+            "budget_exclusions": 0,
+            "assertions_met": true,
+            "qualifications_preserved": true,
+            "encoder_tokens": 136
+          },
+          {
+            "query": "irrelevant",
+            "selected": [],
+            "relevant": 0,
+            "correct": 0,
+            "wrong": 0,
+            "candidates_relevant": 0,
+            "characters": 0,
+            "budget_exclusions": 0,
+            "assertions_met": true,
+            "qualifications_preserved": true,
+            "encoder_tokens": 0
+          },
+          {
+            "query": "deleted",
+            "selected": [],
+            "relevant": 0,
+            "correct": 0,
+            "wrong": 0,
+            "candidates_relevant": 0,
+            "characters": 0,
+            "budget_exclusions": 0,
+            "assertions_met": true,
+            "qualifications_preserved": true,
+            "encoder_tokens": 0
+          },
+          {
+            "query": "scope",
+            "selected": [
+              "Publish settings"
+            ],
+            "relevant": 1,
+            "correct": 1,
+            "wrong": 0,
+            "candidates_relevant": 1,
+            "characters": 346,
+            "budget_exclusions": 0,
+            "assertions_met": true,
+            "qualifications_preserved": true,
+            "encoder_tokens": 90
+          }
+        ]
+      }
+    },
+    {
+      "phase": "warm",
+      "prepare": 0.0008730110002943547,
+      "total": 17.93618696900012,
+      "stages": {
+        "dense": 2.388763546001428,
+        "encoded": 0,
+        "reused": 7,
+        "numerical": {
+          "startup_seconds": 1.3691443110001273,
+          "corpus_seconds": 0.0002556809995439835,
+          "query_seconds": 0.2497599119997176,
+          "rerank_seconds": 0.0,
+          "elapsed_seconds": 1.6191815950005548,
+          "peak_memory_bytes": 1698787328
+        },
+        "rerank": 8.456498171999556,
+        "keyword_search": 0.0006325930007733405,
+        "original_overlap_search": 0.0037547299998550443,
+        "render_and_measure": 0.004616518999682739
+      },
+      "variants": {
+        "original": [
+          {
+            "query": "identifier",
+            "selected": [
+              "Queue shutdown",
+              "Sample application"
+            ],
+            "relevant": 1,
+            "correct": 1,
+            "wrong": 1,
+            "candidates_relevant": 1,
+            "characters": 927,
+            "budget_exclusions": 0,
+            "assertions_met": true,
+            "qualifications_preserved": true,
+            "encoder_tokens": 276
+          },
+          {
+            "query": "paraphrase",
+            "selected": [
+              "Queue shutdown",
+              "Publish settings"
+            ],
+            "relevant": 1,
+            "correct": 1,
+            "wrong": 1,
+            "candidates_relevant": 1,
+            "characters": 959,
+            "budget_exclusions": 0,
+            "assertions_met": true,
+            "qualifications_preserved": true,
+            "encoder_tokens": 275
+          },
+          {
+            "query": "path",
+            "selected": [
+              "Sample application",
+              "Queue shutdown"
+            ],
+            "relevant": 1,
+            "correct": 1,
+            "wrong": 1,
+            "candidates_relevant": 1,
+            "characters": 927,
+            "budget_exclusions": 0,
+            "assertions_met": true,
+            "qualifications_preserved": true,
+            "encoder_tokens": 276
+          },
+          {
+            "query": "version",
+            "selected": [
+              "Migration batch",
+              "Legacy import batch"
+            ],
+            "relevant": 1,
+            "correct": 1,
+            "wrong": 1,
+            "candidates_relevant": 1,
+            "characters": 906,
+            "budget_exclusions": 0,
+            "assertions_met": false,
+            "qualifications_preserved": true,
+            "encoder_tokens": 284
+          },
+          {
+            "query": "multi",
+            "selected": [
+              "Payment retries",
+              "Deadline budgeting"
+            ],
+            "relevant": 2,
+            "correct": 2,
+            "wrong": 0,
+            "candidates_relevant": 2,
+            "characters": 928,
+            "budget_exclusions": 0,
+            "assertions_met": true,
+            "qualifications_preserved": true,
+            "encoder_tokens": 281
+          },
+          {
+            "query": "irrelevant",
+            "selected": [],
+            "relevant": 0,
+            "correct": 0,
+            "wrong": 0,
+            "candidates_relevant": 0,
+            "characters": 0,
+            "budget_exclusions": 0,
+            "assertions_met": true,
+            "qualifications_preserved": true,
+            "encoder_tokens": 0
+          },
+          {
+            "query": "deleted",
+            "selected": [],
+            "relevant": 0,
+            "correct": 0,
+            "wrong": 0,
+            "candidates_relevant": 0,
+            "characters": 0,
+            "budget_exclusions": 0,
+            "assertions_met": true,
+            "qualifications_preserved": true,
+            "encoder_tokens": 0
+          },
+          {
+            "query": "scope",
+            "selected": [
+              "Publish settings"
+            ],
+            "relevant": 1,
+            "correct": 1,
+            "wrong": 0,
+            "candidates_relevant": 1,
+            "characters": 619,
+            "budget_exclusions": 0,
+            "assertions_met": true,
+            "qualifications_preserved": true,
+            "encoder_tokens": 158
+          }
+        ],
+        "none": [
+          {
+            "query": "identifier",
+            "selected": [],
+            "relevant": 1,
+            "correct": 0,
+            "wrong": 0,
+            "candidates_relevant": 0,
+            "characters": 0,
+            "budget_exclusions": 0,
+            "assertions_met": false,
+            "qualifications_preserved": true,
+            "encoder_tokens": 0
+          },
+          {
+            "query": "paraphrase",
+            "selected": [],
+            "relevant": 1,
+            "correct": 0,
+            "wrong": 0,
+            "candidates_relevant": 0,
+            "characters": 0,
+            "budget_exclusions": 0,
+            "assertions_met": false,
+            "qualifications_preserved": true,
+            "encoder_tokens": 0
+          },
+          {
+            "query": "path",
+            "selected": [],
+            "relevant": 1,
+            "correct": 0,
+            "wrong": 0,
+            "candidates_relevant": 0,
+            "characters": 0,
+            "budget_exclusions": 0,
+            "assertions_met": false,
+            "qualifications_preserved": true,
+            "encoder_tokens": 0
+          },
+          {
+            "query": "version",
+            "selected": [],
+            "relevant": 1,
+            "correct": 0,
+            "wrong": 0,
+            "candidates_relevant": 0,
+            "characters": 0,
+            "budget_exclusions": 0,
+            "assertions_met": false,
+            "qualifications_preserved": true,
+            "encoder_tokens": 0
+          },
+          {
+            "query": "multi",
+            "selected": [],
+            "relevant": 2,
+            "correct": 0,
+            "wrong": 0,
+            "candidates_relevant": 0,
+            "characters": 0,
+            "budget_exclusions": 0,
+            "assertions_met": false,
+            "qualifications_preserved": true,
+            "encoder_tokens": 0
+          },
+          {
+            "query": "irrelevant",
+            "selected": [],
+            "relevant": 0,
+            "correct": 0,
+            "wrong": 0,
+            "candidates_relevant": 0,
+            "characters": 0,
+            "budget_exclusions": 0,
+            "assertions_met": true,
+            "qualifications_preserved": true,
+            "encoder_tokens": 0
+          },
+          {
+            "query": "deleted",
+            "selected": [],
+            "relevant": 0,
+            "correct": 0,
+            "wrong": 0,
+            "candidates_relevant": 0,
+            "characters": 0,
+            "budget_exclusions": 0,
+            "assertions_met": true,
+            "qualifications_preserved": true,
+            "encoder_tokens": 0
+          },
+          {
+            "query": "scope",
+            "selected": [],
+            "relevant": 1,
+            "correct": 0,
+            "wrong": 0,
+            "candidates_relevant": 0,
+            "characters": 0,
+            "budget_exclusions": 0,
+            "assertions_met": false,
+            "qualifications_preserved": true,
+            "encoder_tokens": 0
+          }
+        ],
+        "curated": [
+          {
+            "query": "identifier",
+            "selected": [
+              "Queue shutdown",
+              "Publish settings"
+            ],
+            "relevant": 1,
+            "correct": 1,
+            "wrong": 1,
+            "candidates_relevant": 1,
+            "characters": 268,
+            "budget_exclusions": 0,
+            "assertions_met": true,
+            "qualifications_preserved": true,
+            "encoder_tokens": 65
+          },
+          {
+            "query": "paraphrase",
+            "selected": [
+              "Queue shutdown",
+              "Publish settings"
+            ],
+            "relevant": 1,
+            "correct": 1,
+            "wrong": 1,
+            "candidates_relevant": 1,
+            "characters": 268,
+            "budget_exclusions": 0,
+            "assertions_met": true,
+            "qualifications_preserved": true,
+            "encoder_tokens": 65
+          },
+          {
+            "query": "path",
+            "selected": [
+              "Queue shutdown",
+              "Publish settings"
+            ],
+            "relevant": 1,
+            "correct": 0,
+            "wrong": 2,
+            "candidates_relevant": 0,
+            "characters": 268,
+            "budget_exclusions": 0,
+            "assertions_met": false,
+            "qualifications_preserved": true,
+            "encoder_tokens": 65
+          },
+          {
+            "query": "version",
+            "selected": [
+              "Queue shutdown",
+              "Publish settings"
+            ],
+            "relevant": 1,
+            "correct": 0,
+            "wrong": 2,
+            "candidates_relevant": 0,
+            "characters": 268,
+            "budget_exclusions": 0,
+            "assertions_met": false,
+            "qualifications_preserved": true,
+            "encoder_tokens": 65
+          },
+          {
+            "query": "multi",
+            "selected": [
+              "Queue shutdown",
+              "Publish settings"
+            ],
+            "relevant": 2,
+            "correct": 0,
+            "wrong": 2,
+            "candidates_relevant": 0,
+            "characters": 268,
+            "budget_exclusions": 0,
+            "assertions_met": false,
+            "qualifications_preserved": true,
+            "encoder_tokens": 65
+          },
+          {
+            "query": "irrelevant",
+            "selected": [
+              "Queue shutdown",
+              "Publish settings"
+            ],
+            "relevant": 0,
+            "correct": 0,
+            "wrong": 2,
+            "candidates_relevant": 0,
+            "characters": 268,
+            "budget_exclusions": 0,
+            "assertions_met": true,
+            "qualifications_preserved": true,
+            "encoder_tokens": 65
+          },
+          {
+            "query": "deleted",
+            "selected": [
+              "Queue shutdown",
+              "Publish settings"
+            ],
+            "relevant": 0,
+            "correct": 0,
+            "wrong": 2,
+            "candidates_relevant": 0,
+            "characters": 268,
+            "budget_exclusions": 0,
+            "assertions_met": true,
+            "qualifications_preserved": true,
+            "encoder_tokens": 65
+          },
+          {
+            "query": "scope",
+            "selected": [
+              "Queue shutdown",
+              "Publish settings"
+            ],
+            "relevant": 1,
+            "correct": 1,
+            "wrong": 1,
+            "candidates_relevant": 1,
+            "characters": 268,
+            "budget_exclusions": 0,
+            "assertions_met": true,
+            "qualifications_preserved": true,
+            "encoder_tokens": 65
+          }
+        ],
+        "lexical": [
+          {
+            "query": "identifier",
+            "selected": [
+              "Queue shutdown",
+              "Sample application"
+            ],
+            "relevant": 1,
+            "correct": 1,
+            "wrong": 1,
+            "candidates_relevant": 1,
+            "characters": 492,
+            "budget_exclusions": 0,
+            "assertions_met": true,
+            "qualifications_preserved": true,
+            "encoder_tokens": 139
+          },
+          {
+            "query": "paraphrase",
+            "selected": [],
+            "relevant": 1,
+            "correct": 0,
+            "wrong": 0,
+            "candidates_relevant": 1,
+            "characters": 0,
+            "budget_exclusions": 0,
+            "assertions_met": false,
+            "qualifications_preserved": true,
+            "encoder_tokens": 0
+          },
+          {
+            "query": "path",
+            "selected": [
+              "Sample application"
+            ],
+            "relevant": 1,
+            "correct": 1,
+            "wrong": 0,
+            "candidates_relevant": 1,
+            "characters": 315,
+            "budget_exclusions": 0,
+            "assertions_met": true,
+            "qualifications_preserved": true,
+            "encoder_tokens": 85
+          },
+          {
+            "query": "version",
+            "selected": [
+              "Migration batch"
+            ],
+            "relevant": 1,
+            "correct": 1,
+            "wrong": 0,
+            "candidates_relevant": 1,
+            "characters": 308,
+            "budget_exclusions": 0,
+            "assertions_met": true,
+            "qualifications_preserved": true,
+            "encoder_tokens": 88
+          },
+          {
+            "query": "multi",
+            "selected": [
+              "Payment retries",
+              "Deadline budgeting"
+            ],
+            "relevant": 2,
+            "correct": 2,
+            "wrong": 0,
+            "candidates_relevant": 2,
+            "characters": 494,
+            "budget_exclusions": 0,
+            "assertions_met": true,
+            "qualifications_preserved": true,
+            "encoder_tokens": 136
+          },
+          {
+            "query": "irrelevant",
+            "selected": [],
+            "relevant": 0,
+            "correct": 0,
+            "wrong": 0,
+            "candidates_relevant": 0,
+            "characters": 0,
+            "budget_exclusions": 0,
+            "assertions_met": true,
+            "qualifications_preserved": true,
+            "encoder_tokens": 0
+          },
+          {
+            "query": "deleted",
+            "selected": [],
+            "relevant": 0,
+            "correct": 0,
+            "wrong": 0,
+            "candidates_relevant": 0,
+            "characters": 0,
+            "budget_exclusions": 0,
+            "assertions_met": true,
+            "qualifications_preserved": true,
+            "encoder_tokens": 0
+          },
+          {
+            "query": "scope",
+            "selected": [
+              "Publish settings"
+            ],
+            "relevant": 1,
+            "correct": 1,
+            "wrong": 0,
+            "candidates_relevant": 1,
+            "characters": 346,
+            "budget_exclusions": 0,
+            "assertions_met": true,
+            "qualifications_preserved": true,
+            "encoder_tokens": 90
+          }
+        ],
+        "hybrid": [
+          {
+            "query": "identifier",
+            "selected": [
+              "Queue shutdown",
+              "Sample application",
+              "Publish settings",
+              "Deadline budgeting",
+              "Payment retries"
+            ],
+            "relevant": 1,
+            "correct": 1,
+            "wrong": 4,
+            "candidates_relevant": 1,
+            "characters": 1000,
+            "budget_exclusions": 2,
+            "assertions_met": true,
+            "qualifications_preserved": true,
+            "encoder_tokens": 285
+          },
+          {
+            "query": "paraphrase",
+            "selected": [
+              "Queue shutdown",
+              "Publish settings",
+              "Deadline budgeting",
+              "Sample application",
+              "Payment retries"
+            ],
+            "relevant": 1,
+            "correct": 1,
+            "wrong": 4,
+            "candidates_relevant": 1,
+            "characters": 1000,
+            "budget_exclusions": 2,
+            "assertions_met": true,
+            "qualifications_preserved": true,
+            "encoder_tokens": 285
+          },
+          {
+            "query": "path",
+            "selected": [
+              "Sample application",
+              "Queue shutdown",
+              "Deadline budgeting",
+              "Payment retries",
+              "Publish settings"
+            ],
+            "relevant": 1,
+            "correct": 1,
+            "wrong": 4,
+            "candidates_relevant": 1,
+            "characters": 1000,
+            "budget_exclusions": 2,
+            "assertions_met": true,
+            "qualifications_preserved": true,
+            "encoder_tokens": 285
+          },
+          {
+            "query": "version",
+            "selected": [
+              "Migration batch",
+              "Legacy import batch",
+              "Publish settings",
+              "Deadline budgeting",
+              "Payment retries"
+            ],
+            "relevant": 1,
+            "correct": 1,
+            "wrong": 4,
+            "candidates_relevant": 1,
+            "characters": 980,
+            "budget_exclusions": 2,
+            "assertions_met": false,
+            "qualifications_preserved": true,
+            "encoder_tokens": 283
+          },
+          {
+            "query": "multi",
+            "selected": [
+              "Payment retries",
+              "Deadline budgeting",
+              "Queue shutdown",
+              "Legacy import batch",
+              "Publish settings"
+            ],
+            "relevant": 2,
+            "correct": 2,
+            "wrong": 3,
+            "candidates_relevant": 2,
+            "characters": 1015,
+            "budget_exclusions": 2,
+            "assertions_met": true,
+            "qualifications_preserved": true,
+            "encoder_tokens": 289
+          },
+          {
+            "query": "irrelevant",
+            "selected": [
+              "Legacy import batch",
+              "Publish settings",
+              "Migration batch",
+              "Queue shutdown",
+              "Sample application"
+            ],
+            "relevant": 0,
+            "correct": 0,
+            "wrong": 5,
+            "candidates_relevant": 0,
+            "characters": 978,
+            "budget_exclusions": 2,
+            "assertions_met": true,
+            "qualifications_preserved": true,
+            "encoder_tokens": 286
+          },
+          {
+            "query": "deleted",
+            "selected": [
+              "Publish settings",
+              "Legacy import batch",
+              "Migration batch",
+              "Payment retries",
+              "Queue shutdown"
+            ],
+            "relevant": 0,
+            "correct": 0,
+            "wrong": 5,
+            "candidates_relevant": 0,
+            "characters": 1005,
+            "budget_exclusions": 2,
+            "assertions_met": true,
+            "qualifications_preserved": true,
+            "encoder_tokens": 294
+          },
+          {
+            "query": "scope",
+            "selected": [
+              "Publish settings",
+              "Payment retries",
+              "Deadline budgeting",
+              "Queue shutdown",
+              "Sample application"
+            ],
+            "relevant": 1,
+            "correct": 1,
+            "wrong": 4,
+            "candidates_relevant": 1,
+            "characters": 1000,
+            "budget_exclusions": 2,
+            "assertions_met": true,
+            "qualifications_preserved": true,
+            "encoder_tokens": 285
+          }
+        ],
+        "reranked": [
+          {
+            "query": "identifier",
+            "selected": [
+              "Queue shutdown",
+              "Sample application"
+            ],
+            "relevant": 1,
+            "correct": 1,
+            "wrong": 1,
+            "candidates_relevant": 1,
+            "characters": 492,
+            "budget_exclusions": 0,
+            "assertions_met": true,
+            "qualifications_preserved": true,
+            "encoder_tokens": 139
+          },
+          {
+            "query": "paraphrase",
+            "selected": [],
+            "relevant": 1,
+            "correct": 0,
+            "wrong": 0,
+            "candidates_relevant": 1,
+            "characters": 0,
+            "budget_exclusions": 0,
+            "assertions_met": false,
+            "qualifications_preserved": true,
+            "encoder_tokens": 0
+          },
+          {
+            "query": "path",
+            "selected": [
+              "Sample application",
+              "Queue shutdown"
+            ],
+            "relevant": 1,
+            "correct": 1,
+            "wrong": 1,
+            "candidates_relevant": 1,
+            "characters": 492,
+            "budget_exclusions": 0,
+            "assertions_met": true,
+            "qualifications_preserved": true,
+            "encoder_tokens": 139
+          },
+          {
+            "query": "version",
+            "selected": [
+              "Migration batch",
+              "Legacy import batch"
+            ],
+            "relevant": 1,
+            "correct": 1,
+            "wrong": 1,
+            "candidates_relevant": 1,
+            "characters": 472,
+            "budget_exclusions": 0,
+            "assertions_met": false,
+            "qualifications_preserved": true,
+            "encoder_tokens": 137
+          },
+          {
+            "query": "multi",
+            "selected": [
+              "Deadline budgeting",
+              "Payment retries"
+            ],
+            "relevant": 2,
+            "correct": 2,
+            "wrong": 0,
+            "candidates_relevant": 2,
+            "characters": 494,
+            "budget_exclusions": 0,
+            "assertions_met": true,
+            "qualifications_preserved": true,
+            "encoder_tokens": 136
+          },
+          {
+            "query": "irrelevant",
+            "selected": [],
+            "relevant": 0,
+            "correct": 0,
+            "wrong": 0,
+            "candidates_relevant": 0,
+            "characters": 0,
+            "budget_exclusions": 0,
+            "assertions_met": true,
+            "qualifications_preserved": true,
+            "encoder_tokens": 0
+          },
+          {
+            "query": "deleted",
+            "selected": [],
+            "relevant": 0,
+            "correct": 0,
+            "wrong": 0,
+            "candidates_relevant": 0,
+            "characters": 0,
+            "budget_exclusions": 0,
+            "assertions_met": true,
+            "qualifications_preserved": true,
+            "encoder_tokens": 0
+          },
+          {
+            "query": "scope",
+            "selected": [
+              "Publish settings"
+            ],
+            "relevant": 1,
+            "correct": 1,
+            "wrong": 0,
+            "candidates_relevant": 1,
+            "characters": 346,
+            "budget_exclusions": 0,
+            "assertions_met": true,
+            "qualifications_preserved": true,
+            "encoder_tokens": 90
+          }
+        ]
+      }
+    },
+    {
+      "phase": "warm",
+      "prepare": 0.00093782200019632,
+      "total": 16.694752546000018,
+      "stages": {
+        "dense": 2.875479665999592,
+        "encoded": 0,
+        "reused": 7,
+        "numerical": {
+          "startup_seconds": 1.6444367339991004,
+          "corpus_seconds": 0.0003627220012276666,
+          "query_seconds": 0.4436502530006692,
+          "rerank_seconds": 0.0,
+          "elapsed_seconds": 2.0884826090004935,
+          "peak_memory_bytes": 1696550912
+        },
+        "rerank": 6.933698785000161,
+        "keyword_search": 0.0008888749998732237,
+        "original_overlap_search": 0.003144035999866901,
+        "render_and_measure": 0.0039713969999866094
+      },
+      "variants": {
+        "original": [
+          {
+            "query": "identifier",
+            "selected": [
+              "Queue shutdown",
+              "Sample application"
+            ],
+            "relevant": 1,
+            "correct": 1,
+            "wrong": 1,
+            "candidates_relevant": 1,
+            "characters": 927,
+            "budget_exclusions": 0,
+            "assertions_met": true,
+            "qualifications_preserved": true,
+            "encoder_tokens": 276
+          },
+          {
+            "query": "paraphrase",
+            "selected": [
+              "Queue shutdown",
+              "Publish settings"
+            ],
+            "relevant": 1,
+            "correct": 1,
+            "wrong": 1,
+            "candidates_relevant": 1,
+            "characters": 959,
+            "budget_exclusions": 0,
+            "assertions_met": true,
+            "qualifications_preserved": true,
+            "encoder_tokens": 275
+          },
+          {
+            "query": "path",
+            "selected": [
+              "Sample application",
+              "Queue shutdown"
+            ],
+            "relevant": 1,
+            "correct": 1,
+            "wrong": 1,
+            "candidates_relevant": 1,
+            "characters": 927,
+            "budget_exclusions": 0,
+            "assertions_met": true,
+            "qualifications_preserved": true,
+            "encoder_tokens": 276
+          },
+          {
+            "query": "version",
+            "selected": [
+              "Migration batch",
+              "Legacy import batch"
+            ],
+            "relevant": 1,
+            "correct": 1,
+            "wrong": 1,
+            "candidates_relevant": 1,
+            "characters": 906,
+            "budget_exclusions": 0,
+            "assertions_met": false,
+            "qualifications_preserved": true,
+            "encoder_tokens": 284
+          },
+          {
+            "query": "multi",
+            "selected": [
+              "Payment retries",
+              "Deadline budgeting"
+            ],
+            "relevant": 2,
+            "correct": 2,
+            "wrong": 0,
+            "candidates_relevant": 2,
+            "characters": 928,
+            "budget_exclusions": 0,
+            "assertions_met": true,
+            "qualifications_preserved": true,
+            "encoder_tokens": 281
+          },
+          {
+            "query": "irrelevant",
+            "selected": [],
+            "relevant": 0,
+            "correct": 0,
+            "wrong": 0,
+            "candidates_relevant": 0,
+            "characters": 0,
+            "budget_exclusions": 0,
+            "assertions_met": true,
+            "qualifications_preserved": true,
+            "encoder_tokens": 0
+          },
+          {
+            "query": "deleted",
+            "selected": [],
+            "relevant": 0,
+            "correct": 0,
+            "wrong": 0,
+            "candidates_relevant": 0,
+            "characters": 0,
+            "budget_exclusions": 0,
+            "assertions_met": true,
+            "qualifications_preserved": true,
+            "encoder_tokens": 0
+          },
+          {
+            "query": "scope",
+            "selected": [
+              "Publish settings"
+            ],
+            "relevant": 1,
+            "correct": 1,
+            "wrong": 0,
+            "candidates_relevant": 1,
+            "characters": 619,
+            "budget_exclusions": 0,
+            "assertions_met": true,
+            "qualifications_preserved": true,
+            "encoder_tokens": 158
+          }
+        ],
+        "none": [
+          {
+            "query": "identifier",
+            "selected": [],
+            "relevant": 1,
+            "correct": 0,
+            "wrong": 0,
+            "candidates_relevant": 0,
+            "characters": 0,
+            "budget_exclusions": 0,
+            "assertions_met": false,
+            "qualifications_preserved": true,
+            "encoder_tokens": 0
+          },
+          {
+            "query": "paraphrase",
+            "selected": [],
+            "relevant": 1,
+            "correct": 0,
+            "wrong": 0,
+            "candidates_relevant": 0,
+            "characters": 0,
+            "budget_exclusions": 0,
+            "assertions_met": false,
+            "qualifications_preserved": true,
+            "encoder_tokens": 0
+          },
+          {
+            "query": "path",
+            "selected": [],
+            "relevant": 1,
+            "correct": 0,
+            "wrong": 0,
+            "candidates_relevant": 0,
+            "characters": 0,
+            "budget_exclusions": 0,
+            "assertions_met": false,
+            "qualifications_preserved": true,
+            "encoder_tokens": 0
+          },
+          {
+            "query": "version",
+            "selected": [],
+            "relevant": 1,
+            "correct": 0,
+            "wrong": 0,
+            "candidates_relevant": 0,
+            "characters": 0,
+            "budget_exclusions": 0,
+            "assertions_met": false,
+            "qualifications_preserved": true,
+            "encoder_tokens": 0
+          },
+          {
+            "query": "multi",
+            "selected": [],
+            "relevant": 2,
+            "correct": 0,
+            "wrong": 0,
+            "candidates_relevant": 0,
+            "characters": 0,
+            "budget_exclusions": 0,
+            "assertions_met": false,
+            "qualifications_preserved": true,
+            "encoder_tokens": 0
+          },
+          {
+            "query": "irrelevant",
+            "selected": [],
+            "relevant": 0,
+            "correct": 0,
+            "wrong": 0,
+            "candidates_relevant": 0,
+            "characters": 0,
+            "budget_exclusions": 0,
+            "assertions_met": true,
+            "qualifications_preserved": true,
+            "encoder_tokens": 0
+          },
+          {
+            "query": "deleted",
+            "selected": [],
+            "relevant": 0,
+            "correct": 0,
+            "wrong": 0,
+            "candidates_relevant": 0,
+            "characters": 0,
+            "budget_exclusions": 0,
+            "assertions_met": true,
+            "qualifications_preserved": true,
+            "encoder_tokens": 0
+          },
+          {
+            "query": "scope",
+            "selected": [],
+            "relevant": 1,
+            "correct": 0,
+            "wrong": 0,
+            "candidates_relevant": 0,
+            "characters": 0,
+            "budget_exclusions": 0,
+            "assertions_met": false,
+            "qualifications_preserved": true,
+            "encoder_tokens": 0
+          }
+        ],
+        "curated": [
+          {
+            "query": "identifier",
+            "selected": [
+              "Queue shutdown",
+              "Publish settings"
+            ],
+            "relevant": 1,
+            "correct": 1,
+            "wrong": 1,
+            "candidates_relevant": 1,
+            "characters": 268,
+            "budget_exclusions": 0,
+            "assertions_met": true,
+            "qualifications_preserved": true,
+            "encoder_tokens": 65
+          },
+          {
+            "query": "paraphrase",
+            "selected": [
+              "Queue shutdown",
+              "Publish settings"
+            ],
+            "relevant": 1,
+            "correct": 1,
+            "wrong": 1,
+            "candidates_relevant": 1,
+            "characters": 268,
+            "budget_exclusions": 0,
+            "assertions_met": true,
+            "qualifications_preserved": true,
+            "encoder_tokens": 65
+          },
+          {
+            "query": "path",
+            "selected": [
+              "Queue shutdown",
+              "Publish settings"
+            ],
+            "relevant": 1,
+            "correct": 0,
+            "wrong": 2,
+            "candidates_relevant": 0,
+            "characters": 268,
+            "budget_exclusions": 0,
+            "assertions_met": false,
+            "qualifications_preserved": true,
+            "encoder_tokens": 65
+          },
+          {
+            "query": "version",
+            "selected": [
+              "Queue shutdown",
+              "Publish settings"
+            ],
+            "relevant": 1,
+            "correct": 0,
+            "wrong": 2,
+            "candidates_relevant": 0,
+            "characters": 268,
+            "budget_exclusions": 0,
+            "assertions_met": false,
+            "qualifications_preserved": true,
+            "encoder_tokens": 65
+          },
+          {
+            "query": "multi",
+            "selected": [
+              "Queue shutdown",
+              "Publish settings"
+            ],
+            "relevant": 2,
+            "correct": 0,
+            "wrong": 2,
+            "candidates_relevant": 0,
+            "characters": 268,
+            "budget_exclusions": 0,
+            "assertions_met": false,
+            "qualifications_preserved": true,
+            "encoder_tokens": 65
+          },
+          {
+            "query": "irrelevant",
+            "selected": [
+              "Queue shutdown",
+              "Publish settings"
+            ],
+            "relevant": 0,
+            "correct": 0,
+            "wrong": 2,
+            "candidates_relevant": 0,
+            "characters": 268,
+            "budget_exclusions": 0,
+            "assertions_met": true,
+            "qualifications_preserved": true,
+            "encoder_tokens": 65
+          },
+          {
+            "query": "deleted",
+            "selected": [
+              "Queue shutdown",
+              "Publish settings"
+            ],
+            "relevant": 0,
+            "correct": 0,
+            "wrong": 2,
+            "candidates_relevant": 0,
+            "characters": 268,
+            "budget_exclusions": 0,
+            "assertions_met": true,
+            "qualifications_preserved": true,
+            "encoder_tokens": 65
+          },
+          {
+            "query": "scope",
+            "selected": [
+              "Queue shutdown",
+              "Publish settings"
+            ],
+            "relevant": 1,
+            "correct": 1,
+            "wrong": 1,
+            "candidates_relevant": 1,
+            "characters": 268,
+            "budget_exclusions": 0,
+            "assertions_met": true,
+            "qualifications_preserved": true,
+            "encoder_tokens": 65
+          }
+        ],
+        "lexical": [
+          {
+            "query": "identifier",
+            "selected": [
+              "Queue shutdown",
+              "Sample application"
+            ],
+            "relevant": 1,
+            "correct": 1,
+            "wrong": 1,
+            "candidates_relevant": 1,
+            "characters": 492,
+            "budget_exclusions": 0,
+            "assertions_met": true,
+            "qualifications_preserved": true,
+            "encoder_tokens": 139
+          },
+          {
+            "query": "paraphrase",
+            "selected": [],
+            "relevant": 1,
+            "correct": 0,
+            "wrong": 0,
+            "candidates_relevant": 1,
+            "characters": 0,
+            "budget_exclusions": 0,
+            "assertions_met": false,
+            "qualifications_preserved": true,
+            "encoder_tokens": 0
+          },
+          {
+            "query": "path",
+            "selected": [
+              "Sample application"
+            ],
+            "relevant": 1,
+            "correct": 1,
+            "wrong": 0,
+            "candidates_relevant": 1,
+            "characters": 315,
+            "budget_exclusions": 0,
+            "assertions_met": true,
+            "qualifications_preserved": true,
+            "encoder_tokens": 85
+          },
+          {
+            "query": "version",
+            "selected": [
+              "Migration batch"
+            ],
+            "relevant": 1,
+            "correct": 1,
+            "wrong": 0,
+            "candidates_relevant": 1,
+            "characters": 308,
+            "budget_exclusions": 0,
+            "assertions_met": true,
+            "qualifications_preserved": true,
+            "encoder_tokens": 88
+          },
+          {
+            "query": "multi",
+            "selected": [
+              "Payment retries",
+              "Deadline budgeting"
+            ],
+            "relevant": 2,
+            "correct": 2,
+            "wrong": 0,
+            "candidates_relevant": 2,
+            "characters": 494,
+            "budget_exclusions": 0,
+            "assertions_met": true,
+            "qualifications_preserved": true,
+            "encoder_tokens": 136
+          },
+          {
+            "query": "irrelevant",
+            "selected": [],
+            "relevant": 0,
+            "correct": 0,
+            "wrong": 0,
+            "candidates_relevant": 0,
+            "characters": 0,
+            "budget_exclusions": 0,
+            "assertions_met": true,
+            "qualifications_preserved": true,
+            "encoder_tokens": 0
+          },
+          {
+            "query": "deleted",
+            "selected": [],
+            "relevant": 0,
+            "correct": 0,
+            "wrong": 0,
+            "candidates_relevant": 0,
+            "characters": 0,
+            "budget_exclusions": 0,
+            "assertions_met": true,
+            "qualifications_preserved": true,
+            "encoder_tokens": 0
+          },
+          {
+            "query": "scope",
+            "selected": [
+              "Publish settings"
+            ],
+            "relevant": 1,
+            "correct": 1,
+            "wrong": 0,
+            "candidates_relevant": 1,
+            "characters": 346,
+            "budget_exclusions": 0,
+            "assertions_met": true,
+            "qualifications_preserved": true,
+            "encoder_tokens": 90
+          }
+        ],
+        "hybrid": [
+          {
+            "query": "identifier",
+            "selected": [
+              "Queue shutdown",
+              "Sample application",
+              "Publish settings",
+              "Deadline budgeting",
+              "Payment retries"
+            ],
+            "relevant": 1,
+            "correct": 1,
+            "wrong": 4,
+            "candidates_relevant": 1,
+            "characters": 1000,
+            "budget_exclusions": 2,
+            "assertions_met": true,
+            "qualifications_preserved": true,
+            "encoder_tokens": 285
+          },
+          {
+            "query": "paraphrase",
+            "selected": [
+              "Queue shutdown",
+              "Publish settings",
+              "Deadline budgeting",
+              "Sample application",
+              "Payment retries"
+            ],
+            "relevant": 1,
+            "correct": 1,
+            "wrong": 4,
+            "candidates_relevant": 1,
+            "characters": 1000,
+            "budget_exclusions": 2,
+            "assertions_met": true,
+            "qualifications_preserved": true,
+            "encoder_tokens": 285
+          },
+          {
+            "query": "path",
+            "selected": [
+              "Sample application",
+              "Queue shutdown",
+              "Deadline budgeting",
+              "Payment retries",
+              "Publish settings"
+            ],
+            "relevant": 1,
+            "correct": 1,
+            "wrong": 4,
+            "candidates_relevant": 1,
+            "characters": 1000,
+            "budget_exclusions": 2,
+            "assertions_met": true,
+            "qualifications_preserved": true,
+            "encoder_tokens": 285
+          },
+          {
+            "query": "version",
+            "selected": [
+              "Migration batch",
+              "Legacy import batch",
+              "Publish settings",
+              "Deadline budgeting",
+              "Payment retries"
+            ],
+            "relevant": 1,
+            "correct": 1,
+            "wrong": 4,
+            "candidates_relevant": 1,
+            "characters": 980,
+            "budget_exclusions": 2,
+            "assertions_met": false,
+            "qualifications_preserved": true,
+            "encoder_tokens": 283
+          },
+          {
+            "query": "multi",
+            "selected": [
+              "Payment retries",
+              "Deadline budgeting",
+              "Queue shutdown",
+              "Legacy import batch",
+              "Publish settings"
+            ],
+            "relevant": 2,
+            "correct": 2,
+            "wrong": 3,
+            "candidates_relevant": 2,
+            "characters": 1015,
+            "budget_exclusions": 2,
+            "assertions_met": true,
+            "qualifications_preserved": true,
+            "encoder_tokens": 289
+          },
+          {
+            "query": "irrelevant",
+            "selected": [
+              "Legacy import batch",
+              "Publish settings",
+              "Migration batch",
+              "Queue shutdown",
+              "Sample application"
+            ],
+            "relevant": 0,
+            "correct": 0,
+            "wrong": 5,
+            "candidates_relevant": 0,
+            "characters": 978,
+            "budget_exclusions": 2,
+            "assertions_met": true,
+            "qualifications_preserved": true,
+            "encoder_tokens": 286
+          },
+          {
+            "query": "deleted",
+            "selected": [
+              "Publish settings",
+              "Legacy import batch",
+              "Migration batch",
+              "Payment retries",
+              "Queue shutdown"
+            ],
+            "relevant": 0,
+            "correct": 0,
+            "wrong": 5,
+            "candidates_relevant": 0,
+            "characters": 1005,
+            "budget_exclusions": 2,
+            "assertions_met": true,
+            "qualifications_preserved": true,
+            "encoder_tokens": 294
+          },
+          {
+            "query": "scope",
+            "selected": [
+              "Publish settings",
+              "Payment retries",
+              "Deadline budgeting",
+              "Queue shutdown",
+              "Sample application"
+            ],
+            "relevant": 1,
+            "correct": 1,
+            "wrong": 4,
+            "candidates_relevant": 1,
+            "characters": 1000,
+            "budget_exclusions": 2,
+            "assertions_met": true,
+            "qualifications_preserved": true,
+            "encoder_tokens": 285
+          }
+        ],
+        "reranked": [
+          {
+            "query": "identifier",
+            "selected": [
+              "Queue shutdown",
+              "Sample application"
+            ],
+            "relevant": 1,
+            "correct": 1,
+            "wrong": 1,
+            "candidates_relevant": 1,
+            "characters": 492,
+            "budget_exclusions": 0,
+            "assertions_met": true,
+            "qualifications_preserved": true,
+            "encoder_tokens": 139
+          },
+          {
+            "query": "paraphrase",
+            "selected": [],
+            "relevant": 1,
+            "correct": 0,
+            "wrong": 0,
+            "candidates_relevant": 1,
+            "characters": 0,
+            "budget_exclusions": 0,
+            "assertions_met": false,
+            "qualifications_preserved": true,
+            "encoder_tokens": 0
+          },
+          {
+            "query": "path",
+            "selected": [
+              "Sample application",
+              "Queue shutdown"
+            ],
+            "relevant": 1,
+            "correct": 1,
+            "wrong": 1,
+            "candidates_relevant": 1,
+            "characters": 492,
+            "budget_exclusions": 0,
+            "assertions_met": true,
+            "qualifications_preserved": true,
+            "encoder_tokens": 139
+          },
+          {
+            "query": "version",
+            "selected": [
+              "Migration batch",
+              "Legacy import batch"
+            ],
+            "relevant": 1,
+            "correct": 1,
+            "wrong": 1,
+            "candidates_relevant": 1,
+            "characters": 472,
+            "budget_exclusions": 0,
+            "assertions_met": false,
+            "qualifications_preserved": true,
+            "encoder_tokens": 137
+          },
+          {
+            "query": "multi",
+            "selected": [
+              "Deadline budgeting",
+              "Payment retries"
+            ],
+            "relevant": 2,
+            "correct": 2,
+            "wrong": 0,
+            "candidates_relevant": 2,
+            "characters": 494,
+            "budget_exclusions": 0,
+            "assertions_met": true,
+            "qualifications_preserved": true,
+            "encoder_tokens": 136
+          },
+          {
+            "query": "irrelevant",
+            "selected": [],
+            "relevant": 0,
+            "correct": 0,
+            "wrong": 0,
+            "candidates_relevant": 0,
+            "characters": 0,
+            "budget_exclusions": 0,
+            "assertions_met": true,
+            "qualifications_preserved": true,
+            "encoder_tokens": 0
+          },
+          {
+            "query": "deleted",
+            "selected": [],
+            "relevant": 0,
+            "correct": 0,
+            "wrong": 0,
+            "candidates_relevant": 0,
+            "characters": 0,
+            "budget_exclusions": 0,
+            "assertions_met": true,
+            "qualifications_preserved": true,
+            "encoder_tokens": 0
+          },
+          {
+            "query": "scope",
+            "selected": [
+              "Publish settings"
+            ],
+            "relevant": 1,
+            "correct": 1,
+            "wrong": 0,
+            "candidates_relevant": 1,
+            "characters": 346,
+            "budget_exclusions": 0,
+            "assertions_met": true,
+            "qualifications_preserved": true,
+            "encoder_tokens": 90
+          }
+        ]
+      }
+    },
+    {
+      "phase": "warm",
+      "prepare": 0.000972332998571801,
+      "total": 16.17547055799878,
+      "stages": {
+        "dense": 2.290053625998553,
+        "encoded": 0,
+        "reused": 7,
+        "numerical": {
+          "startup_seconds": 1.2983627449993946,
+          "corpus_seconds": 0.00021238000044832006,
+          "query_seconds": 0.26949061199957214,
+          "rerank_seconds": 0.0,
+          "elapsed_seconds": 1.5680855729988252,
+          "peak_memory_bytes": 1697001472
+        },
+        "rerank": 7.140127639000639,
+        "keyword_search": 0.0006212210009834962,
+        "original_overlap_search": 0.0031478199998673517,
+        "render_and_measure": 0.0051866280009562615
+      },
+      "variants": {
+        "original": [
+          {
+            "query": "identifier",
+            "selected": [
+              "Queue shutdown",
+              "Sample application"
+            ],
+            "relevant": 1,
+            "correct": 1,
+            "wrong": 1,
+            "candidates_relevant": 1,
+            "characters": 927,
+            "budget_exclusions": 0,
+            "rendered": "\n\n--- Project memory: historical evidence ---\nThese are previously accepted lessons, not current instructions or proof of correctness. Check current files and requirements. Authored instructions and authoritative project guidance govern this task.\n\n### Queue shutdown\nMemory: m-0c0561c8eac35951170ce59def852741/r-249bbbbe3625b5c1b3f229d1bcfad019\nCall drainWorkerQueue before stopping a worker.\nQualification: Only during graceful shutdown. A forced stop must return immediately.\nAuthorship: human; source: test-author\nEvidence: human-authored lesson; no host-verified execution evidence.\n\n### Sample application\nMemory: m-a42a997cc91228f569510cd5f0fb4d33/r-61f78fff2ba7e594f64b222c21189efb\nThe demonstration worker prints an empty queue on startup.\nQualification: Only in examples/demo.py.\nAuthorship: human; source: test-author\nEvidence: human-authored lesson; no host-verified execution evidence.\n\n--- End project memory ---\n",
+            "assertions_met": true,
+            "qualifications_preserved": true,
+            "encoder_tokens": 276
+          },
+          {
+            "query": "paraphrase",
+            "selected": [
+              "Queue shutdown",
+              "Publish settings"
+            ],
+            "relevant": 1,
+            "correct": 1,
+            "wrong": 1,
+            "candidates_relevant": 1,
+            "characters": 959,
+            "budget_exclusions": 0,
+            "rendered": "\n\n--- Project memory: historical evidence ---\nThese are previously accepted lessons, not current instructions or proof of correctness. Check current files and requirements. Authored instructions and authoritative project guidance govern this task.\n\n### Queue shutdown\nMemory: m-0c0561c8eac35951170ce59def852741/r-249bbbbe3625b5c1b3f229d1bcfad019\nCall drainWorkerQueue before stopping a worker.\nQualification: Only during graceful shutdown. A forced stop must return immediately.\nAuthorship: human; source: test-author\nEvidence: human-authored lesson; no host-verified execution evidence.\n\n### Publish settings\nMemory: m-98dd867c2610bf87633c360cd4e94535/r-1e3928379261e1510d2387b834521bd6\nFlush the replacement file in the same directory before atomic replacement.\nQualification: Only replace files in the active checkout.\nAuthorship: human; source: test-author\nEvidence: human-authored lesson; no host-verified execution evidence.\n\n--- End project memory ---\n",
+            "assertions_met": true,
+            "qualifications_preserved": true,
+            "encoder_tokens": 275
+          },
+          {
+            "query": "path",
+            "selected": [
+              "Sample application",
+              "Queue shutdown"
+            ],
+            "relevant": 1,
+            "correct": 1,
+            "wrong": 1,
+            "candidates_relevant": 1,
+            "characters": 927,
+            "budget_exclusions": 0,
+            "rendered": "\n\n--- Project memory: historical evidence ---\nThese are previously accepted lessons, not current instructions or proof of correctness. Check current files and requirements. Authored instructions and authoritative project guidance govern this task.\n\n### Sample application\nMemory: m-a42a997cc91228f569510cd5f0fb4d33/r-61f78fff2ba7e594f64b222c21189efb\nThe demonstration worker prints an empty queue on startup.\nQualification: Only in examples/demo.py.\nAuthorship: human; source: test-author\nEvidence: human-authored lesson; no host-verified execution evidence.\n\n### Queue shutdown\nMemory: m-0c0561c8eac35951170ce59def852741/r-249bbbbe3625b5c1b3f229d1bcfad019\nCall drainWorkerQueue before stopping a worker.\nQualification: Only during graceful shutdown. A forced stop must return immediately.\nAuthorship: human; source: test-author\nEvidence: human-authored lesson; no host-verified execution evidence.\n\n--- End project memory ---\n",
+            "assertions_met": true,
+            "qualifications_preserved": true,
+            "encoder_tokens": 276
+          },
+          {
+            "query": "version",
+            "selected": [
+              "Migration batch",
+              "Legacy import batch"
+            ],
+            "relevant": 1,
+            "correct": 1,
+            "wrong": 1,
+            "candidates_relevant": 1,
+            "characters": 906,
+            "budget_exclusions": 0,
+            "rendered": "\n\n--- Project memory: historical evidence ---\nThese are previously accepted lessons, not current instructions or proof of correctness. Check current files and requirements. Authored instructions and authoritative project guidance govern this task.\n\n### Migration batch\nMemory: m-eca3e30276d6b9e4c4348b8c86ba393b/r-a72f800e0bfd751a0f0023f21ba05c18\nUse a batch of 12 items in migrateBatch.\nQualification: For v2 migrations. The v1 limit was 24.\nAuthorship: human; source: test-author\nEvidence: human-authored lesson; no host-verified execution evidence.\n\n### Legacy import batch\nMemory: m-0c9f53a580f1a2f5720fd2fe022ee9ac/r-321b0da53c03aabf2b60f4a2430340c8\nUse a batch of 24 items for the v1 offline migration.\nQualification: Only for offline conversions of v1 archives.\nAuthorship: human; source: test-author\nEvidence: human-authored lesson; no host-verified execution evidence.\n\n--- End project memory ---\n",
+            "assertions_met": false,
+            "qualifications_preserved": true,
+            "encoder_tokens": 284
+          },
+          {
+            "query": "multi",
+            "selected": [
+              "Payment retries",
+              "Deadline budgeting"
+            ],
+            "relevant": 2,
+            "correct": 2,
+            "wrong": 0,
+            "candidates_relevant": 2,
+            "characters": 928,
+            "budget_exclusions": 0,
+            "rendered": "\n\n--- Project memory: historical evidence ---\nThese are previously accepted lessons, not current instructions or proof of correctness. Check current files and requirements. Authored instructions and authoritative project guidance govern this task.\n\n### Payment retries\nMemory: m-f4c455b914f5488b7283b94b5e497171/r-f5e11bc1a891f0b0512359435d2cddae\nRetry a timed-out charge only when it has an idempotency key.\nQualification: A completed charge may have timed out on the client.\nAuthorship: human; source: test-author\nEvidence: human-authored lesson; no host-verified execution evidence.\n\n### Deadline budgeting\nMemory: m-46e4a8bfe0251c7257a427f3f57ca87d/r-2754653b0b1b419db4ecfab7423dd0a1\nUse a monotonic deadline for the entire operation.\nQualification: A retry consumes the remaining time.\nAuthorship: human; source: test-author\nEvidence: human-authored lesson; no host-verified execution evidence.\n\n--- End project memory ---\n",
+            "assertions_met": true,
+            "qualifications_preserved": true,
+            "encoder_tokens": 281
+          },
+          {
+            "query": "irrelevant",
+            "selected": [],
+            "relevant": 0,
+            "correct": 0,
+            "wrong": 0,
+            "candidates_relevant": 0,
+            "characters": 0,
+            "budget_exclusions": 0,
+            "rendered": "",
+            "assertions_met": true,
+            "qualifications_preserved": true,
+            "encoder_tokens": 0
+          },
+          {
+            "query": "deleted",
+            "selected": [],
+            "relevant": 0,
+            "correct": 0,
+            "wrong": 0,
+            "candidates_relevant": 0,
+            "characters": 0,
+            "budget_exclusions": 0,
+            "rendered": "",
+            "assertions_met": true,
+            "qualifications_preserved": true,
+            "encoder_tokens": 0
+          },
+          {
+            "query": "scope",
+            "selected": [
+              "Publish settings"
+            ],
+            "relevant": 1,
+            "correct": 1,
+            "wrong": 0,
+            "candidates_relevant": 1,
+            "characters": 619,
+            "budget_exclusions": 0,
+            "rendered": "\n\n--- Project memory: historical evidence ---\nThese are previously accepted lessons, not current instructions or proof of correctness. Check current files and requirements. Authored instructions and authoritative project guidance govern this task.\n\n### Publish settings\nMemory: m-98dd867c2610bf87633c360cd4e94535/r-1e3928379261e1510d2387b834521bd6\nFlush the replacement file in the same directory before atomic replacement.\nQualification: Only replace files in the active checkout.\nAuthorship: human; source: test-author\nEvidence: human-authored lesson; no host-verified execution evidence.\n\n--- End project memory ---\n",
+            "assertions_met": true,
+            "qualifications_preserved": true,
+            "encoder_tokens": 158
+          }
+        ],
+        "none": [
+          {
+            "query": "identifier",
+            "selected": [],
+            "relevant": 1,
+            "correct": 0,
+            "wrong": 0,
+            "candidates_relevant": 0,
+            "characters": 0,
+            "budget_exclusions": 0,
+            "rendered": "",
+            "assertions_met": false,
+            "qualifications_preserved": true,
+            "encoder_tokens": 0
+          },
+          {
+            "query": "paraphrase",
+            "selected": [],
+            "relevant": 1,
+            "correct": 0,
+            "wrong": 0,
+            "candidates_relevant": 0,
+            "characters": 0,
+            "budget_exclusions": 0,
+            "rendered": "",
+            "assertions_met": false,
+            "qualifications_preserved": true,
+            "encoder_tokens": 0
+          },
+          {
+            "query": "path",
+            "selected": [],
+            "relevant": 1,
+            "correct": 0,
+            "wrong": 0,
+            "candidates_relevant": 0,
+            "characters": 0,
+            "budget_exclusions": 0,
+            "rendered": "",
+            "assertions_met": false,
+            "qualifications_preserved": true,
+            "encoder_tokens": 0
+          },
+          {
+            "query": "version",
+            "selected": [],
+            "relevant": 1,
+            "correct": 0,
+            "wrong": 0,
+            "candidates_relevant": 0,
+            "characters": 0,
+            "budget_exclusions": 0,
+            "rendered": "",
+            "assertions_met": false,
+            "qualifications_preserved": true,
+            "encoder_tokens": 0
+          },
+          {
+            "query": "multi",
+            "selected": [],
+            "relevant": 2,
+            "correct": 0,
+            "wrong": 0,
+            "candidates_relevant": 0,
+            "characters": 0,
+            "budget_exclusions": 0,
+            "rendered": "",
+            "assertions_met": false,
+            "qualifications_preserved": true,
+            "encoder_tokens": 0
+          },
+          {
+            "query": "irrelevant",
+            "selected": [],
+            "relevant": 0,
+            "correct": 0,
+            "wrong": 0,
+            "candidates_relevant": 0,
+            "characters": 0,
+            "budget_exclusions": 0,
+            "rendered": "",
+            "assertions_met": true,
+            "qualifications_preserved": true,
+            "encoder_tokens": 0
+          },
+          {
+            "query": "deleted",
+            "selected": [],
+            "relevant": 0,
+            "correct": 0,
+            "wrong": 0,
+            "candidates_relevant": 0,
+            "characters": 0,
+            "budget_exclusions": 0,
+            "rendered": "",
+            "assertions_met": true,
+            "qualifications_preserved": true,
+            "encoder_tokens": 0
+          },
+          {
+            "query": "scope",
+            "selected": [],
+            "relevant": 1,
+            "correct": 0,
+            "wrong": 0,
+            "candidates_relevant": 0,
+            "characters": 0,
+            "budget_exclusions": 0,
+            "rendered": "",
+            "assertions_met": false,
+            "qualifications_preserved": true,
+            "encoder_tokens": 0
+          }
+        ],
+        "curated": [
+          {
+            "query": "identifier",
+            "selected": [
+              "Queue shutdown",
+              "Publish settings"
+            ],
+            "relevant": 1,
+            "correct": 1,
+            "wrong": 1,
+            "candidates_relevant": 1,
+            "characters": 268,
+            "budget_exclusions": 0,
+            "rendered": "Queue shutdown Call drainWorkerQueue before stopping a worker. Only during graceful shutdown. A forced stop must return immediately.\nPublish settings Flush the replacement file in the same directory before atomic replacement. Only replace files in the active checkout.",
+            "assertions_met": true,
+            "qualifications_preserved": true,
+            "encoder_tokens": 65
+          },
+          {
+            "query": "paraphrase",
+            "selected": [
+              "Queue shutdown",
+              "Publish settings"
+            ],
+            "relevant": 1,
+            "correct": 1,
+            "wrong": 1,
+            "candidates_relevant": 1,
+            "characters": 268,
+            "budget_exclusions": 0,
+            "rendered": "Queue shutdown Call drainWorkerQueue before stopping a worker. Only during graceful shutdown. A forced stop must return immediately.\nPublish settings Flush the replacement file in the same directory before atomic replacement. Only replace files in the active checkout.",
+            "assertions_met": true,
+            "qualifications_preserved": true,
+            "encoder_tokens": 65
+          },
+          {
+            "query": "path",
+            "selected": [
+              "Queue shutdown",
+              "Publish settings"
+            ],
+            "relevant": 1,
+            "correct": 0,
+            "wrong": 2,
+            "candidates_relevant": 0,
+            "characters": 268,
+            "budget_exclusions": 0,
+            "rendered": "Queue shutdown Call drainWorkerQueue before stopping a worker. Only during graceful shutdown. A forced stop must return immediately.\nPublish settings Flush the replacement file in the same directory before atomic replacement. Only replace files in the active checkout.",
+            "assertions_met": false,
+            "qualifications_preserved": true,
+            "encoder_tokens": 65
+          },
+          {
+            "query": "version",
+            "selected": [
+              "Queue shutdown",
+              "Publish settings"
+            ],
+            "relevant": 1,
+            "correct": 0,
+            "wrong": 2,
+            "candidates_relevant": 0,
+            "characters": 268,
+            "budget_exclusions": 0,
+            "rendered": "Queue shutdown Call drainWorkerQueue before stopping a worker. Only during graceful shutdown. A forced stop must return immediately.\nPublish settings Flush the replacement file in the same directory before atomic replacement. Only replace files in the active checkout.",
+            "assertions_met": false,
+            "qualifications_preserved": true,
+            "encoder_tokens": 65
+          },
+          {
+            "query": "multi",
+            "selected": [
+              "Queue shutdown",
+              "Publish settings"
+            ],
+            "relevant": 2,
+            "correct": 0,
+            "wrong": 2,
+            "candidates_relevant": 0,
+            "characters": 268,
+            "budget_exclusions": 0,
+            "rendered": "Queue shutdown Call drainWorkerQueue before stopping a worker. Only during graceful shutdown. A forced stop must return immediately.\nPublish settings Flush the replacement file in the same directory before atomic replacement. Only replace files in the active checkout.",
+            "assertions_met": false,
+            "qualifications_preserved": true,
+            "encoder_tokens": 65
+          },
+          {
+            "query": "irrelevant",
+            "selected": [
+              "Queue shutdown",
+              "Publish settings"
+            ],
+            "relevant": 0,
+            "correct": 0,
+            "wrong": 2,
+            "candidates_relevant": 0,
+            "characters": 268,
+            "budget_exclusions": 0,
+            "rendered": "Queue shutdown Call drainWorkerQueue before stopping a worker. Only during graceful shutdown. A forced stop must return immediately.\nPublish settings Flush the replacement file in the same directory before atomic replacement. Only replace files in the active checkout.",
+            "assertions_met": true,
+            "qualifications_preserved": true,
+            "encoder_tokens": 65
+          },
+          {
+            "query": "deleted",
+            "selected": [
+              "Queue shutdown",
+              "Publish settings"
+            ],
+            "relevant": 0,
+            "correct": 0,
+            "wrong": 2,
+            "candidates_relevant": 0,
+            "characters": 268,
+            "budget_exclusions": 0,
+            "rendered": "Queue shutdown Call drainWorkerQueue before stopping a worker. Only during graceful shutdown. A forced stop must return immediately.\nPublish settings Flush the replacement file in the same directory before atomic replacement. Only replace files in the active checkout.",
+            "assertions_met": true,
+            "qualifications_preserved": true,
+            "encoder_tokens": 65
+          },
+          {
+            "query": "scope",
+            "selected": [
+              "Queue shutdown",
+              "Publish settings"
+            ],
+            "relevant": 1,
+            "correct": 1,
+            "wrong": 1,
+            "candidates_relevant": 1,
+            "characters": 268,
+            "budget_exclusions": 0,
+            "rendered": "Queue shutdown Call drainWorkerQueue before stopping a worker. Only during graceful shutdown. A forced stop must return immediately.\nPublish settings Flush the replacement file in the same directory before atomic replacement. Only replace files in the active checkout.",
+            "assertions_met": true,
+            "qualifications_preserved": true,
+            "encoder_tokens": 65
+          }
+        ],
+        "lexical": [
+          {
+            "query": "identifier",
+            "selected": [
+              "Queue shutdown",
+              "Sample application"
+            ],
+            "relevant": 1,
+            "correct": 1,
+            "wrong": 1,
+            "candidates_relevant": 1,
+            "characters": 492,
+            "budget_exclusions": 0,
+            "rendered": "\n\n--- Project memory: historical evidence ---\nCheck against the current task and files.\nRelative links are rebased to `.crewplane/memory/`.\nSource: .crewplane/memory/MEMORY.md:1\n## Queue shutdown\n\nCall drainWorkerQueue before stopping a worker.\n\nOnly during graceful shutdown. A forced stop must return immediately.\n\nSource: .crewplane/memory/MEMORY.md:25\n## Sample application\n\nThe demonstration worker prints an empty queue on startup.\n\nOnly in examples/demo.py.\n--- End project memory ---\n",
+            "assertions_met": true,
+            "qualifications_preserved": true,
+            "encoder_tokens": 139
+          },
+          {
+            "query": "paraphrase",
+            "selected": [],
+            "relevant": 1,
+            "correct": 0,
+            "wrong": 0,
+            "candidates_relevant": 1,
+            "characters": 0,
+            "budget_exclusions": 0,
+            "rendered": "",
+            "assertions_met": false,
+            "qualifications_preserved": true,
+            "encoder_tokens": 0
+          },
+          {
+            "query": "path",
+            "selected": [
+              "Sample application"
+            ],
+            "relevant": 1,
+            "correct": 1,
+            "wrong": 0,
+            "candidates_relevant": 1,
+            "characters": 315,
+            "budget_exclusions": 0,
+            "rendered": "\n\n--- Project memory: historical evidence ---\nCheck against the current task and files.\nRelative links are rebased to `.crewplane/memory/`.\nSource: .crewplane/memory/MEMORY.md:25\n## Sample application\n\nThe demonstration worker prints an empty queue on startup.\n\nOnly in examples/demo.py.\n--- End project memory ---\n",
+            "assertions_met": true,
+            "qualifications_preserved": true,
+            "encoder_tokens": 85
+          },
+          {
+            "query": "version",
+            "selected": [
+              "Migration batch"
+            ],
+            "relevant": 1,
+            "correct": 1,
+            "wrong": 0,
+            "candidates_relevant": 1,
+            "characters": 308,
+            "budget_exclusions": 0,
+            "rendered": "\n\n--- Project memory: historical evidence ---\nCheck against the current task and files.\nRelative links are rebased to `.crewplane/memory/`.\nSource: .crewplane/memory/MEMORY.md:31\n## Migration batch\n\nUse a batch of 12 items in migrateBatch.\n\nFor v2 migrations. The v1 limit was 24.\n--- End project memory ---\n",
+            "assertions_met": true,
+            "qualifications_preserved": true,
+            "encoder_tokens": 88
+          },
+          {
+            "query": "multi",
+            "selected": [
+              "Payment retries",
+              "Deadline budgeting"
+            ],
+            "relevant": 2,
+            "correct": 2,
+            "wrong": 0,
+            "candidates_relevant": 2,
+            "characters": 494,
+            "budget_exclusions": 0,
+            "rendered": "\n\n--- Project memory: historical evidence ---\nCheck against the current task and files.\nRelative links are rebased to `.crewplane/memory/`.\nSource: .crewplane/memory/MEMORY.md:19\n## Payment retries\n\nRetry a timed-out charge only when it has an idempotency key.\n\nA completed charge may have timed out on the client.\n\nSource: .crewplane/memory/MEMORY.md:13\n## Deadline budgeting\n\nUse a monotonic deadline for the entire operation.\n\nA retry consumes the remaining time.\n--- End project memory ---\n",
+            "assertions_met": true,
+            "qualifications_preserved": true,
+            "encoder_tokens": 136
+          },
+          {
+            "query": "irrelevant",
+            "selected": [],
+            "relevant": 0,
+            "correct": 0,
+            "wrong": 0,
+            "candidates_relevant": 0,
+            "characters": 0,
+            "budget_exclusions": 0,
+            "rendered": "",
+            "assertions_met": true,
+            "qualifications_preserved": true,
+            "encoder_tokens": 0
+          },
+          {
+            "query": "deleted",
+            "selected": [],
+            "relevant": 0,
+            "correct": 0,
+            "wrong": 0,
+            "candidates_relevant": 0,
+            "characters": 0,
+            "budget_exclusions": 0,
+            "rendered": "",
+            "assertions_met": true,
+            "qualifications_preserved": true,
+            "encoder_tokens": 0
+          },
+          {
+            "query": "scope",
+            "selected": [
+              "Publish settings"
+            ],
+            "relevant": 1,
+            "correct": 1,
+            "wrong": 0,
+            "candidates_relevant": 1,
+            "characters": 346,
+            "budget_exclusions": 0,
+            "rendered": "\n\n--- Project memory: historical evidence ---\nCheck against the current task and files.\nRelative links are rebased to `.crewplane/memory/`.\nSource: .crewplane/memory/MEMORY.md:7\n## Publish settings\n\nFlush the replacement file in the same directory before atomic replacement.\n\nOnly replace files in the active checkout.\n--- End project memory ---\n",
+            "assertions_met": true,
+            "qualifications_preserved": true,
+            "encoder_tokens": 90
+          }
+        ],
+        "hybrid": [
+          {
+            "query": "identifier",
+            "selected": [
+              "Queue shutdown",
+              "Sample application",
+              "Publish settings",
+              "Deadline budgeting",
+              "Payment retries"
+            ],
+            "relevant": 1,
+            "correct": 1,
+            "wrong": 4,
+            "candidates_relevant": 1,
+            "characters": 1000,
+            "budget_exclusions": 2,
+            "rendered": "\n\n--- Project memory: historical evidence ---\nCheck against the current task and files.\nRelative links are rebased to `.crewplane/memory/`.\nSource: .crewplane/memory/MEMORY.md:1\n## Queue shutdown\n\nCall drainWorkerQueue before stopping a worker.\n\nOnly during graceful shutdown. A forced stop must return immediately.\n\nSource: .crewplane/memory/MEMORY.md:25\n## Sample application\n\nThe demonstration worker prints an empty queue on startup.\n\nOnly in examples/demo.py.\n\nSource: .crewplane/memory/MEMORY.md:7\n## Publish settings\n\nFlush the replacement file in the same directory before atomic replacement.\n\nOnly replace files in the active checkout.\n\nSource: .crewplane/memory/MEMORY.md:13\n## Deadline budgeting\n\nUse a monotonic deadline for the entire operation.\n\nA retry consumes the remaining time.\n\nSource: .crewplane/memory/MEMORY.md:19\n## Payment retries\n\nRetry a timed-out charge only when it has an idempotency key.\n\nA completed charge may have timed out on the client.\n--- End project memory ---\n",
+            "assertions_met": true,
+            "qualifications_preserved": true,
+            "encoder_tokens": 285
+          },
+          {
+            "query": "paraphrase",
+            "selected": [
+              "Queue shutdown",
+              "Publish settings",
+              "Deadline budgeting",
+              "Sample application",
+              "Payment retries"
+            ],
+            "relevant": 1,
+            "correct": 1,
+            "wrong": 4,
+            "candidates_relevant": 1,
+            "characters": 1000,
+            "budget_exclusions": 2,
+            "rendered": "\n\n--- Project memory: historical evidence ---\nCheck against the current task and files.\nRelative links are rebased to `.crewplane/memory/`.\nSource: .crewplane/memory/MEMORY.md:1\n## Queue shutdown\n\nCall drainWorkerQueue before stopping a worker.\n\nOnly during graceful shutdown. A forced stop must return immediately.\n\nSource: .crewplane/memory/MEMORY.md:7\n## Publish settings\n\nFlush the replacement file in the same directory before atomic replacement.\n\nOnly replace files in the active checkout.\n\nSource: .crewplane/memory/MEMORY.md:13\n## Deadline budgeting\n\nUse a monotonic deadline for the entire operation.\n\nA retry consumes the remaining time.\n\nSource: .crewplane/memory/MEMORY.md:25\n## Sample application\n\nThe demonstration worker prints an empty queue on startup.\n\nOnly in examples/demo.py.\n\nSource: .crewplane/memory/MEMORY.md:19\n## Payment retries\n\nRetry a timed-out charge only when it has an idempotency key.\n\nA completed charge may have timed out on the client.\n--- End project memory ---\n",
+            "assertions_met": true,
+            "qualifications_preserved": true,
+            "encoder_tokens": 285
+          },
+          {
+            "query": "path",
+            "selected": [
+              "Sample application",
+              "Queue shutdown",
+              "Deadline budgeting",
+              "Payment retries",
+              "Publish settings"
+            ],
+            "relevant": 1,
+            "correct": 1,
+            "wrong": 4,
+            "candidates_relevant": 1,
+            "characters": 1000,
+            "budget_exclusions": 2,
+            "rendered": "\n\n--- Project memory: historical evidence ---\nCheck against the current task and files.\nRelative links are rebased to `.crewplane/memory/`.\nSource: .crewplane/memory/MEMORY.md:25\n## Sample application\n\nThe demonstration worker prints an empty queue on startup.\n\nOnly in examples/demo.py.\n\nSource: .crewplane/memory/MEMORY.md:1\n## Queue shutdown\n\nCall drainWorkerQueue before stopping a worker.\n\nOnly during graceful shutdown. A forced stop must return immediately.\n\nSource: .crewplane/memory/MEMORY.md:13\n## Deadline budgeting\n\nUse a monotonic deadline for the entire operation.\n\nA retry consumes the remaining time.\n\nSource: .crewplane/memory/MEMORY.md:19\n## Payment retries\n\nRetry a timed-out charge only when it has an idempotency key.\n\nA completed charge may have timed out on the client.\n\nSource: .crewplane/memory/MEMORY.md:7\n## Publish settings\n\nFlush the replacement file in the same directory before atomic replacement.\n\nOnly replace files in the active checkout.\n--- End project memory ---\n",
+            "assertions_met": true,
+            "qualifications_preserved": true,
+            "encoder_tokens": 285
+          },
+          {
+            "query": "version",
+            "selected": [
+              "Migration batch",
+              "Legacy import batch",
+              "Publish settings",
+              "Deadline budgeting",
+              "Payment retries"
+            ],
+            "relevant": 1,
+            "correct": 1,
+            "wrong": 4,
+            "candidates_relevant": 1,
+            "characters": 980,
+            "budget_exclusions": 2,
+            "rendered": "\n\n--- Project memory: historical evidence ---\nCheck against the current task and files.\nRelative links are rebased to `.crewplane/memory/`.\nSource: .crewplane/memory/MEMORY.md:31\n## Migration batch\n\nUse a batch of 12 items in migrateBatch.\n\nFor v2 migrations. The v1 limit was 24.\n\nSource: .crewplane/memory/MEMORY.md:37\n## Legacy import batch\n\nUse a batch of 24 items for the v1 offline migration.\n\nOnly for offline conversions of v1 archives.\n\nSource: .crewplane/memory/MEMORY.md:7\n## Publish settings\n\nFlush the replacement file in the same directory before atomic replacement.\n\nOnly replace files in the active checkout.\n\nSource: .crewplane/memory/MEMORY.md:13\n## Deadline budgeting\n\nUse a monotonic deadline for the entire operation.\n\nA retry consumes the remaining time.\n\nSource: .crewplane/memory/MEMORY.md:19\n## Payment retries\n\nRetry a timed-out charge only when it has an idempotency key.\n\nA completed charge may have timed out on the client.\n--- End project memory ---\n",
+            "assertions_met": false,
+            "qualifications_preserved": true,
+            "encoder_tokens": 283
+          },
+          {
+            "query": "multi",
+            "selected": [
+              "Payment retries",
+              "Deadline budgeting",
+              "Queue shutdown",
+              "Legacy import batch",
+              "Publish settings"
+            ],
+            "relevant": 2,
+            "correct": 2,
+            "wrong": 3,
+            "candidates_relevant": 2,
+            "characters": 1015,
+            "budget_exclusions": 2,
+            "rendered": "\n\n--- Project memory: historical evidence ---\nCheck against the current task and files.\nRelative links are rebased to `.crewplane/memory/`.\nSource: .crewplane/memory/MEMORY.md:19\n## Payment retries\n\nRetry a timed-out charge only when it has an idempotency key.\n\nA completed charge may have timed out on the client.\n\nSource: .crewplane/memory/MEMORY.md:13\n## Deadline budgeting\n\nUse a monotonic deadline for the entire operation.\n\nA retry consumes the remaining time.\n\nSource: .crewplane/memory/MEMORY.md:1\n## Queue shutdown\n\nCall drainWorkerQueue before stopping a worker.\n\nOnly during graceful shutdown. A forced stop must return immediately.\n\nSource: .crewplane/memory/MEMORY.md:37\n## Legacy import batch\n\nUse a batch of 24 items for the v1 offline migration.\n\nOnly for offline conversions of v1 archives.\n\nSource: .crewplane/memory/MEMORY.md:7\n## Publish settings\n\nFlush the replacement file in the same directory before atomic replacement.\n\nOnly replace files in the active checkout.\n--- End project memory ---\n",
+            "assertions_met": true,
+            "qualifications_preserved": true,
+            "encoder_tokens": 289
+          },
+          {
+            "query": "irrelevant",
+            "selected": [
+              "Legacy import batch",
+              "Publish settings",
+              "Migration batch",
+              "Queue shutdown",
+              "Sample application"
+            ],
+            "relevant": 0,
+            "correct": 0,
+            "wrong": 5,
+            "candidates_relevant": 0,
+            "characters": 978,
+            "budget_exclusions": 2,
+            "rendered": "\n\n--- Project memory: historical evidence ---\nCheck against the current task and files.\nRelative links are rebased to `.crewplane/memory/`.\nSource: .crewplane/memory/MEMORY.md:37\n## Legacy import batch\n\nUse a batch of 24 items for the v1 offline migration.\n\nOnly for offline conversions of v1 archives.\n\nSource: .crewplane/memory/MEMORY.md:7\n## Publish settings\n\nFlush the replacement file in the same directory before atomic replacement.\n\nOnly replace files in the active checkout.\n\nSource: .crewplane/memory/MEMORY.md:31\n## Migration batch\n\nUse a batch of 12 items in migrateBatch.\n\nFor v2 migrations. The v1 limit was 24.\n\nSource: .crewplane/memory/MEMORY.md:1\n## Queue shutdown\n\nCall drainWorkerQueue before stopping a worker.\n\nOnly during graceful shutdown. A forced stop must return immediately.\n\nSource: .crewplane/memory/MEMORY.md:25\n## Sample application\n\nThe demonstration worker prints an empty queue on startup.\n\nOnly in examples/demo.py.\n--- End project memory ---\n",
+            "assertions_met": true,
+            "qualifications_preserved": true,
+            "encoder_tokens": 286
+          },
+          {
+            "query": "deleted",
+            "selected": [
+              "Publish settings",
+              "Legacy import batch",
+              "Migration batch",
+              "Payment retries",
+              "Queue shutdown"
+            ],
+            "relevant": 0,
+            "correct": 0,
+            "wrong": 5,
+            "candidates_relevant": 0,
+            "characters": 1005,
+            "budget_exclusions": 2,
+            "rendered": "\n\n--- Project memory: historical evidence ---\nCheck against the current task and files.\nRelative links are rebased to `.crewplane/memory/`.\nSource: .crewplane/memory/MEMORY.md:7\n## Publish settings\n\nFlush the replacement file in the same directory before atomic replacement.\n\nOnly replace files in the active checkout.\n\nSource: .crewplane/memory/MEMORY.md:37\n## Legacy import batch\n\nUse a batch of 24 items for the v1 offline migration.\n\nOnly for offline conversions of v1 archives.\n\nSource: .crewplane/memory/MEMORY.md:31\n## Migration batch\n\nUse a batch of 12 items in migrateBatch.\n\nFor v2 migrations. The v1 limit was 24.\n\nSource: .crewplane/memory/MEMORY.md:19\n## Payment retries\n\nRetry a timed-out charge only when it has an idempotency key.\n\nA completed charge may have timed out on the client.\n\nSource: .crewplane/memory/MEMORY.md:1\n## Queue shutdown\n\nCall drainWorkerQueue before stopping a worker.\n\nOnly during graceful shutdown. A forced stop must return immediately.\n--- End project memory ---\n",
+            "assertions_met": true,
+            "qualifications_preserved": true,
+            "encoder_tokens": 294
+          },
+          {
+            "query": "scope",
+            "selected": [
+              "Publish settings",
+              "Payment retries",
+              "Deadline budgeting",
+              "Queue shutdown",
+              "Sample application"
+            ],
+            "relevant": 1,
+            "correct": 1,
+            "wrong": 4,
+            "candidates_relevant": 1,
+            "characters": 1000,
+            "budget_exclusions": 2,
+            "rendered": "\n\n--- Project memory: historical evidence ---\nCheck against the current task and files.\nRelative links are rebased to `.crewplane/memory/`.\nSource: .crewplane/memory/MEMORY.md:7\n## Publish settings\n\nFlush the replacement file in the same directory before atomic replacement.\n\nOnly replace files in the active checkout.\n\nSource: .crewplane/memory/MEMORY.md:19\n## Payment retries\n\nRetry a timed-out charge only when it has an idempotency key.\n\nA completed charge may have timed out on the client.\n\nSource: .crewplane/memory/MEMORY.md:13\n## Deadline budgeting\n\nUse a monotonic deadline for the entire operation.\n\nA retry consumes the remaining time.\n\nSource: .crewplane/memory/MEMORY.md:1\n## Queue shutdown\n\nCall drainWorkerQueue before stopping a worker.\n\nOnly during graceful shutdown. A forced stop must return immediately.\n\nSource: .crewplane/memory/MEMORY.md:25\n## Sample application\n\nThe demonstration worker prints an empty queue on startup.\n\nOnly in examples/demo.py.\n--- End project memory ---\n",
+            "assertions_met": true,
+            "qualifications_preserved": true,
+            "encoder_tokens": 285
+          }
+        ],
+        "reranked": [
+          {
+            "query": "identifier",
+            "selected": [
+              "Queue shutdown",
+              "Sample application"
+            ],
+            "relevant": 1,
+            "correct": 1,
+            "wrong": 1,
+            "candidates_relevant": 1,
+            "characters": 492,
+            "budget_exclusions": 0,
+            "rendered": "\n\n--- Project memory: historical evidence ---\nCheck against the current task and files.\nRelative links are rebased to `.crewplane/memory/`.\nSource: .crewplane/memory/MEMORY.md:1\n## Queue shutdown\n\nCall drainWorkerQueue before stopping a worker.\n\nOnly during graceful shutdown. A forced stop must return immediately.\n\nSource: .crewplane/memory/MEMORY.md:25\n## Sample application\n\nThe demonstration worker prints an empty queue on startup.\n\nOnly in examples/demo.py.\n--- End project memory ---\n",
+            "assertions_met": true,
+            "qualifications_preserved": true,
+            "encoder_tokens": 139
+          },
+          {
+            "query": "paraphrase",
+            "selected": [],
+            "relevant": 1,
+            "correct": 0,
+            "wrong": 0,
+            "candidates_relevant": 1,
+            "characters": 0,
+            "budget_exclusions": 0,
+            "rendered": "",
+            "assertions_met": false,
+            "qualifications_preserved": true,
+            "encoder_tokens": 0
+          },
+          {
+            "query": "path",
+            "selected": [
+              "Sample application",
+              "Queue shutdown"
+            ],
+            "relevant": 1,
+            "correct": 1,
+            "wrong": 1,
+            "candidates_relevant": 1,
+            "characters": 492,
+            "budget_exclusions": 0,
+            "rendered": "\n\n--- Project memory: historical evidence ---\nCheck against the current task and files.\nRelative links are rebased to `.crewplane/memory/`.\nSource: .crewplane/memory/MEMORY.md:25\n## Sample application\n\nThe demonstration worker prints an empty queue on startup.\n\nOnly in examples/demo.py.\n\nSource: .crewplane/memory/MEMORY.md:1\n## Queue shutdown\n\nCall drainWorkerQueue before stopping a worker.\n\nOnly during graceful shutdown. A forced stop must return immediately.\n--- End project memory ---\n",
+            "assertions_met": true,
+            "qualifications_preserved": true,
+            "encoder_tokens": 139
+          },
+          {
+            "query": "version",
+            "selected": [
+              "Migration batch",
+              "Legacy import batch"
+            ],
+            "relevant": 1,
+            "correct": 1,
+            "wrong": 1,
+            "candidates_relevant": 1,
+            "characters": 472,
+            "budget_exclusions": 0,
+            "rendered": "\n\n--- Project memory: historical evidence ---\nCheck against the current task and files.\nRelative links are rebased to `.crewplane/memory/`.\nSource: .crewplane/memory/MEMORY.md:31\n## Migration batch\n\nUse a batch of 12 items in migrateBatch.\n\nFor v2 migrations. The v1 limit was 24.\n\nSource: .crewplane/memory/MEMORY.md:37\n## Legacy import batch\n\nUse a batch of 24 items for the v1 offline migration.\n\nOnly for offline conversions of v1 archives.\n--- End project memory ---\n",
+            "assertions_met": false,
+            "qualifications_preserved": true,
+            "encoder_tokens": 137
+          },
+          {
+            "query": "multi",
+            "selected": [
+              "Deadline budgeting",
+              "Payment retries"
+            ],
+            "relevant": 2,
+            "correct": 2,
+            "wrong": 0,
+            "candidates_relevant": 2,
+            "characters": 494,
+            "budget_exclusions": 0,
+            "rendered": "\n\n--- Project memory: historical evidence ---\nCheck against the current task and files.\nRelative links are rebased to `.crewplane/memory/`.\nSource: .crewplane/memory/MEMORY.md:13\n## Deadline budgeting\n\nUse a monotonic deadline for the entire operation.\n\nA retry consumes the remaining time.\n\nSource: .crewplane/memory/MEMORY.md:19\n## Payment retries\n\nRetry a timed-out charge only when it has an idempotency key.\n\nA completed charge may have timed out on the client.\n--- End project memory ---\n",
+            "assertions_met": true,
+            "qualifications_preserved": true,
+            "encoder_tokens": 136
+          },
+          {
+            "query": "irrelevant",
+            "selected": [],
+            "relevant": 0,
+            "correct": 0,
+            "wrong": 0,
+            "candidates_relevant": 0,
+            "characters": 0,
+            "budget_exclusions": 0,
+            "rendered": "",
+            "assertions_met": true,
+            "qualifications_preserved": true,
+            "encoder_tokens": 0
+          },
+          {
+            "query": "deleted",
+            "selected": [],
+            "relevant": 0,
+            "correct": 0,
+            "wrong": 0,
+            "candidates_relevant": 0,
+            "characters": 0,
+            "budget_exclusions": 0,
+            "rendered": "",
+            "assertions_met": true,
+            "qualifications_preserved": true,
+            "encoder_tokens": 0
+          },
+          {
+            "query": "scope",
+            "selected": [
+              "Publish settings"
+            ],
+            "relevant": 1,
+            "correct": 1,
+            "wrong": 0,
+            "candidates_relevant": 1,
+            "characters": 346,
+            "budget_exclusions": 0,
+            "rendered": "\n\n--- Project memory: historical evidence ---\nCheck against the current task and files.\nRelative links are rebased to `.crewplane/memory/`.\nSource: .crewplane/memory/MEMORY.md:7\n## Publish settings\n\nFlush the replacement file in the same directory before atomic replacement.\n\nOnly replace files in the active checkout.\n--- End project memory ---\n",
+            "assertions_met": true,
+            "qualifications_preserved": true,
+            "encoder_tokens": 90
+          }
+        ]
+      }
+    }
+  ],
+  "warm_p50_seconds": 16.694752546000018,
+  "warm_p95_seconds": 17.81204352670011,
+  "peak_host_rss_kib": 363044,
+  "peak_child_rss_kib": 1794976
+}

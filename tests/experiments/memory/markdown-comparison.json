@@ -1,0 +1,148 @@
+{
+  "workload": "checkout-procedures-v1",
+  "training": "none; freeze extraction and source facts",
+  "hardware": "WSL2 x86_64, Intel Core i9-13900KF, Python 3.14",
+  "budget": {
+    "sections": 5,
+    "characters": 8000
+  },
+  "gates": {
+    "candidate_recall_min": 0.9,
+    "injected_precision_min": 0.85,
+    "injected_recall_min": 0.85,
+    "correct_version_min": 1,
+    "correction_and_deletion_required": true,
+    "qualification_preservation_min": 1,
+    "irrelevant_queries_with_injection_max": 0,
+    "warm_search_p95_seconds": 10,
+    "cold_prepare_p95_seconds": 120,
+    "peak_rss_bytes": 8589934592,
+    "paired_task_success_regression_max": 0
+  },
+  "facts": [
+    {
+      "title": "Queue shutdown",
+      "body": "Call drainWorkerQueue before stopping a worker.",
+      "qualifications": [
+        "Only during graceful shutdown. A forced stop must return immediately."
+      ]
+    },
+    {
+      "title": "Publish settings",
+      "body": "Flush the replacement file in the same directory before atomic replacement.",
+      "qualifications": [
+        "Only replace files in the active checkout."
+      ]
+    },
+    {
+      "title": "Deadline budgeting",
+      "body": "Use a monotonic deadline for the entire operation.",
+      "qualifications": [
+        "A retry consumes the remaining time."
+      ]
+    },
+    {
+      "title": "Payment retries",
+      "body": "Retry a timed-out charge only when it has an idempotency key.",
+      "qualifications": [
+        "A completed charge may have timed out on the client."
+      ]
+    },
+    {
+      "title": "Sample application",
+      "body": "The demonstration worker prints an empty queue on startup.",
+      "qualifications": [
+        "Only in examples/demo.py."
+      ]
+    },
+    {
+      "title": "Migration batch",
+      "body": "Use a batch of 12 items in migrateBatch.",
+      "qualifications": [
+        "For v2 migrations. The v1 limit was 24."
+      ]
+    },
+    {
+      "title": "Legacy import batch",
+      "body": "Use a batch of 24 items for the v1 offline migration.",
+      "qualifications": [
+        "Only for offline conversions of v1 archives."
+      ]
+    }
+  ],
+  "initial_state": {
+    "correction": {
+      "title": "Migration batch",
+      "body": "Use a batch of 18 items in migrateBatch."
+    },
+    "deletion": {
+      "title": "XML feed importer",
+      "body": "Set xmlFeedImporter.pollInterval to 45 seconds.",
+      "qualifications": [
+        "For the XML feed importer in legacy deployments."
+      ]
+    }
+  },
+  "queries": [
+    {
+      "id": "identifier",
+      "text": "Change drainWorkerQueue shutdown ordering",
+      "want": [
+        0
+      ]
+    },
+    {
+      "id": "paraphrase",
+      "text": "How should a background processor finish pending work before exiting normally?",
+      "want": [
+        0
+      ]
+    },
+    {
+      "id": "path",
+      "text": "Review examples/demo.py startup queue output",
+      "want": [
+        4
+      ]
+    },
+    {
+      "id": "version",
+      "text": "Set the v2 migrateBatch size",
+      "exclude": [
+        "Use a batch of 18 items in migrateBatch.",
+        "Use a batch of 24 items for the v1 offline migration."
+      ],
+      "want": [
+        5
+      ]
+    },
+    {
+      "id": "multi",
+      "text": "Implement payment retries under one operation deadline",
+      "want": [
+        2,
+        3
+      ]
+    },
+    {
+      "id": "irrelevant",
+      "text": "Choose a font for the Japanese translation",
+      "want": []
+    },
+    {
+      "id": "deleted",
+      "text": "Configure the deleted XML feed importer",
+      "exclude": [
+        "Set xmlFeedImporter.pollInterval to 45 seconds."
+      ],
+      "want": []
+    },
+    {
+      "id": "scope",
+      "text": "Review atomic replacement in another checkout",
+      "want": [
+        1
+      ]
+    }
+  ]
+}

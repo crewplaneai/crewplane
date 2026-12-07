@@ -43,13 +43,16 @@ def test_finalize_stage_links_generated_files_against_project_root(
         encoding="utf-8",
     )
 
-    output.finalize_node(node_artifact_request("build.node"))
+    result = output.finalize_node(node_artifact_request("build.node"))
 
     result_text = (output.results_dir / build_result_filename("build.node")).read_text(
         encoding="utf-8"
     )
     assert "## Generated Files" in result_text
     assert "[src/app.txt]" in result_text
+    claim, links = (result_text[start:end] for start, end in result.output_quote_spans)
+    assert claim == "Updated `src/app.txt`."
+    assert links.startswith("- [src/app.txt](")
 
 
 def test_finalize_stage_namespaces_workspace_generated_files_by_task(

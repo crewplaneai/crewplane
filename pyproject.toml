@@ -13,16 +13,23 @@ dependencies = [
     "pydantic>=2.0",
     "pyyaml>=6.0",
     "markdown-it-py>=4.0",
+    "packaging>=24.0",
     "rich>=13.0",
     "tzdata; platform_system == 'Windows'",
 ]
 
 [project.optional-dependencies]
+# Runtime versions must additionally match the explicitly prepared scoring manifest.
+memory = [
+    "onnxruntime==1.32.0",
+    "onnx==1.23.2",
+    "tokenizers==0.23.3",
+    "numpy==2.5.5",
+]
 dev = [
     "httpx>=0.28.1,<1",
     "build>=1.3",
     "mypy>=1.18",
-    "packaging>=24.0",
     "pytest>=9.1",
     "pytest-cov>=7.0",
     "pytest-xdist>=3.8",
@@ -58,6 +65,7 @@ include = [
     "src/crewplane/example_templates/**/*.yaml",
     "src/crewplane/example_templates/**/*.md",
     "src/crewplane/resources/**/*.md",
+    "src/crewplane/resources/memory/release-profile.json",
 ]
 
 [tool.hatch.build.targets.sdist]
