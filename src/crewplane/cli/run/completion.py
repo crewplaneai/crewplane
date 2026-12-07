@@ -7,7 +7,6 @@ from typing import Literal
 from rich.console import Console
 
 from crewplane.artifacts.memory.completion import RunCompletionReceipt, save_completion
-from crewplane.cli.memory.rendering import print_literal
 from crewplane.core.execution_state import TerminalRunStatus
 from crewplane.core.preflight.models import PreflightExecutionPlan
 from crewplane.observability import PersistentRunLogger
@@ -41,6 +40,32 @@ class CompletedRun:
     cleanup_confirmed: bool = False
     lock_released: bool = False
     result_displayed: bool = False
+    proof_error: str | None = None
+    summary_path: Path | None = None
+
+    @property
+    def learning_blocker(self) -> str | None:
+        if self.proof_error:
+            return self.proof_error
+        if self.kind == "dedupe":
+            return "the completed run was reused"
+        if self.can_learn:
+            return None
+        missing = [
+            name
+            for name, confirmed in (
+                ("terminal manifest", self.manifest_committed),
+                ("cleanup", self.cleanup_confirmed),
+                ("execution-lock release", self.lock_released),
+                ("result display", self.result_displayed),
+            )
+            if not confirmed
+        ]
+        return (
+            ("unconfirmed " + ", ".join(missing))
+            if missing
+            else "the run was ineligible"
+        )
 
     @property
     def can_learn(self) -> bool:
@@ -69,9 +94,7 @@ class RunArtifactLocations:
     lock_released: bool | None = None
 
 
-def persist_memory_completion(
-    completion: CompletedRun, console: Console
-) -> CompletedRun:
+def persist_memory_completion(completion: CompletedRun) -> CompletedRun:
     if (
         completion.kind != "executed"
         or completion.plan is None
@@ -83,6 +106,7 @@ def persist_memory_completion(
         run_id=completion.plan.run_id,
         run_key_name=completion.plan.run_key_name,
         workflow_signature=completion.plan.workflow_signature,
+        default_memory_extractor=completion.plan.default_memory_extractor,
         outcome=completion.outcome,
         manifest_committed=completion.manifest_committed,
         cleanup_confirmed=completion.cleanup_confirmed,
@@ -92,9 +116,9 @@ def persist_memory_completion(
     try:
         save_completion(completion.stages_dir, receipt)
     except (OSError, ValueError) as exc:
-        print_literal(
-            console,
-            f"Could not retain memory learning completion proof; optional learning skipped and parent outcome unchanged: {exc}",
+        return replace(
+            completion,
+            kind="ineligible",
+            proof_error=f"could not retain completion proof: {exc}",
         )
-        return replace(completion, kind="ineligible")
     return completion

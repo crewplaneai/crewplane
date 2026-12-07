@@ -1,8 +1,13 @@
 from __future__ import annotations
 
+import ctypes
 import errno
 import os
+import stat
+import sys
 import tempfile
+import uuid
+from collections.abc import Callable
 from contextlib import suppress
 from pathlib import Path
 
@@ -16,103 +21,145 @@ def publish_bytes(
 ) -> Path:
     if ensure_parent:
         path.parent.mkdir(parents=True, exist_ok=True)
-    if replace:
-        return _replace_bytes(path, payload, temporary_names)
-    return _publish_bytes_if_absent(path, payload, temporary_names)
+    _publish(path, payload, temporary_names, replace)
+    return path
 
 
-def _replace_bytes(
-    path: Path, payload: bytes, temporary_names: tuple[str, str]
-) -> Path:
-    temp_path: Path | None = None
-    publication_phase = "create temporary file"
+def guarded_publish_bytes(
+    directory_fd: int,
+    name: str,
+    payload: bytes,
+    replace: bool,
+    guard: Callable[[], None],
+) -> None:
+    """Stage, verify and publish relative to the caller's verified directory."""
+    _publish(
+        Path(name), payload, ("." + name + ".", ".tmp"), replace, directory_fd, guard
+    )
+
+
+def _publish(
+    target: Path,
+    payload: bytes,
+    names: tuple[str, str],
+    replace: bool,
+    directory_fd: int | None = None,
+    guard: Callable[[], None] | None = None,
+) -> None:
+    temp: Path | None = None
+    stage = "create temporary file"
     try:
-        with tempfile.NamedTemporaryFile(
-            mode="wb",
-            dir=path.parent,
-            prefix=temporary_names[0],
-            suffix=temporary_names[1],
-            delete=False,
-        ) as handle:
-            publication_phase = "write temporary file"
-            temp_path = Path(handle.name)
-            handle.write(payload)
-            handle.flush()
-            publication_phase = "sync temporary file"
-            os.fsync(handle.fileno())
-        publication_phase = "replace target"
-        temp_path.replace(path)
-        publication_phase = "sync parent directory"
-        _fsync_directory(path.parent)
-        return path
-    except Exception as exc:
-        if temp_path is not None:
-            with suppress(OSError):
-                temp_path.unlink()
-        if isinstance(exc, OSError):
-            exc.add_note(
-                f"Atomic publication failed for '{path}' during {publication_phase}."
+        if directory_fd is None:
+            fd, path = tempfile.mkstemp(
+                prefix=names[0], suffix=names[1], dir=target.parent
             )
-        raise
-
-
-def _publish_bytes_if_absent(
-    path: Path, payload: bytes, temporary_names: tuple[str, str]
-) -> Path:
-    temp_path: Path | None = None
-    publication_phase = "create temporary file"
-    try:
-        with tempfile.NamedTemporaryFile(
-            mode="wb",
-            dir=path.parent,
-            prefix=temporary_names[0],
-            suffix=temporary_names[1],
-            delete=False,
-        ) as handle:
-            publication_phase = "write temporary file"
-            temp_path = Path(handle.name)
-            handle.write(payload)
-            handle.flush()
-            publication_phase = "sync temporary file"
-            os.fsync(handle.fileno())
-        publication_phase = "publish target link"
-        os.link(temp_path, path)
-        publication_phase = "sync parent directory"
-        _fsync_directory(path.parent)
-        return path
-    except OSError as exc:
-        exc.add_note(
-            f"Atomic publication failed for '{path}' during {publication_phase}."
-        )
+            temp = Path(path)
+        else:
+            name = names[0] + uuid.uuid4().hex + names[1]
+            fd = os.open(
+                name, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600, dir_fd=directory_fd
+            )
+            temp = Path(name)
+        with os.fdopen(fd, "wb") as stream:
+            stage = "write temporary file"
+            stream.write(payload)
+            stream.flush()
+            if directory_fd is not None and replace:
+                existing = os.stat(target, dir_fd=directory_fd, follow_symlinks=False)
+                os.fchmod(
+                    stream.fileno(),
+                    existing.st_mode & (stat.S_IRWXU | stat.S_IRWXG | stat.S_IRWXO),
+                )
+            stage = "sync temporary file"
+            os.fsync(stream.fileno())
+        stage = "verify destination"
+        if guard is not None:
+            guard()
+        if replace:
+            stage = "replace target"
+            if directory_fd is None:
+                temp.replace(target)
+            else:
+                os.replace(
+                    temp, target, src_dir_fd=directory_fd, dst_dir_fd=directory_fd
+                )
+            temp = None
+        else:
+            if directory_fd is None:
+                stage = "publish target link"
+                os.link(temp, target)
+            else:
+                stage = "publish absent target"
+                _rename_if_absent(directory_fd, temp, target)
+                temp = None
+        stage = "sync parent directory"
+        if directory_fd is None:
+            sync_directory(target.parent)
+        else:
+            _sync(directory_fd)
+    except OSError as error:
+        error.add_note(f"Atomic publication failed for '{target}' during {stage}.")
         raise
     finally:
-        if temp_path is not None:
+        if temp is not None:
             with suppress(OSError):
-                temp_path.unlink()
+                if directory_fd is None:
+                    temp.unlink()
+                else:
+                    os.unlink(temp, dir_fd=directory_fd)
 
 
-def _fsync_directory(path: Path) -> None:
-    flags = os.O_RDONLY | getattr(os, "O_DIRECTORY", 0)
+def _rename_if_absent(directory_fd: int, source: Path, target: Path) -> None:
+    # A hard-link publication can leave two names for a canonical inode after a crash.
+    libc = ctypes.CDLL(None, use_errno=True)
+    if sys.platform == "darwin":
+        rename = getattr(libc, "renameatx_np", None)
+        flag = 0x00000004  # RENAME_EXCL
+    else:
+        rename = getattr(libc, "renameat2", None)
+        flag = 1  # RENAME_NOREPLACE
+    if rename is None:
+        raise OSError(errno.ENOTSUP, "Atomic no-replace rename is unavailable.", target)
+    rename.argtypes = [
+        ctypes.c_int,
+        ctypes.c_char_p,
+        ctypes.c_int,
+        ctypes.c_char_p,
+        ctypes.c_uint,
+    ]
+    rename.restype = ctypes.c_int
+    if rename(
+        directory_fd, os.fsencode(source), directory_fd, os.fsencode(target), flag
+    ):
+        error = ctypes.get_errno()
+        raise OSError(error, os.strerror(error), target)
+
+
+def _sync(descriptor: int) -> None:
     try:
-        descriptor = os.open(path, flags)
-    except OSError as exc:
-        if _directory_fsync_is_unsupported(exc):
+        os.fsync(descriptor)
+    except OSError as error:
+        if not _directory_fsync_is_unsupported(error):
+            raise
+
+
+def sync_directory(path: Path) -> None:
+    """Persist directory entry changes on filesystems that support it."""
+    try:
+        descriptor = os.open(path, os.O_RDONLY | getattr(os, "O_DIRECTORY", 0))
+    except OSError as error:
+        if _directory_fsync_is_unsupported(error):
             return
         raise
     try:
-        try:
-            os.fsync(descriptor)
-        except OSError as exc:
-            if not _directory_fsync_is_unsupported(exc):
-                raise
+        _sync(descriptor)
     finally:
         os.close(descriptor)
 
 
 def _directory_fsync_is_unsupported(error: OSError) -> bool:
-    unsupported_errnos = {
+    return error.errno in {
         errno.EINVAL,
         getattr(errno, "ENOTSUP", errno.EINVAL),
         getattr(errno, "EOPNOTSUPP", errno.EINVAL),
     }
-    return error.errno in unsupported_errnos

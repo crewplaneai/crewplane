@@ -84,6 +84,13 @@ async def run_workspace_enabled_mock_e2e(
     workspace_git: IsolatedGit,
 ) -> None:
     project_root = workspace_project(tmp_path, workspace_git)
+    lesson = project_root / ".crewplane/memory/MEMORY.md"
+    lesson.parent.mkdir(parents=True)
+    lesson.write_text("## Existing lesson\n\nRetain this tracked Markdown.\n")
+    workspace_git.run_text(project_root, "add", "-f", ".crewplane/memory/MEMORY.md")
+    workspace_git.run_text(
+        project_root, "commit", "-m", "Track existing project memory"
+    )
     fixtures_dir = tmp_path / "fixtures"
     cache_root = tmp_path / "workspace-cache"
     config = workspace_config(cache_root, fixtures_dir)

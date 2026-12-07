@@ -12,23 +12,18 @@ from rich.console import Console
 
 from crewplane.artifacts.memory.evidence import (
     NoEligibleEvidence,
-    capture_evidence,
 )
-from crewplane.artifacts.memory.imports import import_extraction
 from crewplane.artifacts.memory.receipts import (
     ExtractionAttempt,
     ExtractionReceipt,
-    extraction_attempt,
-    read_extraction,
     save_extraction,
 )
-from crewplane.artifacts.memory.store import MemoryStore
 from crewplane.cli.run.completion import CompletedRun, RunArtifactLocations
 from crewplane.cli.run.execution import execute_workflow_run
 from crewplane.cli.run.observability import WorkflowCancelledByUser
-from crewplane.core.config import Config, require_memory_extractor
-from crewplane.core.memory.candidates import parse_candidates
-from crewplane.core.memory.lifecycle import CandidateIdentity
+from crewplane.cli.run.preflight import uses_mock_invoker
+from crewplane.core.config import Config
+from crewplane.core.memory.candidates import CandidateDocument, parse_candidates
 from crewplane.core.memory.packets import EvidencePacket
 from crewplane.core.preflight.source import PreflightWorkflowSource
 from crewplane.core.workflow.markdown import parse_workflow_markdown_text
@@ -37,7 +32,6 @@ from crewplane.runtime.agent.process.drain import unconfirmed_process_cleanup
 from crewplane.version import SCHEMA_VERSION
 
 from .extraction_verification import verified_extraction_output
-from .rendering import print_literal
 
 
 class ExtractionCleanupError(RuntimeError):
@@ -46,24 +40,16 @@ class ExtractionCleanupError(RuntimeError):
 
 @dataclass(frozen=True)
 class ExtractionResult:
-    """Retained candidate identities in document order and a displayable outcome.
-
-    Candidates remain subject to human review. An empty tuple can accompany a
-    skip, recoverable failure, or successful extraction with no useful lessons;
-    ``message`` distinguishes these outcomes without changing the parent run.
-    """
-
-    candidates: tuple[CandidateIdentity, ...] = ()
-    message: str = ""
+    document: CandidateDocument | None = None
+    reason: str = ""
+    child_key: str | None = None
 
 
-def extraction_source(config: Config) -> PreflightWorkflowSource:
+def extraction_source(extractor: str) -> PreflightWorkflowSource:
     """Read the packaged one-node task and select the configured extractor.
 
-    Missing extractor configuration, workflow validation, and file-read errors
-    propagate. No child run or artifacts are created here.
+    Workflow validation and resource read errors propagate before child allocation.
     """
-    extractor = require_memory_extractor(config)
     path = (
         Path(__file__).resolve().parents[2]
         / "resources"
@@ -87,15 +73,14 @@ def extraction_source(config: Config) -> PreflightWorkflowSource:
 
 
 def extraction_config(config: Config) -> Config:
-    """Copy config with learning and workspaces disabled for the child run."""
-    settings = config.settings.model_copy(
-        update={
-            "memory": config.settings.memory.model_copy(update={"learn": False}),
-            "workspace": config.settings.workspace.model_copy(
-                update={"enabled": False}
-            ),
-        }
-    )
+    """Isolate the extraction child and scope its mock fixture to this run."""
+    settings = config.settings.model_copy(deep=True)
+    settings.memory.learn = False
+    settings.workspace.enabled = False
+    if uses_mock_invoker(config):
+        settings.integrations.invoker.implementation = (
+            "crewplane.adapters.invokers.mock:MemoryExtractionMockAdapter"
+        )
     return config.model_copy(update={"settings": settings})
 
 
@@ -113,100 +98,18 @@ def retained_extraction_result(
     return verified_extraction_output(state_dir, receipt, packet)
 
 
-async def extract_memory(
-    config: Config, completion: CompletedRun, console: Console, regenerate: bool = False
-) -> ExtractionResult:
-    """Capture host evidence and reuse or regenerate extraction under one lock.
-
-    Check the initialized store before acquiring the parent extraction lock;
-    retain that lock through evidence capture, child execution, and import.
-    Successful retained output is revalidated on retry, including after failed
-    validation/import; ``regenerate`` explicitly requests a fresh child instead.
-    A mismatched receipt or unconfirmed cleanup forbids either path.
-
-    Ineligible parents and absent eligible evidence return messages. Ordinary
-    child, validation, and import failures return messages as documented by the
-    delegated operations; configuration, integrity, and receipt I/O errors
-    propagate. Cancellation drains outstanding file I/O before lock release.
-    """
-    if (
-        not completion.can_learn
-        or completion.plan is None
-        or completion.stages_dir is None
-        or completion.results_dir is None
-    ):
-        return ExtractionResult(
-            message="Memory learning skipped: completed-run cleanup/release prerequisites were not confirmed."
-        )
-    require_memory_extractor(config)
-    await MemoryStore(completion.project_root).snapshot()
-    async with extraction_attempt(completion.stages_dir) as attempt:
-        try:
-            packet = await _complete_extraction_io(
-                partial(
-                    capture_evidence,
-                    completion.plan,
-                    completion.stages_dir,
-                    completion.results_dir,
-                )
-            )
-        except NoEligibleEvidence as exc:
-            return ExtractionResult(message=str(exc))
-        print_literal(
-            console,
-            f"Project memory: extracting lessons from retained run {packet.parent_run_id}; candidates require human review.",
-        )
-        previous = await _complete_extraction_io(
-            partial(read_extraction, completion.stages_dir)
-        )
-        if previous is not None and previous.packet_digest != packet.packet_digest:
-            raise ValueError(
-                "Extraction receipt does not match the saved evidence packet."
-            )
-        if previous is not None and (
-            previous.cleanup_confirmed is not True or previous.lock_released is not True
-        ):
-            raise ExtractionCleanupError(
-                "Retained memory extraction cleanup or own-handle execution-lock release is unconfirmed; retry and regeneration cannot infer recovery. Parent manifest is unchanged."
-            )
-        if (
-            previous is not None
-            and previous.provider_status == "succeeded"
-            and not regenerate
-        ):
-            markdown = await _complete_extraction_io(
-                partial(
-                    retained_extraction_result, completion.state_dir, previous, packet
-                )
-            )
-            return await validate_and_import(
-                completion, packet, previous, markdown, attempt
-            )
-        return await execute_extraction(config, completion, packet, console, attempt)
-
-
 async def execute_extraction(
     config: Config,
     parent: CompletedRun,
     packet: EvidencePacket,
-    console: Console,
     attempt: ExtractionAttempt,
+    extractor: str,
+    memory_context: str,
 ) -> ExtractionResult:
-    """Run a fresh extractor and persist its attempt before importing output.
-
-    The caller retains the active ``attempt`` and its parent lock. Persist
-    not-started, terminal, validation, and import receipts in order; never alter
-    the parent manifest. The timeout covers child execution only.
-
-    Ordinary provider errors/timeouts return messages after receipt publication.
-    Setup, verification, and receipt errors propagate. Unconfirmed cleanup or
-    own-handle release takes precedence over receipt failure and cancellation;
-    otherwise process-cleanup errors and user/task cancellation are re-raised
-    even if terminal receipt publication fails.
-    """
+    """Run the isolated child and validate its terminal evidence under the attempt lock."""
     if parent.stages_dir is None:
         raise ValueError("Parent artifacts are required for extraction.")
-    source = await _complete_extraction_io(partial(extraction_source, config))
+    source = await _complete_extraction_io(partial(extraction_source, extractor))
     # Before a child acquires resources, a completed preflight failure is safe to retry.
     # Execution's finally block replaces these facts with its own cleanup/release result.
     locations = RunArtifactLocations(cleanup_confirmed=True, lock_released=True)
@@ -224,10 +127,13 @@ async def execute_extraction(
                 source,
                 force=True,
                 no_live=True,
-                console=console,
+                console=Console(quiet=True),
                 project_root=parent.project_root,
                 state_dir=parent.state_dir,
-                runtime_variables={"memory_evidence": packet.model_dump_json(indent=2)},
+                runtime_variables={
+                    "memory_evidence": packet.model_dump_json(indent=2),
+                    "memory_context": memory_context,
+                },
                 defer_terminal_failure=True,
                 artifact_locations=locations,
             )
@@ -236,12 +142,31 @@ async def execute_extraction(
     receipt = await _record_child_completion(packet, locations, child, attempt)
     if not child.can_learn or receipt.provider_status != "succeeded":
         return ExtractionResult(
-            message="Memory extraction failed; retained artifacts are available for explicit retry."
+            reason="provider_failure", child_key=receipt.extraction_run_key
         )
-    markdown = await _complete_extraction_io(
-        partial(retained_extraction_result, parent.state_dir, receipt, packet)
+    try:
+        markdown = await _complete_extraction_io(
+            partial(retained_extraction_result, parent.state_dir, receipt, packet)
+        )
+        document = parse_candidates(markdown)
+        _validate_candidate_evidence(document, packet)
+    except (ValueError, OSError):
+        await _save_receipt(
+            attempt,
+            receipt.model_copy(
+                update={
+                    "validation_status": "failed",
+                    "message": "Invalid candidate document or evidence reference.",
+                }
+            ),
+        )
+        return ExtractionResult(
+            reason="invalid_output", child_key=receipt.extraction_run_key
+        )
+    await _save_receipt(
+        attempt, receipt.model_copy(update={"validation_status": "succeeded"})
     )
-    return await validate_and_import(parent, packet, receipt, markdown, attempt)
+    return ExtractionResult(document, child_key=receipt.extraction_run_key)
 
 
 async def _finalize_failed_extraction(
@@ -255,7 +180,10 @@ async def _finalize_failed_extraction(
         "timeout" if isinstance(exc, TimeoutError) else "failed"
     )
     receipt = extraction_attempt_receipt(
-        packet, locations, status, str(exc) or type(exc).__name__
+        packet,
+        locations,
+        status,
+        "Extractor timed out." if status == "timeout" else "Extractor failed.",
     )
     if cleanup is not None:
         receipt = receipt.model_copy(update={"cleanup_confirmed": False})
@@ -270,7 +198,10 @@ async def _finalize_failed_extraction(
             exc, (asyncio.CancelledError, WorkflowCancelledByUser)
         ):
             raise exc
-    return ExtractionResult(message=f"Memory extraction {status}: {exc}")
+    return ExtractionResult(
+        reason="extractor_timeout" if status == "timeout" else "provider_failure",
+        child_key=receipt.extraction_run_key,
+    )
 
 
 async def _record_child_completion(
@@ -283,7 +214,7 @@ async def _record_child_completion(
         packet,
         locations,
         "succeeded" if child.outcome == "succeeded" else "failed",
-        str(child.terminal_error) if child.terminal_error else None,
+        "Extractor failed." if child.terminal_error else None,
     ).model_copy(
         update={
             "manifest_committed": child.manifest_committed,
@@ -332,69 +263,9 @@ def require_extraction_completion(receipt: ExtractionReceipt) -> None:
         )
 
 
-async def validate_and_import(
-    parent: CompletedRun,
-    packet: EvidencePacket,
-    receipt: ExtractionReceipt,
-    markdown: str,
-    attempt: ExtractionAttempt,
-) -> ExtractionResult:
-    """Validate evidence references, then import candidates without acceptance.
-
-    Require the caller's active attempt/lock, completion proof, and retained
-    parent/child identities. Persist validation success before import and import
-    status afterward. Validation ValueError and import OSError/ValueError become
-    messages only after their failure receipt is saved. Receipt errors, missing
-    identities, cleanup failures, and cancellation propagate. A failed or
-    cancelled import may already have committed candidates; retry reuses them.
-    """
-    require_extraction_completion(receipt)
-    if parent.stages_dir is None or receipt.extraction_run_id is None:
-        raise ValueError("Extraction requires retained parent and child identities.")
-    try:
-        _validate_candidate_evidence(markdown, packet)
-    except ValueError as exc:
-        await _save_receipt(
-            attempt,
-            receipt.model_copy(
-                update={"validation_status": "failed", "message": str(exc)}
-            ),
-        )
-        return ExtractionResult(
-            message=f"Memory candidate validation failed: {exc}. Retry revalidates this retained result; use --regenerate explicitly for a new model call."
-        )
-    validated = receipt.model_copy(update={"validation_status": "succeeded"})
-    await _save_receipt(attempt, validated)
-    try:
-        candidates = await import_extraction(
-            parent.project_root,
-            parent.stages_dir,
-            packet,
-            markdown,
-            receipt.extraction_run_id,
-        )
-    except (OSError, ValueError) as exc:
-        await _save_receipt(
-            attempt,
-            validated.model_copy(
-                update={"import_status": "failed", "message": str(exc)}
-            ),
-        )
-        return ExtractionResult(message=f"Memory candidate import failed: {exc}")
-    await _save_receipt(
-        attempt,
-        validated.model_copy(update={"import_status": "succeeded", "message": None}),
-    )
-    return ExtractionResult(
-        candidates,
-        f"Project memory: {len(candidates)} candidate identities retained. New proposals are pending; existing dispositions are unchanged."
-        if candidates
-        else "Project memory: no useful lesson proposed.",
-    )
-
-
-def _validate_candidate_evidence(markdown: str, packet: EvidencePacket) -> None:
-    document = parse_candidates(markdown)
+def _validate_candidate_evidence(
+    document: CandidateDocument, packet: EvidencePacket
+) -> None:
     available = {item.evidence_id for item in packet.evidence}
     if any(
         not proposal.evidence_ids or set(proposal.evidence_ids) - available

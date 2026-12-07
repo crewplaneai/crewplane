@@ -10,6 +10,7 @@ from crewplane.architecture.contracts import (
     NodeArtifactRequest,
     VerifiedNodeArtifact,
 )
+from crewplane.architecture.contracts.artifacts import QuoteSpans
 from crewplane.core.execution_state import (
     NodeState,
     ReviewCheckpointResumeSummary,
@@ -69,6 +70,8 @@ class StageFinalizeResult:
     skipped_empty_outputs: tuple[Path, ...]
     warnings: tuple[str, ...]
     generated_files: tuple[Path, ...] = ()
+    output_quote_spans: QuoteSpans | None = None
+    findings_quote_spans: QuoteSpans | None = None
 
 
 @dataclass(frozen=True)

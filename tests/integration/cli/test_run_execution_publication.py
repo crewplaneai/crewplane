@@ -17,6 +17,7 @@ from crewplane.cli.run import completion, execution
 from crewplane.cli.run.completion import RunArtifactLocations
 from crewplane.cli.run.terminalization import TerminalizationCoordinator
 from crewplane.core.config import MemorySettings
+from crewplane.core.memory.project import project_memory_enabled
 from crewplane.core.platform import is_native_windows
 from crewplane.core.preflight.source import PreflightWorkflowSource
 from crewplane.runtime.agent.process.drain import (
@@ -133,7 +134,9 @@ def test_cancellation_drains_publication_and_finishes_ownership(
             execution.execute_workflow_run(
                 config,
                 PreflightWorkflowSource.from_workflow(
-                    workflow, root_workflow_path=tmp_path / "workflow.task.md"
+                    workflow,
+                    root_workflow_path=tmp_path / "workflow.task.md",
+                    project_memory_enabled=project_memory_enabled(tmp_path),
                 ),
                 False,
                 True,

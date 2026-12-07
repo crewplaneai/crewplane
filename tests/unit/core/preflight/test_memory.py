@@ -3,7 +3,6 @@ from pathlib import Path
 import pytest
 
 from crewplane.core.memory.candidates import LessonProposal
-from crewplane.core.memory.models import MemorySnapshot
 from crewplane.core.preflight import compiler
 from crewplane.core.preflight.source import (
     PreflightWorkflowSource,
@@ -12,8 +11,8 @@ from crewplane.core.preflight.source import (
 from crewplane.core.workflow.models import WorkflowNode, WorkflowPlan
 from crewplane.version import SCHEMA_VERSION
 from tests.helpers.project_memory import (
-    accepted_memory,
     compile_memory_workflow,
+    markdown_memory,
     memory_config,
     memory_plan,
     memory_workflow,
@@ -50,7 +49,7 @@ def test_source_preserves_workflow_identity_when_memory_is_unchanged(
 
 
 def test_recall_is_role_scoped_and_appended_as_opaque_literal(tmp_path: Path) -> None:
-    memory = accepted_memory(
+    memory = markdown_memory(
         LessonProposal(
             title="Implementation repair",
             body="implementation {{env:NEVER}} <!-- crewplane:reviewer -->",
@@ -63,8 +62,13 @@ def test_recall_is_role_scoped_and_appended_as_opaque_literal(tmp_path: Path) ->
     assert not preview.has_errors(), preview.diagnostics
     assert len(preview.memory_selections) == 2
     executor, reviewer = preview.memory_selections
-    assert [item.record_id for item in executor.selected] == ["m-0"]
-    assert [item.record_id for item in reviewer.selected] == ["m-1"]
+    assert [item.headings[-1] for item in executor.selected] == [
+        "Implementation repair"
+    ]
+    assert {item.headings[-1] for item in reviewer.selected} == {
+        "Audit checks",
+        "Implementation repair",
+    }
     for stream, selection in zip(
         preview.render_plans[0].streams, preview.memory_selections, strict=True
     ):
@@ -86,7 +90,7 @@ def test_only_scheduled_roles_receive_memory_even_when_both_streams_exist(
     preview = compile_memory_workflow(
         tmp_path,
         memory_workflow("protected reads"),
-        accepted_memory(
+        markdown_memory(
             LessonProposal(title="Protected reads", body="Use verified bytes."),
         ),
     )
@@ -140,7 +144,7 @@ def test_queries_use_frozen_file_input_and_nonsensitive_variable_bytes(
     preview = compile_memory_workflow(
         tmp_path,
         task,
-        MemorySnapshot(),
+        markdown_memory(),
         variables={"goal": "chosen-goal", "password": "private-password"},
     )
     assert not preview.has_errors(), preview.diagnostics
@@ -179,44 +183,46 @@ def test_no_match_is_a_frozen_explained_selection_without_a_literal(
     tmp_path: Path,
 ) -> None:
     preview = compile_memory_workflow(
-        tmp_path, memory_workflow("unmatched"), MemorySnapshot()
+        tmp_path, memory_workflow("unmatched"), markdown_memory()
     )
     assert not preview.has_errors()
     selection = preview.memory_selections[0]
     assert selection.selected == ()
     assert selection.rendered == ""
-    assert selection.omissions
+    assert selection.retrieval_mode == "none"
     assert selection.append_after_fragment_count == 1
     assert len(preview.render_plans[0].streams[0].fragments) == 1
 
 
-def test_source_identifier_contributions_do_not_reopen_source(tmp_path: Path) -> None:
+def test_provenance_source_is_not_semantic_context_or_reopened(tmp_path: Path) -> None:
     source = PreflightWorkflowSource.from_workflow(
         memory_workflow("inspect"),
         node_source_paths={"work": tmp_path / "missing/task.md"},
     )
-    preview = compile_memory_workflow(tmp_path, source, MemorySnapshot())
+    preview = compile_memory_workflow(tmp_path, source, markdown_memory())
     assert not preview.has_errors()
     contributions = preview.memory_selections[0].query.contributions
-    assert any(
-        item.kind == "identifier" and item.text == "missing/task.md"
-        for item in contributions
-    )
+    assert [(item.kind, item.text) for item in contributions] == [
+        ("literal", "inspect"),
+        ("identifier", "work"),
+    ]
 
 
 @pytest.mark.parametrize(
-    "node_id,relative_path,exact_identifier",
+    "node_id,relative_path,exact_identifier,match",
     [
         (
             "work",
             ".crewplane/workflows/read-file.task.md",
             ".crewplane/workflows/read-file.task.md",
+            False,
         ),
-        ("read_file", ".crewplane/workflows/task.md", "read_file"),
+        ("read_file", ".crewplane/workflows/task.md", "read_file", True),
+        ("ledger.codec", ".crewplane/workflows/task.md", "ledger.codec", True),
     ],
 )
-def test_complete_source_identifier_outranks_component_only_tag(
-    tmp_path: Path, node_id: str, relative_path: str, exact_identifier: str
+def test_declared_node_id_supplies_an_identifier_and_workflow_path_is_excluded(
+    tmp_path: Path, node_id: str, relative_path: str, exact_identifier: str, match: bool
 ) -> None:
     workflow_path = tmp_path / relative_path
     workflow_path.parent.mkdir(parents=True)
@@ -227,7 +233,7 @@ def test_complete_source_identifier_outranks_component_only_tag(
         encoding="utf-8",
         newline="\n",
     )
-    memory = accepted_memory(
+    memory = markdown_memory(
         LessonProposal(
             title="Specific safety", body=f"{exact_identifier} needs protected access."
         ),
@@ -247,10 +253,12 @@ def test_complete_source_identifier_outranks_component_only_tag(
 
     assert not preview.has_errors(), preview.diagnostics
     selection = preview.memory_selections[0]
-    assert [item.revision.title for item in selection.selected] == ["Specific safety"]
-    assert selection.selected[0].score[0] == 1
-    assert "file" in selection.query.terms
-    assert "file" not in selection.query.identifiers
+    assert [section.headings[-1] for section in selection.selected] == (
+        ["Specific safety"] if match else []
+    )
+    assert (exact_identifier in selection.query.identifiers) == match
+    if not match:
+        assert "file" not in selection.query.terms
 
 
 @pytest.mark.parametrize(
@@ -273,7 +281,7 @@ def test_authored_complete_filename_outranks_nonexact_tag(
         encoding="utf-8",
         newline="\n",
     )
-    memory = accepted_memory(
+    memory = markdown_memory(
         LessonProposal(
             title="Specific safety", body=f"{filename} needs protected access."
         ),
@@ -291,12 +299,12 @@ def test_authored_complete_filename_outranks_nonexact_tag(
 
     assert not preview.has_errors(), preview.diagnostics
     selection = preview.memory_selections[0]
-    assert [item.revision.title for item in selection.selected] == ["Specific safety"]
+    assert [item.headings[-1] for item in selection.selected] == ["Specific safety"]
     assert filename in selection.query.identifiers
     assert tag not in selection.query.identifiers
     assert component in selection.query.terms
     assert component not in selection.query.identifiers
-    assert selection.selected[0].score[0] == 1
+    assert selection.ranks[0].identifier
 
 
 def test_authored_multilevel_relative_path_outranks_different_location(
@@ -310,7 +318,7 @@ def test_authored_multilevel_relative_path_outranks_different_location(
         encoding="utf-8",
         newline="\n",
     )
-    memory = accepted_memory(
+    memory = markdown_memory(
         LessonProposal(
             title="Required target", body="../../src/file.py needs protected access."
         ),
@@ -328,9 +336,9 @@ def test_authored_multilevel_relative_path_outranks_different_location(
 
     assert not preview.has_errors(), preview.diagnostics
     selection = preview.memory_selections[0]
-    assert [item.revision.title for item in selection.selected] == ["Required target"]
+    assert [item.headings[-1] for item in selection.selected] == ["Required target"]
     assert "../../src/file.py" in selection.query.identifiers
     assert "../src/file.py" not in selection.query.identifiers
     assert "file" in selection.query.terms
     assert "file" not in selection.query.identifiers
-    assert selection.selected[0].score[0] == 1
+    assert selection.ranks[0].identifier

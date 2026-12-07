@@ -6,6 +6,7 @@ from typing import Literal
 from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
 
 from crewplane.architecture.contracts import JsonObject
+from crewplane.architecture.contracts.artifacts import QuoteSpans
 from crewplane.architecture.safe_files import is_safe_relative_path
 from crewplane.core.expansion_state import ExpansionProvenance
 from crewplane.core.preflight.plan_contract import (
@@ -47,6 +48,7 @@ class ArtifactDescriptor(BaseModel):
     relative_path: str
     sha256: str
     size_bytes: int = Field(ge=0)
+    quote_spans: QuoteSpans | None = None
 
     @field_validator("relative_path")
     @classmethod

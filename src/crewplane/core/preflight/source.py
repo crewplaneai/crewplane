@@ -3,6 +3,7 @@ from __future__ import annotations
 from dataclasses import dataclass, field
 from pathlib import Path
 
+from crewplane.core.memory.project import project_memory_enabled
 from crewplane.core.workflow.composition.models import (
     ComposedForeach,
     WorkflowSourceRecord,
@@ -30,6 +31,7 @@ class PreflightWorkflowSource:
     prompt_segment_spans: dict[str, list[SourceSpan]]
     root_workflow_path: Path | None = None
     foreach_templates: dict[str, ComposedForeach] = field(default_factory=dict)
+    project_memory_enabled: bool = False
 
     @classmethod
     def from_workflow(
@@ -42,8 +44,9 @@ class PreflightWorkflowSource:
         node_source_spans: dict[str, SourceSpan] | None = None,
         prompt_segment_spans: dict[str, list[SourceSpan]] | None = None,
         root_workflow_path: Path | None = None,
+        project_memory_enabled: bool = False,
     ) -> PreflightWorkflowSource:
-        workflow = _resolve_memory_defaults(workflow)
+        workflow = _resolve_memory_defaults(workflow, project_memory_enabled)
         return cls(
             workflow=workflow,
             workflow_content=workflow_content,
@@ -56,6 +59,7 @@ class PreflightWorkflowSource:
                 for node_id, spans in (prompt_segment_spans or {}).items()
             },
             root_workflow_path=root_workflow_path,
+            project_memory_enabled=project_memory_enabled,
         )
 
     def referenced_workflow_payloads(self) -> list[dict[str, str]]:
@@ -71,8 +75,9 @@ def load_workflow_source_for_preflight(
 ) -> PreflightWorkflowSource:
     """Parse and compose a workflow source without running reference validation."""
 
-    loaded = load_tasks_with_sources(tasks_file, project_root=project_root)
-    workflow = _resolve_memory_defaults(loaded.workflow)
+    project_default = project_memory_enabled(project_root)
+    loaded = load_tasks_with_sources(tasks_file, project_root, project_default)
+    workflow = _resolve_memory_defaults(loaded.workflow, project_default)
     return PreflightWorkflowSource(
         workflow=workflow,
         workflow_content=loaded.workflow_content,
@@ -87,11 +92,14 @@ def load_workflow_source_for_preflight(
         prompt_segment_spans=loaded.prompt_segment_spans,
         root_workflow_path=tasks_file.resolve(strict=False),
         foreach_templates=loaded.foreach_templates,
+        project_memory_enabled=project_default,
     )
 
 
-def _resolve_memory_defaults(workflow: WorkflowPlan) -> WorkflowPlan:
-    default = resolve_memory_default(workflow.memory)
+def _resolve_memory_defaults(
+    workflow: WorkflowPlan, project_default: bool = False
+) -> WorkflowPlan:
+    default = resolve_memory_default(workflow.memory, project_default)
     nodes = [
         node.model_copy(update={"memory": resolve_memory_default(node.memory, default)})
         if node.mode not in {"input", "foreach"} and node.memory is None

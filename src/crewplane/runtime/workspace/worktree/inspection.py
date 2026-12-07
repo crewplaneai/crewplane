@@ -5,6 +5,7 @@ from dataclasses import dataclass
 from itertools import batched
 from pathlib import Path
 
+from crewplane.core.memory.project import generated_memory_index
 from crewplane.core.state_paths import RUNTIME_ARTIFACT_ROOTS, is_reserved_state_path
 from crewplane.core.workspace.git_attributes import (
     ATTRIBUTE_CHECK_BATCH_SIZE,
@@ -185,7 +186,9 @@ def inspect_disposable_checkout(
 
 
 def reserved_runtime_path(path: str, project_root_relative_path: str = ".") -> bool:
-    if is_reserved_state_path(path, RUNTIME_ARTIFACT_ROOTS):
+    if is_reserved_state_path(path, RUNTIME_ARTIFACT_ROOTS) or generated_memory_index(
+        path
+    ):
         return True
     project_root = project_root_relative_path.strip("/")
     if project_root in {"", "."}:
@@ -193,7 +196,10 @@ def reserved_runtime_path(path: str, project_root_relative_path: str = ".") -> b
     prefix = f"{project_root}/"
     if not path.startswith(prefix):
         return False
-    return is_reserved_state_path(path.removeprefix(prefix), RUNTIME_ARTIFACT_ROOTS)
+    relative = path.removeprefix(prefix)
+    return is_reserved_state_path(
+        relative, RUNTIME_ARTIFACT_ROOTS
+    ) or generated_memory_index(relative)
 
 
 def gitattributes_drift_detected(paths: tuple[str, ...]) -> bool:

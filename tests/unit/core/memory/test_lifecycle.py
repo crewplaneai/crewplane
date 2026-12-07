@@ -1,21 +1,25 @@
 import pytest
 from pydantic import ValidationError
 
-from crewplane.core.memory.candidates import (
+from crewplane.version import SCHEMA_VERSION
+from tests.experiments.memory.record_reference.candidates import (
     CandidateDocument,
     LessonProposal,
     parse_candidates,
 )
-from crewplane.core.memory.lifecycle import (
+from tests.experiments.memory.record_reference.fixtures import lesson_document
+from tests.experiments.memory.record_reference.lifecycle import (
     Decision,
     accept_batch,
     edit_candidate,
     forget_record,
     import_candidates,
 )
-from crewplane.core.memory.models import MemorySnapshot, ProposalProvenance
-from crewplane.version import SCHEMA_VERSION
-from tests.helpers.memory import evidence_receipt, lesson_document
+from tests.experiments.memory.record_reference.models import (
+    MemorySnapshot,
+    ProposalProvenance,
+)
+from tests.helpers.memory import evidence_receipt
 
 PROVENANCE = ProposalProvenance(author="human", source_identity="manual")
 
@@ -36,7 +40,8 @@ def test_import_is_pending_idempotent_and_reimport_after_forget_is_fresh():
     assert record.accepted_revision is None
     duplicate, repeated = import_candidates(snapshot, document(), PROVENANCE, {})
     assert duplicate == snapshot
-    assert repeated == identities
+    assert repeated.candidates == identities.candidates
+    assert repeated.new_count == 0 and identities.new_count == 1
     rejected = accept_batch(
         snapshot,
         (
@@ -49,12 +54,16 @@ def test_import_is_pending_idempotent_and_reimport_after_forget_is_fresh():
             ),
         ),
     )
-    assert import_candidates(rejected, document(), PROVENANCE, {})[1] == identities
+    assert (
+        import_candidates(rejected, document(), PROVENANCE, {})[1].candidates
+        == identities.candidates
+    )
     forgotten = forget_record(
         rejected, record.record_id, rejected.records[0].state_digest
     )
     fresh, new_ids = import_candidates(forgotten, document(), PROVENANCE, {})
-    assert new_ids != identities
+    assert new_ids.candidates != identities.candidates
+    assert new_ids.new_count == 1
     assert fresh.records[0].accepted_revision is None
 
 
@@ -154,7 +163,7 @@ def test_candidate_block_is_exact_and_host_fields_are_forbidden():
 
 def test_stale_correction_can_be_explicitly_rejected_or_edited_not_accepted():
     snapshot, ids = import_candidates(MemorySnapshot(), document(), PROVENANCE, {})
-    initial = ids[0]
+    initial = ids.candidates[0]
     snapshot = accept_batch(
         snapshot,
         (
@@ -182,7 +191,7 @@ def test_stale_correction_can_be_explicitly_rejected_or_edited_not_accepted():
         PROVENANCE,
         {},
     )
-    winner, stale = corrections
+    winner, stale = corrections.candidates
     updated = accept_batch(
         pending,
         (
@@ -241,7 +250,7 @@ def test_correction_accept_and_reject_batch_is_independent_of_selection_order(
     accept_first,
 ):
     snapshot, ids = import_candidates(MemorySnapshot(), document(), PROVENANCE, {})
-    initial = ids[0]
+    initial = ids.candidates[0]
     snapshot = accept_batch(
         snapshot,
         (
@@ -269,7 +278,7 @@ def test_correction_accept_and_reject_batch_is_independent_of_selection_order(
         PROVENANCE,
         {},
     )
-    winner, loser = corrections
+    winner, loser = corrections.candidates
     accept = Decision(
         winner.record_id,
         winner.revision_id,
@@ -324,7 +333,7 @@ def test_correction_accept_and_reject_batch_is_independent_of_selection_order(
 
 def test_reimport_accepted_correction_deduplicates_before_stale_predecessor_check():
     snapshot, ids = import_candidates(MemorySnapshot(), document(), PROVENANCE, {})
-    initial = ids[0]
+    initial = ids.candidates[0]
     accepted = accept_batch(
         snapshot,
         (
@@ -346,7 +355,7 @@ def test_reimport_accepted_correction_deduplicates_before_stale_predecessor_chec
         )
     )
     pending, imported = import_candidates(accepted, correction, PROVENANCE, {})
-    candidate = imported[0]
+    candidate = imported.candidates[0]
     corrected = accept_batch(
         pending,
         (
@@ -361,7 +370,8 @@ def test_reimport_accepted_correction_deduplicates_before_stale_predecessor_chec
     )
     repeated, identities = import_candidates(corrected, correction, PROVENANCE, {})
     assert repeated is corrected
-    assert identities == imported
+    assert identities.candidates == imported.candidates
+    assert identities.new_count == 0 and imported.new_count == 1
 
 
 def test_import_preserves_evidence_order_and_checks_it_before_deduplication():
@@ -378,7 +388,8 @@ def test_import_preserves_evidence_order_and_checks_it_before_deduplication():
         MemorySnapshot(), candidates, PROVENANCE, evidence
     )
     assert len(snapshot.records) == 1
-    assert ids[0] == ids[1]
+    assert ids.candidates[0] == ids.candidates[1]
+    assert ids.new_count == 1
     assert snapshot.records[0].revisions[0].evidence == (second, first)
     with pytest.raises(ValueError, match="Unknown host evidence IDs: first, second"):
         import_candidates(snapshot, candidates, PROVENANCE, {})
@@ -397,7 +408,7 @@ def test_edit_validates_predecessor_before_ordered_evidence(wrong_predecessor):
         PROVENANCE,
         {receipt.evidence_id: receipt},
     )
-    candidate = ids[0]
+    candidate = ids.candidates[0]
     edits = {"evidence_ids": ()}
     if wrong_predecessor:
         edits.update(
@@ -441,7 +452,7 @@ def test_edit_retains_host_evidence_and_run_provenance_in_new_pending_revision()
         provenance,
         {receipt.evidence_id: receipt},
     )
-    candidate = ids[0]
+    candidate = ids.candidates[0]
     edited = edit_candidate(
         snapshot,
         Decision(

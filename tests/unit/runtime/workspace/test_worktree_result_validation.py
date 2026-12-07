@@ -111,3 +111,31 @@ def test_validate_portable_path_collisions(
 ) -> None:
     with pytest.raises(RuntimeError, match="case or Unicode normalization"):
         validate_portable_path_collisions((left_path, right_path))
+
+
+@pytest.mark.parametrize(
+    "relative,mode,allowed",
+    [
+        ("memory/MEMORY.md", "100644", True),
+        ("memory/topics/retry.md", "100755", True),
+        ("memory/linked.md", "120000", False),
+        ("memory/notes.tmp.md", "100644", False),
+        ("memory/.writer.lock", "100644", False),
+        ("cache/memory-index.sqlite3-wal", "100644", False),
+        ("cache/.memory-index-ab12cd_3.tmp", "100644", False),
+    ],
+)
+def test_nested_project_accepts_only_canonical_memory_blobs(
+    tmp_path, relative, mode, allowed
+):
+    repo = create_git_repo(tmp_path)
+    blob = run_git_text(repo, "rev-parse", "HEAD:README.md")
+    path = f"packages/app/.crewplane/{relative}"
+    run_git_text(repo, "update-index", "--add", "--cacheinfo", mode, blob, path)
+    tree = run_git_text(repo, "write-tree")
+    if allowed:
+        validate_result_tree(repo, tree, "packages/app")
+    else:
+        with pytest.raises(RuntimeError, match="reserved"):
+            validate_result_tree(repo, tree, "packages/app")
+    assert reserved_runtime_path(path, "packages/app")

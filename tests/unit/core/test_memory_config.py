@@ -1,7 +1,7 @@
 import pytest
 from pydantic import ValidationError
 
-from crewplane.core.config import Config, MemorySettings, require_memory_extractor
+from crewplane.core.config import Config, MemorySettings, resolve_memory_extractor
 from crewplane.version import SCHEMA_VERSION
 
 
@@ -14,8 +14,8 @@ def test_memory_policy_defaults_preserve_disabled_config_loading() -> None:
         max_chars=8000,
         extraction_timeout_seconds=120.0,
     )
-    with pytest.raises(ValueError, match="extractor"):
-        require_memory_extractor(config)
+    with pytest.raises(ValueError, match="participating executor"):
+        resolve_memory_extractor(config, None)
 
 
 @pytest.mark.parametrize("field", ["max_records", "max_chars"])
@@ -39,19 +39,18 @@ def test_memory_timeout_requires_positive_finite_number(value: object) -> None:
         MemorySettings.model_validate({"extraction_timeout_seconds": value})
 
 
-def test_memory_extractor_is_validated_only_when_requested() -> None:
+def test_explicit_extractor_is_resolved_when_learning_starts() -> None:
     config = Config.model_validate(
-        {
-            "version": SCHEMA_VERSION,
-            "agents": {"alpha": {"cli_cmd": ["echo"], "default_model": "chosen"}},
-            "settings": {"memory": {"learn": False, "extractor": "missing"}},
-        }
+        {"version": SCHEMA_VERSION, "agents": {"alpha": {"cli_cmd": ["echo"]}}}
     )
-    with pytest.raises(ValueError, match="missing.*configured"):
-        require_memory_extractor(config)
+    assert resolve_memory_extractor(config, "alpha") == "alpha"
     config.settings.memory.extractor = "alpha"
-    assert require_memory_extractor(config) == "alpha"
-    assert config.agents["alpha"].default_model == "chosen"
+    assert resolve_memory_extractor(config, "other") == "alpha"
+    data = config.model_dump(mode="json")
+    data["settings"]["memory"]["extractor"] = "missing"
+    loaded = Config.model_validate(data)
+    with pytest.raises(ValueError, match="is not a configured agent"):
+        resolve_memory_extractor(loaded, "alpha")
 
 
 @pytest.mark.parametrize("value", ["", " ", True, 1, []])
@@ -63,3 +62,19 @@ def test_memory_extractor_rejects_invalid_names(value: object) -> None:
 def test_memory_policy_rejects_unknown_fields() -> None:
     with pytest.raises(ValidationError, match="extra"):
         MemorySettings.model_validate({"automatic_accept": True})
+
+
+@pytest.mark.parametrize(
+    "field",
+    [
+        "retrieval_mode",
+        "scoring_assets",
+        "cache_root",
+        "scoring_timeout_seconds",
+        "scoring_memory_bytes",
+        "scoring_batch_size",
+    ],
+)
+def test_project_config_rejects_retired_scorer_settings(field: str) -> None:
+    with pytest.raises(ValidationError, match="extra"):
+        MemorySettings.model_validate({field: "value"})

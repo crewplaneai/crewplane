@@ -41,6 +41,7 @@ def read_verified_node_artifact(
             payload=payload,
             size_bytes=descriptor.size_bytes,
             sha256=descriptor.sha256,
+            quote_spans=descriptor.quote_spans,
         )
     except ValueError as exc:
         raise ValueError(

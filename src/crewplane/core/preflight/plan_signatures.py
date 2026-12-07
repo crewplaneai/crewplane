@@ -1,7 +1,7 @@
 from __future__ import annotations
 
 from crewplane.architecture.contracts import JsonObject, JsonValue
-from crewplane.core.memory.retrieval import MemorySelection
+from crewplane.core.memory.selection import MemorySelection
 from crewplane.core.workflow.models import WorkflowNode
 
 from .compile_state import PreflightCompileOptions

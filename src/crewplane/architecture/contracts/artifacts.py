@@ -13,9 +13,12 @@ from crewplane.architecture.safe_files import (
 )
 
 MAX_ARTIFACT_PATH_COMPONENT_CHARS = 180
+RESULT_EXCERPT_CHARS = 4096
 REVIEW_AUDIT_DIRECTORY_PREFIX = "review-audit-round-"
 _STAGE_PATTERN = re.compile(r"[^a-z0-9._-]+")
 _ARTIFACT_PATTERN = re.compile(r"[^a-z0-9]+")
+
+type QuoteSpans = tuple[tuple[int, int], ...]
 
 
 class ArtifactContract(BaseModel):
@@ -69,6 +72,7 @@ class VerifiedNodeArtifact:
     payload: bytes
     size_bytes: int
     sha256: str
+    quote_spans: QuoteSpans | None = None
 
     def __post_init__(self) -> None:
         if self.size_bytes != len(self.payload):

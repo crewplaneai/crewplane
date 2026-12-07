@@ -8,13 +8,20 @@ from pathlib import Path
 
 from tests.helpers.processes import kill_process_group
 
-WORKER = Path(__file__).parents[1] / "fixtures/memory/store_worker.py"
-
 
 @contextmanager
 def worker(root: Path, mode: str, title: str):
     process = subprocess.Popen(
-        [sys.executable, "-u", str(WORKER), mode, str(root), title],
+        [
+            sys.executable,
+            "-u",
+            "-m",
+            "tests.fixtures.memory.store_worker",
+            mode,
+            str(root),
+            title,
+        ],
+        cwd=Path(__file__).resolve().parents[2],
         stdin=subprocess.PIPE,
         stdout=subprocess.PIPE,
         stderr=subprocess.PIPE,
@@ -24,8 +31,11 @@ def worker(root: Path, mode: str, title: str):
     try:
         yield process
     finally:
-        kill_process_group(process.pid)
-        process.communicate(timeout=5)
+        try:
+            process.communicate(timeout=5)
+        except subprocess.TimeoutExpired:
+            kill_process_group(process.pid)
+            process.communicate(timeout=5)
 
 
 def line(process: subprocess.Popen[bytes]) -> str:

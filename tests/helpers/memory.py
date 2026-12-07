@@ -1,62 +1,45 @@
 from __future__ import annotations
 
-import asyncio
 import hashlib
+from contextlib import closing
 from pathlib import Path
+from types import ModuleType
 
-from crewplane.artifacts.memory.store import MemoryStore
+import pytest
+
 from crewplane.core.memory.candidates import CandidateDocument, LessonProposal
-from crewplane.core.memory.lifecycle import Decision, accept_batch, import_candidates
-from crewplane.core.memory.models import (
-    EvidenceReceipt,
-    MemorySnapshot,
-    ProposalProvenance,
-)
+from crewplane.core.memory.models import EvidenceReceipt
 from crewplane.version import SCHEMA_VERSION
+
+
+def sqlite_fts5_or_skip() -> ModuleType:
+    sqlite = pytest.importorskip("sqlite3")
+    with closing(sqlite.connect(":memory:")) as connection:
+        try:
+            connection.execute("CREATE VIRTUAL TABLE probe USING fts5(content)")
+        except sqlite.OperationalError as error:
+            if str(error) != "no such module: fts5":
+                raise
+            pytest.skip("SQLite does not support FTS5")
+    return sqlite
 
 
 def lesson_document(*lessons: LessonProposal) -> CandidateDocument:
     return CandidateDocument(schema_version=SCHEMA_VERSION, lessons=lessons)
 
 
-def accepted_snapshot(*lessons: LessonProposal) -> MemorySnapshot:
-    snapshot, identities = import_candidates(
-        MemorySnapshot(),
-        lesson_document(*lessons),
-        ProposalProvenance(author="human", source_identity="test-author"),
-        {},
-    )
-    return accept_batch(
-        snapshot,
-        tuple(
-            Decision(
-                item.record_id,
-                item.revision_id,
-                item.candidate_digest,
-                item.expected_accepted_revision,
-                "accept",
-            )
-            for item in identities
-        ),
-    )
+def initialize_memory(root: Path, *lessons: LessonProposal) -> Path:
+    from crewplane.cli.memory.setup_project import initialize_directory
 
-
-def initialize_memory(
-    root: Path, snapshot: MemorySnapshot | None = None
-) -> MemorySnapshot:
-    async def initialize() -> MemorySnapshot:
-        store = MemoryStore(root)
-        initial = await store.initialize()
-        if snapshot is None:
-            return initial
-
-        def replace(_current: MemorySnapshot) -> tuple[MemorySnapshot, MemorySnapshot]:
-            del _current
-            return snapshot, snapshot
-
-        return await store.transact(replace)
-
-    return asyncio.run(initialize())
+    path = initialize_directory(root)
+    for index, lesson in enumerate(lessons):
+        section = "\n\n".join(
+            (f"## {lesson.title}", lesson.body, *lesson.qualifications)
+        )
+        (path.parent / f"lesson-{index}.md").write_text(
+            section + "\n", encoding="utf-8"
+        )
+    return path
 
 
 def evidence_receipt(
@@ -77,4 +60,41 @@ def evidence_receipt(
         run_id=run_id,
         node_id=node_id,
         qualifications=("Agent-reported, not captured test evidence.",),
+    )
+
+
+def learning_outcome(snapshot, results, title="Lesson", topic=None):
+    from crewplane.core.memory.learning import (
+        LearningIdentity,
+        LearningOutcome,
+        Proposal,
+    )
+    from crewplane.core.memory.models import digest_payload
+
+    target = snapshot.project_root / ".crewplane/memory/MEMORY.md"
+    return LearningOutcome(
+        identity=LearningIdentity(
+            run_id=title,
+            artifact_key=title,
+            workflow_signature="a" * 64,
+            attempt_id="b" * 32,
+        ),
+        summary_path=str(results / "summary.md"),
+        receipt_path=str(results / "memory-learning.json"),
+        extraction_status="succeeded",
+        extraction_reason_code="completed",
+        extraction_reason="Extraction completed",
+        baseline_id=snapshot.snapshot_id,
+        proposals=(
+            Proposal(
+                proposal_id=digest_payload(title),
+                title=title,
+                markdown=f"## {title}\n\nKeep this complete lesson."
+                + ("\n\nTopic: " + topic if topic else ""),
+                qualifications=(),
+                evidence=(),
+                intended_path=str(target),
+                topic=topic,
+            ),
+        ),
     )

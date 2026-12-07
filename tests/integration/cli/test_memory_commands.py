@@ -1,157 +1,178 @@
 from __future__ import annotations
 
-import asyncio
-import json
-from pathlib import Path
-
 import pytest
 from typer.testing import CliRunner
 
-from crewplane.artifacts.memory.store import MemoryStore
 from crewplane.cli.app import app
 from crewplane.core.memory.candidates import LessonProposal
-from tests.helpers.memory import lesson_document
-from tests.helpers.platforms import requires_project_memory
-
-
-@requires_project_memory
-def test_explicit_commands_lifecycle_and_read_only_inspection(
-    tmp_path: Path, monkeypatch
-):
-    monkeypatch.chdir(tmp_path)
-    runner = CliRunner()
-    missing = runner.invoke(app, ["memory", "list"])
-    assert missing.exit_code == 1
-    assert not (tmp_path / ".crewplane").exists()
-    assert runner.invoke(app, ["memory", "init"]).exit_code == 0
-    document = tmp_path / "lesson.json"
-    document.write_text(
-        lesson_document(
-            LessonProposal(title="Protected reads", body="Preserve symlink checks.")
-        ).model_dump_json(),
-        encoding="utf-8",
-        newline="\n",
-    )
-    proposed = runner.invoke(app, ["memory", "propose", "--file", str(document)])
-    assert proposed.exit_code == 0, proposed.output
-    store = MemoryStore(tmp_path)
-    record = asyncio.run(store.snapshot()).records[0]
-    revision = record.revisions[0]
-    before = store.path.read_bytes()
-    for args in (
-        ["memory", "list"],
-        ["memory", "show", record.record_id],
-        ["memory", "search", "symlink"],
-        ["memory", "review"],
-    ):
-        inspected = runner.invoke(app, args)
-        assert inspected.exit_code == 0, inspected.output
-    assert store.path.read_bytes() == before
-    assert runner.invoke(app, ["memory", "accept", record.record_id]).exit_code != 0
-    accepted = runner.invoke(
-        app,
-        [
-            "memory",
-            "accept",
-            record.record_id,
-            "--revision",
-            revision.revision_id,
-            "--digest",
-            revision.candidate_digest,
-            "--expected-accepted",
-            "none",
-        ],
-    )
-    assert accepted.exit_code == 0, accepted.output
-    assert (
-        "historical evidence"
-        in runner.invoke(app, ["memory", "search", "symlink"]).output
-    )
-    assert (
-        runner.invoke(
-            app,
-            [
-                "memory",
-                "forget",
-                record.record_id,
-                "--state-digest",
-                record.state_digest,
-            ],
-        ).exit_code
-        == 1
-    )
-    current = asyncio.run(store.snapshot()).records[0]
-    forgotten = runner.invoke(
-        app,
-        ["memory", "forget", record.record_id, "--state-digest", current.state_digest],
-    )
-    assert forgotten.exit_code == 0, forgotten.output
-    assert not asyncio.run(store.snapshot()).records
-    assert (
-        runner.invoke(app, ["memory", "propose", "--file", str(document)]).exit_code
-        == 0
-    )
-    assert asyncio.run(store.snapshot()).records[0].record_id != record.record_id
+from tests.helpers.hybrid_memory import install_cli_fixture
+from tests.helpers.memory import initialize_memory
+from tests.helpers.platforms import requires_project_memory, symlink_or_skip
 
 
 @pytest.mark.parametrize(
-    "payload",
+    "config",
     [
-        {"lessons": []},
-        {"schema_version": "wrong", "lessons": []},
-        {
-            "schema_version": "2",
-            "lessons": [{"title": "Forge", "body": "bad", "acceptance": {}}],
-        },
+        b"version: '1.0'\nagents: {}\nsettings: {memory: {max_records: private-marker}}\n",
+        b"version: '1.0'\nagents: {alpha: [private-marker}\n",
     ],
 )
-def test_invalid_manual_documents_do_not_initialize(
-    tmp_path: Path, monkeypatch, payload
-):
+def test_config_diagnostics_hide_invalid_input(tmp_path, monkeypatch, config):
+    path = tmp_path / ".crewplane/config.yml"
+    path.parent.mkdir()
+    path.write_bytes(config)
     monkeypatch.chdir(tmp_path)
-    path = tmp_path / "invalid.json"
-    path.write_text(json.dumps(payload), encoding="utf-8", newline="\n")
-    result = CliRunner().invoke(app, ["memory", "propose", "--file", str(path)])
+    result = CliRunner().invoke(app, ["memory", "search", "sample"])
     assert result.exit_code == 1
-    assert not (tmp_path / ".crewplane").exists()
+    assert "Memory error:" in result.output
+    assert "private-marker" not in result.output
+    assert "Traceback" not in result.output
 
 
 @requires_project_memory
-def test_scripted_rejection_and_reimport_preserve_rejected_identity(
-    tmp_path: Path, monkeypatch
-):
+def test_search_inherits_each_limit_unless_overridden(tmp_path, monkeypatch):
+    install_cli_fixture(monkeypatch)
+    initialize_memory(
+        tmp_path,
+        LessonProposal(title="Parking A", body="Parking rules for visitors"),
+        LessonProposal(title="Parking B", body="Parking rules for staff"),
+    )
+    config = tmp_path / ".crewplane/config.yml"
+    config.write_bytes(b"settings: {memory: {max_records: 1, max_chars: 1}}\n")
     monkeypatch.chdir(tmp_path)
     runner = CliRunner()
-    assert runner.invoke(app, ["memory", "init"]).exit_code == 0
-    proposal = tmp_path / "lesson.json"
-    proposal.write_text(
-        lesson_document(
-            LessonProposal(title="Paths", body="Check current paths.")
-        ).model_dump_json(),
-        encoding="utf-8",
-        newline="\n",
+    for flags, expected in (
+        ([], 0),
+        (["--max-records", "2"], 0),
+        (["--max-chars", "8000"], 1),
+        (["--max-chars", "8000", "--max-records", "2"], 2),
+    ):
+        result = runner.invoke(app, ["memory", "search", "parking rules", *flags])
+        assert result.exit_code == 0, result.output
+        assert result.output.count("Parking rules for") == expected
+
+
+@requires_project_memory
+def test_search_honors_a_character_budget_above_the_default(tmp_path, monkeypatch):
+    monkeypatch.chdir(tmp_path)
+    memory = tmp_path / ".crewplane/memory"
+    memory.mkdir(parents=True)
+    (memory / "MEMORY.md").write_bytes(
+        b"## LedgerBatch\n\n"
+        + b"Retain every ledger entry. " * 320
+        + b"End of ledger.\n"
     )
-    assert (
-        runner.invoke(app, ["memory", "propose", "--file", str(proposal)]).exit_code
-        == 0
+    runner = CliRunner()
+    default = runner.invoke(app, ["memory", "search", "LedgerBatch"])
+    assert default.exit_code == 0, default.output
+    assert "End of ledger." not in default.output
+    expanded = runner.invoke(
+        app, ["memory", "search", "LedgerBatch", "--max-chars", "12000"]
     )
-    record = asyncio.run(MemoryStore(tmp_path).snapshot()).records[0]
-    revision = record.revisions[0]
-    arguments = [
-        record.record_id,
-        "--revision",
-        revision.revision_id,
-        "--digest",
-        revision.candidate_digest,
-        "--expected-accepted",
-        "none",
-    ]
-    rejected = runner.invoke(app, ["memory", "reject", *arguments])
-    assert rejected.exit_code == 0, rejected.output
-    repeated = runner.invoke(app, ["memory", "propose", "--file", str(proposal)])
-    assert repeated.exit_code == 0 and "Pending" not in repeated.output
-    snapshot = asyncio.run(MemoryStore(tmp_path).snapshot())
-    assert snapshot.records[0].record_id == record.record_id
-    assert snapshot.records[0].revisions[0].revision_id == revision.revision_id
-    assert snapshot.records[0].revisions[0].disposition == "rejected"
-    assert runner.invoke(app, ["memory", "accept", *arguments]).exit_code == 1
+    assert expanded.exit_code == 0, expanded.output
+    assert "End of ledger." in expanded.output
+
+
+@requires_project_memory
+@pytest.mark.parametrize("root_heading", [None, b"Project memory\n==============\n"])
+def test_search_ignores_the_initialized_root_title_and_filename_for_admission(
+    tmp_path, monkeypatch, root_heading
+):
+    monkeypatch.chdir(tmp_path)
+    monkeypatch.setenv("XDG_CACHE_HOME", str(tmp_path.parent / "empty-memory-assets"))
+    runner = CliRunner()
+    init = runner.invoke(app, ["memory", "init"])
+    assert init.exit_code == 0, init.output
+    path = tmp_path / ".crewplane/memory/MEMORY.md"
+    path.write_bytes(
+        (root_heading or path.read_bytes())
+        + b"\n## Payment retry\n\nUse an idempotency key.\n"
+    )
+
+    unrelated = runner.invoke(
+        app, ["memory", "search", "Reduce project memory consumption"]
+    )
+    relevant = runner.invoke(app, ["memory", "search", "Payment retry"])
+
+    assert unrelated.exit_code == 0, unrelated.output
+    assert "No memory context selected." in unrelated.output
+    assert relevant.exit_code == 0, relevant.output
+    assert "Use an idempotency key." in relevant.output
+
+    path.write_bytes(path.read_bytes() + b"\nMonitor project memory consumption.\n")
+    substantive = runner.invoke(
+        app, ["memory", "search", "Reduce project memory consumption"]
+    )
+    assert substantive.exit_code == 0, substantive.output
+    assert "Monitor project memory consumption." in substantive.output
+
+
+@requires_project_memory
+def test_search_abstains_for_generated_root_filename_across_case_only_rename(
+    tmp_path, monkeypatch
+):
+    monkeypatch.chdir(tmp_path)
+    monkeypatch.setenv("XDG_CACHE_HOME", str(tmp_path / "empty-memory-assets"))
+    runner = CliRunner()
+    init = runner.invoke(app, ["memory", "init"])
+    assert init.exit_code == 0, init.output
+    root = tmp_path / ".crewplane/memory/MEMORY.md"
+    observed = root.with_name("memory.md")
+    if not observed.exists():
+        pytest.skip("The test volume uses case-sensitive names.")
+    root.write_bytes(
+        root.read_bytes() + b"\n## Payment retry\n\nUse an idempotency key.\n"
+    )
+    before = runner.invoke(app, ["memory", "search", "Reduce MEMORY.md consumption"])
+    assert before.exit_code == 0, before.output
+    assert "No memory context selected." in before.output
+
+    intermediate = root.rename(root.with_suffix(".tmp"))
+    intermediate.rename(observed)
+    after = runner.invoke(app, ["memory", "search", "Reduce MEMORY.md consumption"])
+    relevant = runner.invoke(app, ["memory", "search", "Payment retry"])
+
+    assert after.exit_code == 0, after.output
+    assert "No memory context selected." in after.output
+    assert relevant.exit_code == 0, relevant.output
+    assert "Use an idempotency key." in relevant.output
+
+
+@pytest.mark.parametrize(
+    "removed",
+    [
+        "propose",
+        "list",
+        "show",
+        "accept",
+        "reject",
+        "forget",
+        "review",
+        "extract",
+        "import",
+    ],
+)
+def test_obsolete_record_commands_are_unregistered(tmp_path, monkeypatch, removed):
+    monkeypatch.chdir(tmp_path)
+    result = CliRunner().invoke(app, ["memory", removed])
+    assert result.exit_code == 2
+    assert not (tmp_path / ".crewplane").exists()
+
+
+@pytest.mark.parametrize("entry", ["symlink", "hardlink", "oversized"])
+def test_search_rejects_unsafe_optional_config(tmp_path, monkeypatch, entry):
+    initialize_memory(tmp_path)
+    config = tmp_path / ".crewplane/config.yml"
+    if entry == "oversized":
+        config.write_bytes(b" " * (4 * 1024**2 + 1))
+    else:
+        target = tmp_path / "settings.yml"
+        target.write_bytes(b"settings: {memory: {max_records: 1}}\n")
+        if entry == "symlink":
+            symlink_or_skip(config, target)
+        else:
+            config.hardlink_to(target)
+    monkeypatch.chdir(tmp_path)
+    result = CliRunner().invoke(app, ["memory", "search", "recall"])
+    assert result.exit_code == 1 and "Memory error:" in result.output
+    assert "No memory context selected" not in result.output

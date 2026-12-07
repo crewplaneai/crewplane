@@ -1,8 +1,10 @@
 import os
+from types import SimpleNamespace
 from unittest.mock import patch
 
 import pytest
 
+from crewplane.architecture import safe_file_reads
 from crewplane.architecture.safe_file_reads import (
     copy_regular_file,
     read_contained_bytes,
@@ -45,3 +47,28 @@ def test_copy_handles_short_writes(tmp_path) -> None:
     with patch("crewplane.architecture.safe_file_reads.os.write", new=short_write):
         copy_regular_file(source, tmp_path / "copy")
     assert (tmp_path / "copy").read_bytes() == source.read_bytes()
+
+
+def test_contained_read_stops_at_deadline_without_consuming_later_chunks(
+    tmp_path, monkeypatch
+) -> None:
+    payload = b"x" * (2 * 1024 * 1024)
+    source = tmp_path / "source"
+    source.write_bytes(payload)
+    now, reads = [0.0], []
+    original = os.read
+
+    def read(descriptor, size):
+        reads.append(size)
+        result = original(descriptor, size)
+        now[0] = 2.0
+        return result
+
+    monkeypatch.setattr(
+        safe_file_reads, "time", SimpleNamespace(monotonic=lambda: now[0])
+    )
+    monkeypatch.setattr(safe_file_reads.os, "read", read)
+    with pytest.raises(TimeoutError, match="deadline"):
+        read_contained_bytes(tmp_path, "source", len(payload), 1.0)
+    assert len(reads) == 1
+    assert source.read_bytes() == payload

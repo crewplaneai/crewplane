@@ -1,127 +1,58 @@
+from dataclasses import replace
 from pathlib import Path
 
 import pytest
 
-from crewplane.core.memory.candidates import CandidateDocument, LessonProposal
-from crewplane.core.memory.lifecycle import (
-    Decision,
-    accept_batch,
-    forget_record,
-    import_candidates,
-)
-from crewplane.core.memory.models import ProposalProvenance
+from crewplane.core.memory.candidates import LessonProposal
 from crewplane.core.preflight.models import PreflightExecutionPlan
-from crewplane.version import SCHEMA_VERSION
 from tests.helpers.project_memory import (
-    accepted_memory,
     compile_memory_workflow,
+    markdown_memory,
     memory_config,
     memory_plan,
     memory_workflow,
 )
 
 
-def test_selected_correction_and_forget_change_identity_but_pending_changes_do_not(
-    tmp_path: Path,
-) -> None:
-    memory = accepted_memory(
-        LessonProposal(title="Protected reads", body="Keep the initial check.")
-    )
-    initial = compile_memory_workflow(
-        tmp_path, memory_workflow("protected reads"), memory
-    )
-    record = memory.records[0]
-    proposals = CandidateDocument(
-        schema_version=SCHEMA_VERSION,
-        lessons=(
-            LessonProposal(
-                title="Protected reads",
-                body="Keep the stronger check.",
-                corrects_record=record.record_id,
-                expected_accepted_revision=record.accepted_revision,
+def test_edits_and_removals_change_new_plans_and_preserve_frozen_text(tmp_path):
+    workflow = memory_workflow("protected reads")
+
+    def plan_for(*bodies):
+        return compile_memory_workflow(
+            tmp_path,
+            workflow,
+            markdown_memory(
+                *(LessonProposal(title="Protected reads", body=body) for body in bodies)
             ),
-            LessonProposal(title="Unrelated", body="different subject"),
-        ),
-    )
-    pending, identities = import_candidates(
-        memory,
-        proposals,
-        ProposalProvenance(author="human", source_identity="revision"),
-        {},
-    )
+        )
+
+    original = plan_for("Keep the initial check.")
+    edited = plan_for("Keep the stronger check.")
+    removed = plan_for()
+    assert len({p.workflow_signature for p in (original, edited, removed)}) == 3
     assert (
-        compile_memory_workflow(
-            tmp_path, memory_workflow("protected reads"), pending
-        ).workflow_signature
-        == initial.workflow_signature
+        "Keep the initial check."
+        in memory_plan(original, tmp_path).render_plans[0].streams[0].fragments[-1].text
     )
-    correction = identities[0]
-    changed = accept_batch(
-        pending,
-        (
-            Decision(
-                correction.record_id,
-                correction.revision_id,
-                correction.candidate_digest,
-                correction.expected_accepted_revision,
-                "accept",
-            ),
-        ),
-    )
-    assert (
-        compile_memory_workflow(
-            tmp_path, memory_workflow("protected reads"), changed
-        ).workflow_signature
-        != initial.workflow_signature
-    )
-    forgotten = forget_record(memory, record.record_id, record.state_digest)
-    assert (
-        compile_memory_workflow(
-            tmp_path, memory_workflow("protected reads"), forgotten
-        ).workflow_signature
-        != initial.workflow_signature
-    )
-    assert (
-        memory_plan(initial, tmp_path).render_plans[0].streams[0].fragments[-1].text
-        == initial.memory_selections[0].rendered
-    )
+    assert "Keep the stronger check." in edited.memory_selections[0].rendered
+    assert not removed.memory_selections[0].rendered
 
 
-def test_learning_policy_and_observation_dates_do_not_change_parent_identity(
-    tmp_path: Path,
-) -> None:
-    memory = accepted_memory(
+def test_learning_policy_and_cache_diagnostics_do_not_change_parent_identity(tmp_path):
+    memory = markdown_memory(
         LessonProposal(title="Protected reads", body="Use verified bytes.")
     )
+    workflow = memory_workflow("protected reads")
     config = memory_config()
-    first = compile_memory_workflow(
-        tmp_path, memory_workflow("protected reads"), memory, config
-    )
-    record = memory.records[0]
-    revision = record.revisions[0]
-    dated = revision.model_copy(
-        update={
-            "created_at": "2027-01-01T00:00:00Z",
-            "acceptance": revision.acceptance.model_copy(
-                update={"accepted_at": "2027-01-01T00:00:00Z"}
-            ),
-        }
-    )
-    changed = memory.model_copy(
-        update={
-            "transaction_id": "other",
-            "records": (record.model_copy(update={"revisions": (dated,)}),),
-        }
-    )
+    initial = compile_memory_workflow(tmp_path, workflow, memory, config)
     config.settings.memory.learn = True
     config.settings.memory.extractor = "beta"
     config.settings.memory.extraction_timeout_seconds = 333
     second = compile_memory_workflow(
-        tmp_path, memory_workflow("protected reads"), changed, config
+        tmp_path, workflow, replace(memory, diagnostic="rebuilt index"), config
     )
-    assert first.memory_selections != second.memory_selections
-    assert first.workflow_signature == second.workflow_signature
-    assert first.memory_selections[0].rendered == second.memory_selections[0].rendered
+    assert initial.memory_selections != second.memory_selections
+    assert initial.workflow_signature == second.workflow_signature
 
 
 @pytest.mark.parametrize(
@@ -151,7 +82,7 @@ def test_plan_rejects_tampered_frozen_selection_contract(
     preview = compile_memory_workflow(
         tmp_path,
         memory_workflow("protected reads"),
-        accepted_memory(
+        markdown_memory(
             LessonProposal(title="Protected reads", body="Use verified bytes.")
         ),
     )
@@ -184,11 +115,11 @@ def test_plan_rejects_tampered_frozen_selection_contract(
     elif damage == "missing_append_boundary":
         del selection["append_after_fragment_count"]
     elif damage == "identity":
-        selection["selected"][0]["revision"]["content_digest"] = "f" * 64
+        selection["selected"][0]["markdown"] += "forged"
     elif damage == "limit":
         selection["max_chars"] = 1
     elif damage == "rendered_size":
-        selection["rendered_chars"] = 0
+        selection["ranks"] = []
     elif damage == "query":
         selection["query"]["terms"].append("fabricated")
     with pytest.raises(ValueError, match="[Mm]emory|[Ss]election|[Qq]uery"):
@@ -200,7 +131,7 @@ def test_effective_recall_limits_change_identity_and_no_fit_remains_recorded(
     tmp_path: Path, setting: str, value: int
 ) -> None:
     config = memory_config()
-    snapshot = accepted_memory(
+    snapshot = markdown_memory(
         LessonProposal(title="Protected reads", body="Use verified bytes.")
     )
     initial = compile_memory_workflow(
@@ -213,60 +144,32 @@ def test_effective_recall_limits_change_identity_and_no_fit_remains_recorded(
     assert changed.workflow_signature != initial.workflow_signature
     if setting == "max_chars":
         assert not changed.memory_selections[0].rendered
-        assert any(
-            "does not fit" in message
-            for message in changed.memory_selections[0].omissions
-        )
+        assert changed.memory_selections[0].budget_exclusions
 
 
-def test_unselected_acceptance_rejection_and_explanation_changes_are_unsigned(
-    tmp_path: Path,
-) -> None:
-    memory = accepted_memory(
-        LessonProposal(title="Protected reads", body="Use verified bytes.")
-    )
-    task = memory_workflow("protected reads")
-    initial = compile_memory_workflow(tmp_path, task, memory)
-    pending, identities = import_candidates(
-        memory,
-        CandidateDocument(
-            schema_version=SCHEMA_VERSION,
-            lessons=(LessonProposal(title="Quantum optics", body="photon"),),
+def test_unrelated_markdown_is_unsigned(tmp_path):
+    original = LessonProposal(title="Protected reads", body="Use verified bytes.")
+    workflow = memory_workflow("protected reads")
+    first = compile_memory_workflow(tmp_path, workflow, markdown_memory(original))
+    second = compile_memory_workflow(
+        tmp_path,
+        workflow,
+        markdown_memory(
+            original, LessonProposal(title="Quantum optics", body="Photon.")
         ),
-        ProposalProvenance(author="human", source_identity="other"),
-        {},
     )
-    candidate = identities[0]
-    for decision in ("accept", "reject"):
-        changed = accept_batch(
-            pending,
-            (
-                Decision(
-                    candidate.record_id,
-                    candidate.revision_id,
-                    candidate.candidate_digest,
-                    candidate.expected_accepted_revision,
-                    decision,
-                ),
-            ),
-        )
-        preview = compile_memory_workflow(tmp_path, task, changed)
-        assert preview.workflow_signature == initial.workflow_signature
-    selection = initial.memory_selections[0]
-    changed_selection = selection.model_copy(
-        update={
-            "omissions": ("inspection only",),
-            "query": selection.query.model_copy(update={"exclusions": ()}),
-        }
+    assert (
+        first.memory_selections[0].snapshot_id
+        != second.memory_selections[0].snapshot_id
     )
-    assert selection.semantic_payload() == changed_selection.semantic_payload()
+    assert first.workflow_signature == second.workflow_signature
 
 
 def test_extractor_adapter_registration_remains_part_of_parent_identity(
     tmp_path: Path,
 ) -> None:
     config = memory_config()
-    snapshot = accepted_memory(
+    snapshot = markdown_memory(
         LessonProposal(title="Protected reads", body="Use verified bytes.")
     )
     task = memory_workflow("protected reads")
@@ -279,7 +182,7 @@ def test_extractor_adapter_registration_remains_part_of_parent_identity(
 def test_equivalent_effective_memory_defaults_have_the_same_identity(
     tmp_path: Path,
 ) -> None:
-    snapshot = accepted_memory(
+    snapshot = markdown_memory(
         LessonProposal(title="Protected reads", body="Use verified bytes.")
     )
     inherited = memory_workflow("protected reads")

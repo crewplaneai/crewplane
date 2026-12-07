@@ -1,0 +1,521 @@
+{
+  "workload_sha256": "bc4185042f84f8ef25e478143e57f1d608f02e44a035812cff65bfae510c8453",
+  "scorer": "record-window-numerical",
+  "source_sha256": {
+    "artifacts/memory/__init__.py": "ddc527f4b44e20f7b2ee49b8eed913a4911d0c12c3d9c705d9ed660aa1bd95de",
+    "artifacts/memory/asset_acquisition.py": "71f60fbb626ff8b33067239a2062afece948a27e3e1dd69897bcbf7833e27bd0",
+    "artifacts/memory/asset_installation.py": "9f9c4c697ea7be1e587d921a87152a474a1ed1f761ace5d7eb3eff1294aedf41",
+    "artifacts/memory/asset_profile.py": "189349545a1200da5836ca9e2812d1212f87fef0f9b32345e7ce7afac91b6cdf",
+    "artifacts/memory/completion.py": "d701e826406396c08ca4fdf91f89726fa138726f8501633521473a9dc7072c8e",
+    "artifacts/memory/evidence.py": "c7dfae518f7252b64e8a769118cad67f280985d7c75a81fb69e7552372652fbb",
+    "artifacts/memory/imports.py": "9684b5515a3a28390bf28059f5dc8a3844e73d31c2d03079cfbfe4d50a31b85b",
+    "artifacts/memory/io.py": "dc59824a6ecb5eaa25a4e6df2e4843170d19bb988bee6268d5049658c48f1135",
+    "artifacts/memory/locking.py": "17b5fe3f26dbbd07036a8eb1df99ea5181391caeb94b5e1b00d6b4bdd03b3125",
+    "artifacts/memory/outcomes.py": "b451842dc0316497f609a06a0a8153724c549d1e6075932efa9d87b0422bda04",
+    "artifacts/memory/receipts.py": "b5eb01db83f28eeca69e98a04a784b4afc1c37d2315c17e26ffa67741a22db85",
+    "artifacts/memory/runtime_integrity.py": "ef9d30d0853128ffb6b83319db4c9a80c59acf33e5f205409be4e82a713f83b6",
+    "artifacts/memory/scoring_assets.py": "e158be1123ac033d105bfc5fc9eb160f034f13acf39a1f90f50961bee94edb67",
+    "artifacts/memory/scoring_onnx.py": "0f53dbfd1d72315105753fc9073a9dd4c51b7175c3092032f79c3814a327b8a0",
+    "artifacts/memory/selections.py": "22704d34b262becf443deacf90cae6f7641a5e622e123095c438a7e28a7e128f",
+    "artifacts/memory/store.py": "3be5396a5c246ff840711c2406dd3625674eb91bf24467f2ac3cc7da6aaa1fe1",
+    "cli/memory/__init__.py": "8887cde6bffd3f4eb6ff91eecb87b9d80b9350401ba4de563dad3d66547dd0cd",
+    "cli/memory/acquisition.py": "43d3ba6ef5c6a58711a4112d9c13cc33dd336bc2a4f4b2b2e047e601691c9407",
+    "cli/memory/extraction.py": "99f2d64c10d30cfb7e46c7e520734cd4958aabd35e9a36e755efb1305dce8e23",
+    "cli/memory/extraction_verification.py": "04f38fcd617c41760381905f57baebde145788e3789b582e9a4264d5ad263214",
+    "cli/memory/history.py": "232ee1a53cb781c0d3681c7914a3c3e7390d40ef97f70041c6d44a34f00ea4bc",
+    "cli/memory/inspection.py": "78801260e27a72fdc20d828976cdd2fdc4a1b0e08bb6fb74fc6ab6732af47f90",
+    "cli/memory/lifecycle.py": "c63e47fc86effd64d8fcafb86c5a694d1a06f333736cd398a5fcfc6c7decdc20",
+    "cli/memory/managed_runtime.py": "10312d4d5e7d9c90eec9fe4d10b3bd7f520df0c861b05e65a45a6b37ba620b32",
+    "cli/memory/preflight.py": "6aae42aed04db98eb074e8b3f5f29a26173690bac86044e3e2f9f79ca0c7edc1",
+    "cli/memory/rendering.py": "d17e8b520c151a336e1353a4c7a5c330b18708b1f684a0826fb6368ee71b3419",
+    "cli/memory/review.py": "d77db0f119d2d9e64823495cd900e23782bbb474acafcb15d0ad0bcbef6f16d3",
+    "cli/memory/scorer.py": "40eaf3ac04c977e95b855fb1c9d48e177f64fef77564107756751b730e9e09f9",
+    "cli/memory/scorer_attention.py": "a87c8c31618dbc0dfa80c01ca38a1a1c327aa90c9804a3647a3e93fd97a250fd",
+    "cli/memory/scorer_entry.py": "344f2b84d27721033daed23be72394a62c58b5b1418775dd359b2a98fc82786e",
+    "cli/memory/scoring.py": "717048e50382542b786fa366ff65c1b587c788dc4426a4d7e077973ba135372c",
+    "cli/memory/setup.py": "e0eb030c3b0f3af00eb51bf91b2bd584fa644cb24b7d91db0bf452a90672ec56",
+    "cli/memory/setup_project.py": "af1e2015f94f26a6762e21686dbc9b442e619bb514e00550d23f4988cf92ae4d",
+    "core/memory/__init__.py": "bd7fdf581da02843f7752ad722f44a7e3468b339dd865fbcdd5bd6b49468b7d0",
+    "core/memory/candidates.py": "6d0dcbbeffedcd6767fec325efb83bd9ed5068aafe16de22d27576eca921045c",
+    "core/memory/lexical.py": "2bcb053707a08d40457c16531ebae55e5009a06423773c413ca4f9875c661063",
+    "core/memory/lifecycle.py": "67152a459b964357d58989f366ea239431057a915b1bb69450579f3294be11bc",
+    "core/memory/models.py": "169f688034a7669fae550f17250fd2e5af708d540afbe80b6e7538ac40a407ef",
+    "core/memory/packets.py": "4d4ebf99d5a5c1c96b116f3f3ac9e927e672487cae5a3bfbee230da57c6643af",
+    "core/memory/policy.py": "a6ec8a49399827f8efa8bb1689fe50fcc6954995c5ca539d183012c72c208d7d",
+    "core/memory/project.py": "c2e8c18afb197a08e51454becf5fa0a9ed7c51ee6a002056f672fdf96534340f",
+    "core/memory/query.py": "6c8ce378496dacb5753572d9d0121695a69d3705ac45184a90aaec9fc188c1be",
+    "core/memory/query_allocation.py": "a5729023ce6ee881306f7aa609f2163a2eea78a35eeb0dcfae7f16898fb51dfd",
+    "core/memory/rendering.py": "78dc15020b365afc32039428facc8dc63b030e026940002297a916fdfe24ab82",
+    "core/memory/retrieval.py": "5fd801cfefb57d6795218acbde7f64c6431a8b759fb8a7f95eebe5d7195f6114",
+    "core/memory/scoring.py": "9bdf1743f6661b24766d5ecd201c18e4e6c104e7962851eef9fe47e53af0ae0a",
+    "core/memory/selection.py": "cd375a8215a690725afe857ef53dcf324e35e91fa0f7f90ab1746bc017670b4b",
+    "core/memory/selection_validation.py": "fda7137fcb50fce258d09e51c39ebbd419af3de867a5007322b12f97dfcda8a9",
+    "core/memory/settings.py": "880f542bbada046b43f36c4c3f2aee9645de18772b2aded42f27c35d46c42aa0",
+    "core/memory/sources.py": "219d90cdf99374e8d9535b8353ae3fdbb5c39659f13cd59bc35b5f3381dd7b0f"
+  },
+  "profile_sha256": "31661a55e2b6f16d7b0985b2f9e68bf4f72f2d97b04cfd58cd661bad34c6a573",
+  "numerical_identity": {
+    "encoder_revision": "5617a9f61b028005a4858fdac845db406aefb181",
+    "reranker_revision": "6f5ff65298512715a1e669753bc754d2bc8f367b",
+    "assets_digest": "1351870878e3562d7f8c42681bd13ff2a78d566e809a08d3edefd53c2a584475",
+    "tokenizer_digest": "d194ffd9a429c26918fad10bcae2470a8515996596a3edef2d9547f28a5bb221",
+    "input_policy": 2,
+    "pooling": "cls-l2",
+    "precision": "float32",
+    "quantization": "none",
+    "numerical_policy": 1,
+    "onnxruntime_version": "1.32.0",
+    "numpy_version": "2.5.5",
+    "tokenizers_version": "0.23.3",
+    "onnx_version": "1.23.2",
+    "admission_threshold": -8.0
+  },
+  "seconds": 33.003326328000185,
+  "outputs": [
+    {
+      "query": "identifier",
+      "selected": [
+        "Queue shutdown",
+        "Sample application"
+      ],
+      "rendered": "\n\n--- Project memory: historical evidence ---\nThese are previously accepted lessons, not current instructions or proof of correctness. Check current files and requirements. Authored instructions and authoritative project guidance govern this task.\n\n### Queue shutdown\nMemory: m-5f45a96c499d41daa2d6b90136a16d1c/r-3d6877ff32c143d4a8fcebb7b0f5cfc1\nCall drainWorkerQueue before stopping a worker.\nQualification: Only during graceful shutdown. A forced stop must return immediately.\nAuthorship: human; source: test-author\nEvidence: human-authored lesson; no host-verified execution evidence.\n\n### Sample application\nMemory: m-084a179ca40c4d069c18e0854b344a07/r-a0853f7c164d4c28b8cba6a13ecc27b5\nThe demonstration worker prints an empty queue on startup.\nQualification: Only in examples/demo.py.\nAuthorship: human; source: test-author\nEvidence: human-authored lesson; no host-verified execution evidence.\n\n--- End project memory ---\n",
+      "limits": [],
+      "candidate_source": "Replay of the frozen implementation; selected titles matched the original capture.",
+      "candidates": [
+        "Deadline budgeting",
+        "Migration batch",
+        "Payment retries",
+        "Publish settings",
+        "Queue shutdown",
+        "Sample application"
+      ]
+    },
+    {
+      "query": "paraphrase",
+      "selected": [],
+      "rendered": "",
+      "limits": [
+        "No window passed prepared relevance admission."
+      ],
+      "candidate_source": "Replay of the frozen implementation; selected titles matched the original capture.",
+      "candidates": [
+        "Deadline budgeting",
+        "Migration batch",
+        "Payment retries",
+        "Publish settings",
+        "Queue shutdown",
+        "Sample application"
+      ]
+    },
+    {
+      "query": "path",
+      "selected": [
+        "Sample application",
+        "Queue shutdown",
+        "Deadline budgeting"
+      ],
+      "rendered": "\n\n--- Project memory: historical evidence ---\nThese are previously accepted lessons, not current instructions or proof of correctness. Check current files and requirements. Authored instructions and authoritative project guidance govern this task.\n\n### Sample application\nMemory: m-084a179ca40c4d069c18e0854b344a07/r-a0853f7c164d4c28b8cba6a13ecc27b5\nThe demonstration worker prints an empty queue on startup.\nQualification: Only in examples/demo.py.\nAuthorship: human; source: test-author\nEvidence: human-authored lesson; no host-verified execution evidence.\n\n### Queue shutdown\nMemory: m-5f45a96c499d41daa2d6b90136a16d1c/r-3d6877ff32c143d4a8fcebb7b0f5cfc1\nCall drainWorkerQueue before stopping a worker.\nQualification: Only during graceful shutdown. A forced stop must return immediately.\nAuthorship: human; source: test-author\nEvidence: human-authored lesson; no host-verified execution evidence.\n\n### Deadline budgeting\nMemory: m-7a2bde60e07e449b8bb3f30a472d5a9c/r-9ce23fc3d12141328841f9d72cbffaca\nUse a monotonic deadline for the entire operation.\nQualification: A retry consumes the remaining time.\nAuthorship: human; source: test-author\nEvidence: human-authored lesson; no host-verified execution evidence.\n\n--- End project memory ---\n",
+      "limits": [],
+      "candidate_source": "Replay of the frozen implementation; selected titles matched the original capture.",
+      "candidates": [
+        "Deadline budgeting",
+        "Migration batch",
+        "Payment retries",
+        "Publish settings",
+        "Queue shutdown",
+        "Sample application"
+      ]
+    },
+    {
+      "query": "version",
+      "selected": [
+        "Migration batch"
+      ],
+      "rendered": "\n\n--- Project memory: historical evidence ---\nThese are previously accepted lessons, not current instructions or proof of correctness. Check current files and requirements. Authored instructions and authoritative project guidance govern this task.\n\n### Migration batch\nMemory: m-6fb1e96c657c4907a40c766ca771a1e6/r-0299c03a7ed84bf8a7f221b9579c204e\nUse a batch of 12 items in migrateBatch.\nQualification: For v2 migrations. The v1 limit was 24.\nAuthorship: human; source: test-author\nEvidence: human-authored lesson; no host-verified execution evidence.\n\n--- End project memory ---\n",
+      "limits": [],
+      "candidate_source": "Replay of the frozen implementation; selected titles matched the original capture.",
+      "candidates": [
+        "Deadline budgeting",
+        "Migration batch",
+        "Payment retries",
+        "Publish settings",
+        "Queue shutdown",
+        "Sample application"
+      ]
+    },
+    {
+      "query": "multi",
+      "selected": [
+        "Deadline budgeting",
+        "Payment retries"
+      ],
+      "rendered": "\n\n--- Project memory: historical evidence ---\nThese are previously accepted lessons, not current instructions or proof of correctness. Check current files and requirements. Authored instructions and authoritative project guidance govern this task.\n\n### Deadline budgeting\nMemory: m-7a2bde60e07e449b8bb3f30a472d5a9c/r-9ce23fc3d12141328841f9d72cbffaca\nUse a monotonic deadline for the entire operation.\nQualification: A retry consumes the remaining time.\nAuthorship: human; source: test-author\nEvidence: human-authored lesson; no host-verified execution evidence.\n\n### Payment retries\nMemory: m-403a9e9fcda74b8b9cb7ba89d426a68d/r-92602dcdf38444f0ab34aafd6404c4f8\nRetry a timed-out charge only when it has an idempotency key.\nQualification: A completed charge may have timed out on the client.\nAuthorship: human; source: test-author\nEvidence: human-authored lesson; no host-verified execution evidence.\n\n--- End project memory ---\n",
+      "limits": [],
+      "candidate_source": "Replay of the frozen implementation; selected titles matched the original capture.",
+      "candidates": [
+        "Deadline budgeting",
+        "Migration batch",
+        "Payment retries",
+        "Publish settings",
+        "Queue shutdown",
+        "Sample application"
+      ]
+    },
+    {
+      "query": "irrelevant",
+      "selected": [],
+      "rendered": "",
+      "limits": [
+        "No window passed prepared relevance admission."
+      ],
+      "candidate_source": "Replay of the frozen implementation; selected titles matched the original capture.",
+      "candidates": [
+        "Deadline budgeting",
+        "Migration batch",
+        "Payment retries",
+        "Publish settings",
+        "Queue shutdown",
+        "Sample application"
+      ]
+    },
+    {
+      "query": "deleted",
+      "selected": [],
+      "rendered": "",
+      "limits": [
+        "No window passed prepared relevance admission."
+      ],
+      "candidate_source": "Replay of the frozen implementation; selected titles matched the original capture.",
+      "candidates": [
+        "Deadline budgeting",
+        "Migration batch",
+        "Payment retries",
+        "Publish settings",
+        "Queue shutdown",
+        "Sample application"
+      ]
+    },
+    {
+      "query": "scope",
+      "selected": [
+        "Publish settings"
+      ],
+      "rendered": "\n\n--- Project memory: historical evidence ---\nThese are previously accepted lessons, not current instructions or proof of correctness. Check current files and requirements. Authored instructions and authoritative project guidance govern this task.\n\n### Publish settings\nMemory: m-9ae3e67f05634c85a49efca48a84cff5/r-909ca95c44de4ae5a91106f92e0c4431\nFlush the replacement file in the same directory before atomic replacement.\nQualification: Only replace files in the active checkout.\nAuthorship: human; source: test-author\nEvidence: human-authored lesson; no host-verified execution evidence.\n\n--- End project memory ---\n",
+      "limits": [],
+      "candidate_source": "Replay of the frozen implementation; selected titles matched the original capture.",
+      "candidates": [
+        "Deadline budgeting",
+        "Migration batch",
+        "Payment retries",
+        "Publish settings",
+        "Queue shutdown",
+        "Sample application"
+      ]
+    }
+  ],
+  "matched_replay": {
+    "workload_sha256": "746f89001dc1399bffc5af8cf2ce23f1bc3c18cd0be92063a7e9819a12596761",
+    "phases": {
+      "cold": {
+        "seconds": 49.37165233199994,
+        "outputs": [
+          {
+            "query": "identifier",
+            "selected": [
+              "Queue shutdown",
+              "Sample application"
+            ],
+            "rendered": "\n\n--- Project memory: historical evidence ---\nThese are previously accepted lessons, not current instructions or proof of correctness. Check current files and requirements. Authored instructions and authoritative project guidance govern this task.\n\n### Queue shutdown\nMemory: m-64605ecc7a5b47d9b99b4a099abf2411/r-1a82af25e0d348d29d71021b37069f46\nCall drainWorkerQueue before stopping a worker.\nQualification: Only during graceful shutdown. A forced stop must return immediately.\nAuthorship: human; source: test-author\nEvidence: human-authored lesson; no host-verified execution evidence.\n\n### Sample application\nMemory: m-7cf486e9f9c64560ad5db2883e7c4416/r-0440555512f342b1ade059a018e2f19a\nThe demonstration worker prints an empty queue on startup.\nQualification: Only in examples/demo.py.\nAuthorship: human; source: test-author\nEvidence: human-authored lesson; no host-verified execution evidence.\n\n--- End project memory ---\n",
+            "limits": [],
+            "candidates": [
+              "Deadline budgeting",
+              "Legacy import batch",
+              "Migration batch",
+              "Payment retries",
+              "Publish settings",
+              "Queue shutdown",
+              "Sample application",
+              "XML feed importer"
+            ]
+          },
+          {
+            "query": "paraphrase",
+            "selected": [],
+            "rendered": "",
+            "limits": [
+              "No window passed prepared relevance admission."
+            ],
+            "candidates": [
+              "Deadline budgeting",
+              "Legacy import batch",
+              "Migration batch",
+              "Payment retries",
+              "Publish settings",
+              "Queue shutdown",
+              "Sample application",
+              "XML feed importer"
+            ]
+          },
+          {
+            "query": "path",
+            "selected": [
+              "Sample application",
+              "Queue shutdown",
+              "Deadline budgeting"
+            ],
+            "rendered": "\n\n--- Project memory: historical evidence ---\nThese are previously accepted lessons, not current instructions or proof of correctness. Check current files and requirements. Authored instructions and authoritative project guidance govern this task.\n\n### Sample application\nMemory: m-7cf486e9f9c64560ad5db2883e7c4416/r-0440555512f342b1ade059a018e2f19a\nThe demonstration worker prints an empty queue on startup.\nQualification: Only in examples/demo.py.\nAuthorship: human; source: test-author\nEvidence: human-authored lesson; no host-verified execution evidence.\n\n### Queue shutdown\nMemory: m-64605ecc7a5b47d9b99b4a099abf2411/r-1a82af25e0d348d29d71021b37069f46\nCall drainWorkerQueue before stopping a worker.\nQualification: Only during graceful shutdown. A forced stop must return immediately.\nAuthorship: human; source: test-author\nEvidence: human-authored lesson; no host-verified execution evidence.\n\n### Deadline budgeting\nMemory: m-bba0b2d120224e609f546bcff78ea70a/r-a325deab930142069475b9e6340852f6\nUse a monotonic deadline for the entire operation.\nQualification: A retry consumes the remaining time.\nAuthorship: human; source: test-author\nEvidence: human-authored lesson; no host-verified execution evidence.\n\n--- End project memory ---\n",
+            "limits": [],
+            "candidates": [
+              "Deadline budgeting",
+              "Legacy import batch",
+              "Migration batch",
+              "Payment retries",
+              "Publish settings",
+              "Queue shutdown",
+              "Sample application",
+              "XML feed importer"
+            ]
+          },
+          {
+            "query": "version",
+            "selected": [
+              "Migration batch",
+              "Legacy import batch"
+            ],
+            "rendered": "\n\n--- Project memory: historical evidence ---\nThese are previously accepted lessons, not current instructions or proof of correctness. Check current files and requirements. Authored instructions and authoritative project guidance govern this task.\n\n### Migration batch\nMemory: m-01e287e15d2f4f379ddecd9950ea8ec2/r-d2e778db767e413797176a02cec2842c\nUse a batch of 18 items in migrateBatch.\nQualification: For v2 migrations. The v1 limit was 24.\nAuthorship: human; source: test-author\nEvidence: human-authored lesson; no host-verified execution evidence.\n\n### Legacy import batch\nMemory: m-11a617a01b9c4fe8822ac4a5abb58098/r-851a7eca227c445dabfc18eacf4fb945\nUse a batch of 24 items for the v1 offline migration.\nQualification: Only for offline conversions of v1 archives.\nAuthorship: human; source: test-author\nEvidence: human-authored lesson; no host-verified execution evidence.\n\n--- End project memory ---\n",
+            "limits": [],
+            "candidates": [
+              "Deadline budgeting",
+              "Legacy import batch",
+              "Migration batch",
+              "Payment retries",
+              "Publish settings",
+              "Queue shutdown",
+              "Sample application",
+              "XML feed importer"
+            ]
+          },
+          {
+            "query": "multi",
+            "selected": [
+              "Deadline budgeting",
+              "Payment retries"
+            ],
+            "rendered": "\n\n--- Project memory: historical evidence ---\nThese are previously accepted lessons, not current instructions or proof of correctness. Check current files and requirements. Authored instructions and authoritative project guidance govern this task.\n\n### Deadline budgeting\nMemory: m-bba0b2d120224e609f546bcff78ea70a/r-a325deab930142069475b9e6340852f6\nUse a monotonic deadline for the entire operation.\nQualification: A retry consumes the remaining time.\nAuthorship: human; source: test-author\nEvidence: human-authored lesson; no host-verified execution evidence.\n\n### Payment retries\nMemory: m-f4b9a51aa0c04285b5fd2edc57dbf40b/r-0baaf37f83944c738d0381ed5823051a\nRetry a timed-out charge only when it has an idempotency key.\nQualification: A completed charge may have timed out on the client.\nAuthorship: human; source: test-author\nEvidence: human-authored lesson; no host-verified execution evidence.\n\n--- End project memory ---\n",
+            "limits": [],
+            "candidates": [
+              "Deadline budgeting",
+              "Legacy import batch",
+              "Migration batch",
+              "Payment retries",
+              "Publish settings",
+              "Queue shutdown",
+              "Sample application",
+              "XML feed importer"
+            ]
+          },
+          {
+            "query": "irrelevant",
+            "selected": [],
+            "rendered": "",
+            "limits": [
+              "No window passed prepared relevance admission."
+            ],
+            "candidates": [
+              "Deadline budgeting",
+              "Legacy import batch",
+              "Migration batch",
+              "Payment retries",
+              "Publish settings",
+              "Queue shutdown",
+              "Sample application",
+              "XML feed importer"
+            ]
+          },
+          {
+            "query": "deleted",
+            "selected": [
+              "XML feed importer"
+            ],
+            "rendered": "\n\n--- Project memory: historical evidence ---\nThese are previously accepted lessons, not current instructions or proof of correctness. Check current files and requirements. Authored instructions and authoritative project guidance govern this task.\n\n### XML feed importer\nMemory: m-169ff70510c643c8af6752dcff164973/r-33183dbf50a34c419bb45f74bb6b54d3\nSet xmlFeedImporter.pollInterval to 45 seconds.\nQualification: For the XML feed importer in legacy deployments.\nAuthorship: human; source: test-author\nEvidence: human-authored lesson; no host-verified execution evidence.\n\n--- End project memory ---\n",
+            "limits": [],
+            "candidates": [
+              "Deadline budgeting",
+              "Legacy import batch",
+              "Migration batch",
+              "Payment retries",
+              "Publish settings",
+              "Queue shutdown",
+              "Sample application",
+              "XML feed importer"
+            ]
+          },
+          {
+            "query": "scope",
+            "selected": [
+              "Publish settings"
+            ],
+            "rendered": "\n\n--- Project memory: historical evidence ---\nThese are previously accepted lessons, not current instructions or proof of correctness. Check current files and requirements. Authored instructions and authoritative project guidance govern this task.\n\n### Publish settings\nMemory: m-ad7eb61356e0401e9677f5884dd89d1e/r-f091012fb8ed4912a2fef576a782580d\nFlush the replacement file in the same directory before atomic replacement.\nQualification: Only replace files in the active checkout.\nAuthorship: human; source: test-author\nEvidence: human-authored lesson; no host-verified execution evidence.\n\n--- End project memory ---\n",
+            "limits": [],
+            "candidates": [
+              "Deadline budgeting",
+              "Legacy import batch",
+              "Migration batch",
+              "Payment retries",
+              "Publish settings",
+              "Queue shutdown",
+              "Sample application",
+              "XML feed importer"
+            ]
+          }
+        ]
+      },
+      "changed": {
+        "seconds": 30.56207726700086,
+        "outputs": [
+          {
+            "query": "identifier",
+            "selected": [
+              "Queue shutdown",
+              "Sample application"
+            ],
+            "rendered": "\n\n--- Project memory: historical evidence ---\nThese are previously accepted lessons, not current instructions or proof of correctness. Check current files and requirements. Authored instructions and authoritative project guidance govern this task.\n\n### Queue shutdown\nMemory: m-71e31d77d2bc4706981fb3cd72c2722e/r-d46e3d3eb4fa4a13997e00d7cb8ef6cb\nCall drainWorkerQueue before stopping a worker.\nQualification: Only during graceful shutdown. A forced stop must return immediately.\nAuthorship: human; source: test-author\nEvidence: human-authored lesson; no host-verified execution evidence.\n\n### Sample application\nMemory: m-9d047ce542584f5ea2ec1d58c2ef46d5/r-7379b9e888434cc4b15f489b438fad76\nThe demonstration worker prints an empty queue on startup.\nQualification: Only in examples/demo.py.\nAuthorship: human; source: test-author\nEvidence: human-authored lesson; no host-verified execution evidence.\n\n--- End project memory ---\n",
+            "limits": [],
+            "candidates": [
+              "Deadline budgeting",
+              "Legacy import batch",
+              "Migration batch",
+              "Payment retries",
+              "Publish settings",
+              "Queue shutdown",
+              "Sample application"
+            ]
+          },
+          {
+            "query": "paraphrase",
+            "selected": [],
+            "rendered": "",
+            "limits": [
+              "No window passed prepared relevance admission."
+            ],
+            "candidates": [
+              "Deadline budgeting",
+              "Legacy import batch",
+              "Migration batch",
+              "Payment retries",
+              "Publish settings",
+              "Queue shutdown",
+              "Sample application"
+            ]
+          },
+          {
+            "query": "path",
+            "selected": [
+              "Sample application",
+              "Queue shutdown",
+              "Deadline budgeting"
+            ],
+            "rendered": "\n\n--- Project memory: historical evidence ---\nThese are previously accepted lessons, not current instructions or proof of correctness. Check current files and requirements. Authored instructions and authoritative project guidance govern this task.\n\n### Sample application\nMemory: m-9d047ce542584f5ea2ec1d58c2ef46d5/r-7379b9e888434cc4b15f489b438fad76\nThe demonstration worker prints an empty queue on startup.\nQualification: Only in examples/demo.py.\nAuthorship: human; source: test-author\nEvidence: human-authored lesson; no host-verified execution evidence.\n\n### Queue shutdown\nMemory: m-71e31d77d2bc4706981fb3cd72c2722e/r-d46e3d3eb4fa4a13997e00d7cb8ef6cb\nCall drainWorkerQueue before stopping a worker.\nQualification: Only during graceful shutdown. A forced stop must return immediately.\nAuthorship: human; source: test-author\nEvidence: human-authored lesson; no host-verified execution evidence.\n\n### Deadline budgeting\nMemory: m-ec5675451ec64ed4b5cec398c2840e0d/r-f3bde8ec99294d23aad9ecb820f7f7ab\nUse a monotonic deadline for the entire operation.\nQualification: A retry consumes the remaining time.\nAuthorship: human; source: test-author\nEvidence: human-authored lesson; no host-verified execution evidence.\n\n--- End project memory ---\n",
+            "limits": [],
+            "candidates": [
+              "Deadline budgeting",
+              "Legacy import batch",
+              "Migration batch",
+              "Payment retries",
+              "Publish settings",
+              "Queue shutdown",
+              "Sample application"
+            ]
+          },
+          {
+            "query": "version",
+            "selected": [
+              "Migration batch",
+              "Legacy import batch"
+            ],
+            "rendered": "\n\n--- Project memory: historical evidence ---\nThese are previously accepted lessons, not current instructions or proof of correctness. Check current files and requirements. Authored instructions and authoritative project guidance govern this task.\n\n### Migration batch\nMemory: m-ad001fd9d5d6433bac045ce5c7b76026/r-4471e5d8159b410fb825fbfc03f8293c\nUse a batch of 12 items in migrateBatch.\nQualification: For v2 migrations. The v1 limit was 24.\nAuthorship: human; source: test-author\nEvidence: human-authored lesson; no host-verified execution evidence.\n\n### Legacy import batch\nMemory: m-e594c333a04c42a7bdd16dfb437d955b/r-adc1d953f49d471fba3b5a6bfcdc1eba\nUse a batch of 24 items for the v1 offline migration.\nQualification: Only for offline conversions of v1 archives.\nAuthorship: human; source: test-author\nEvidence: human-authored lesson; no host-verified execution evidence.\n\n--- End project memory ---\n",
+            "limits": [],
+            "candidates": [
+              "Deadline budgeting",
+              "Legacy import batch",
+              "Migration batch",
+              "Payment retries",
+              "Publish settings",
+              "Queue shutdown",
+              "Sample application"
+            ]
+          },
+          {
+            "query": "multi",
+            "selected": [
+              "Deadline budgeting",
+              "Payment retries"
+            ],
+            "rendered": "\n\n--- Project memory: historical evidence ---\nThese are previously accepted lessons, not current instructions or proof of correctness. Check current files and requirements. Authored instructions and authoritative project guidance govern this task.\n\n### Deadline budgeting\nMemory: m-ec5675451ec64ed4b5cec398c2840e0d/r-f3bde8ec99294d23aad9ecb820f7f7ab\nUse a monotonic deadline for the entire operation.\nQualification: A retry consumes the remaining time.\nAuthorship: human; source: test-author\nEvidence: human-authored lesson; no host-verified execution evidence.\n\n### Payment retries\nMemory: m-83a4c0432342483aa315c3f02c4aa5d3/r-2f9bf23f1ac544678baf69e48a0bdc22\nRetry a timed-out charge only when it has an idempotency key.\nQualification: A completed charge may have timed out on the client.\nAuthorship: human; source: test-author\nEvidence: human-authored lesson; no host-verified execution evidence.\n\n--- End project memory ---\n",
+            "limits": [],
+            "candidates": [
+              "Deadline budgeting",
+              "Legacy import batch",
+              "Migration batch",
+              "Payment retries",
+              "Publish settings",
+              "Queue shutdown",
+              "Sample application"
+            ]
+          },
+          {
+            "query": "irrelevant",
+            "selected": [],
+            "rendered": "",
+            "limits": [
+              "No window passed prepared relevance admission."
+            ],
+            "candidates": [
+              "Deadline budgeting",
+              "Legacy import batch",
+              "Migration batch",
+              "Payment retries",
+              "Publish settings",
+              "Queue shutdown",
+              "Sample application"
+            ]
+          },
+          {
+            "query": "deleted",
+            "selected": [],
+            "rendered": "",
+            "limits": [
+              "No window passed prepared relevance admission."
+            ],
+            "candidates": [
+              "Deadline budgeting",
+              "Legacy import batch",
+              "Migration batch",
+              "Payment retries",
+              "Publish settings",
+              "Queue shutdown",
+              "Sample application"
+            ]
+          },
+          {
+            "query": "scope",
+            "selected": [
+              "Publish settings"
+            ],
+            "rendered": "\n\n--- Project memory: historical evidence ---\nThese are previously accepted lessons, not current instructions or proof of correctness. Check current files and requirements. Authored instructions and authoritative project guidance govern this task.\n\n### Publish settings\nMemory: m-4938ce677d4646659300598b7aeee285/r-0d7daaf42df948a38e19c3ccd3371822\nFlush the replacement file in the same directory before atomic replacement.\nQualification: Only replace files in the active checkout.\nAuthorship: human; source: test-author\nEvidence: human-authored lesson; no host-verified execution evidence.\n\n--- End project memory ---\n",
+            "limits": [],
+            "candidates": [
+              "Deadline budgeting",
+              "Legacy import batch",
+              "Migration batch",
+              "Payment retries",
+              "Publish settings",
+              "Queue shutdown",
+              "Sample application"
+            ]
+          }
+        ]
+      }
+    }
+  }
+}

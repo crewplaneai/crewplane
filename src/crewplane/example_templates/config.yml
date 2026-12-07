@@ -196,11 +196,12 @@ agents:
   #   prompt_transport: stdin
 
 settings:
-  # Opt-in project memory: first run `crewplane memory init` and add memory: true
-  # to a workflow or provider node. No extractor is chosen automatically.
+  # Run crewplane memory init to enable editable .crewplane/memory/ Markdown.
+  # Confirmed lessons are active for the next plan. See the run summary for manual actions.
+  # A workflow or provider node can opt out with memory: false.
   # memory:
-  #   learn: true  # false means recall only; no extractor is required then
-  #   extractor: codex  # must name an agent configured above
+  #   learn: true  # false enables recall only
+  #   extractor: codex  # optional override for the first participating executor
   #   max_records: 5
   #   max_chars: 8000  # complete rendered characters, including framing
   #   extraction_timeout_seconds: 120  # cleanup can take longer

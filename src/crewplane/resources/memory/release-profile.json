@@ -1,0 +1,2180 @@
+{
+  "schema_version": 1,
+  "profile": "bge-m3-cpu-v1",
+  "backend": "onnx-cpu",
+  "manifest": {
+    "identity": {
+      "encoder_revision": "5617a9f61b028005a4858fdac845db406aefb181",
+      "reranker_revision": "6f5ff65298512715a1e669753bc754d2bc8f367b",
+      "assets_digest": "1351870878e3562d7f8c42681bd13ff2a78d566e809a08d3edefd53c2a584475",
+      "tokenizer_digest": "d194ffd9a429c26918fad10bcae2470a8515996596a3edef2d9547f28a5bb221",
+      "input_policy": 2,
+      "pooling": "cls-l2",
+      "precision": "float32",
+      "quantization": "none",
+      "numerical_policy": 1,
+      "onnxruntime_version": "1.32.0",
+      "numpy_version": "2.5.5",
+      "tokenizers_version": "0.23.3",
+      "onnx_version": "1.23.2",
+      "admission_threshold": -8.0
+    },
+    "encoder": "BAAI/bge-m3",
+    "reranker": "BAAI/bge-reranker-v2-m3",
+    "files": [
+      {
+        "path": "encoder/config.json",
+        "sha256": "26159e7ad065073448460117eb24b7a4572f6f4e78eadff65dc0a11c052449fa",
+        "size": 687,
+        "kind": "encoder"
+      },
+      {
+        "path": "encoder/tokenizer.json",
+        "sha256": "21106b6d7dab2952c1d496fb21d5dc9db75c28ed361a05f5020bbba27810dd08",
+        "size": 17098108,
+        "kind": "tokenizer"
+      },
+      {
+        "path": "encoder/tokenizer_config.json",
+        "sha256": "4c532e44f339fd1142ff026025b6a7910bef6e32aa4b5d7baa73e39a9db9fe88",
+        "size": 1313,
+        "kind": "tokenizer"
+      },
+      {
+        "path": "encoder/special_tokens_map.json",
+        "sha256": "8c785abebea9ae3257b61681b4e6fd8365ceafde980c21970d001e834cf10835",
+        "size": 964,
+        "kind": "tokenizer"
+      },
+      {
+        "path": "encoder/model.onnx",
+        "sha256": "f84251230831afb359ab26d9fd37d5936d4d9bb5d1d5410e66442f630f24435b",
+        "size": 724923,
+        "kind": "encoder"
+      },
+      {
+        "path": "encoder/model.onnx_data",
+        "sha256": "1eebfb28493f67bba03ce0ef64bfdc7fc5a3bd9d7493f818bb1d78cd798416b4",
+        "size": 2266820608,
+        "kind": "encoder"
+      },
+      {
+        "path": "reranker/config.json",
+        "sha256": "13dcd6c31d9fec9d1d8e158702072f62d7fa7d312a64b9fe057bec9a08cfe41a",
+        "size": 795,
+        "kind": "reranker"
+      },
+      {
+        "path": "reranker/tokenizer.json",
+        "sha256": "69564b696052886ed0ac63fa393e928384e0f8caada38c1f4864a9bfbf379c15",
+        "size": 17098273,
+        "kind": "tokenizer"
+      },
+      {
+        "path": "reranker/tokenizer_config.json",
+        "sha256": "7e4c1cc848840aeccdd763458c18dd525eb0f795c992e00ebe9c28554e7db2d4",
+        "size": 1173,
+        "kind": "tokenizer"
+      },
+      {
+        "path": "reranker/special_tokens_map.json",
+        "sha256": "8c785abebea9ae3257b61681b4e6fd8365ceafde980c21970d001e834cf10835",
+        "size": 964,
+        "kind": "tokenizer"
+      },
+      {
+        "path": "reranker/model.onnx",
+        "sha256": "faae32b124a9d54afb7e89b5e9896e03c18a9552d56d1d6b273a709a83012486",
+        "size": 656891,
+        "kind": "reranker"
+      },
+      {
+        "path": "reranker/model.onnx_data",
+        "sha256": "f009aa6c6cf21986fd7e0021fa66b20ccce27abc6900a57c7109c8496811bcbe",
+        "size": 2271088656,
+        "kind": "reranker"
+      }
+    ]
+  },
+  "sources": [
+    {
+      "path": "encoder/config.json",
+      "url": "https://huggingface.co/BAAI/bge-m3/raw/694b61558aea4ae2512ed8d0e189d5cf8adc2259/config.json",
+      "revision": "694b61558aea4ae2512ed8d0e189d5cf8adc2259",
+      "sha256": "26159e7ad065073448460117eb24b7a4572f6f4e78eadff65dc0a11c052449fa",
+      "size": 687
+    },
+    {
+      "path": "encoder/tokenizer.json",
+      "url": "https://huggingface.co/BAAI/bge-m3/resolve/694b61558aea4ae2512ed8d0e189d5cf8adc2259/tokenizer.json",
+      "revision": "694b61558aea4ae2512ed8d0e189d5cf8adc2259",
+      "sha256": "21106b6d7dab2952c1d496fb21d5dc9db75c28ed361a05f5020bbba27810dd08",
+      "size": 17098108
+    },
+    {
+      "path": "encoder/tokenizer_config.json",
+      "url": "https://huggingface.co/BAAI/bge-m3/raw/694b61558aea4ae2512ed8d0e189d5cf8adc2259/tokenizer_config.json",
+      "revision": "694b61558aea4ae2512ed8d0e189d5cf8adc2259",
+      "sha256": "4c532e44f339fd1142ff026025b6a7910bef6e32aa4b5d7baa73e39a9db9fe88",
+      "size": 1313
+    },
+    {
+      "path": "encoder/special_tokens_map.json",
+      "url": "https://huggingface.co/BAAI/bge-m3/raw/694b61558aea4ae2512ed8d0e189d5cf8adc2259/special_tokens_map.json",
+      "revision": "694b61558aea4ae2512ed8d0e189d5cf8adc2259",
+      "sha256": "8c785abebea9ae3257b61681b4e6fd8365ceafde980c21970d001e834cf10835",
+      "size": 964
+    },
+    {
+      "path": "encoder/model.onnx",
+      "url": "https://huggingface.co/BAAI/bge-m3/resolve/5617a9f61b028005a4858fdac845db406aefb181/onnx/model.onnx",
+      "revision": "5617a9f61b028005a4858fdac845db406aefb181",
+      "sha256": "f84251230831afb359ab26d9fd37d5936d4d9bb5d1d5410e66442f630f24435b",
+      "size": 724923
+    },
+    {
+      "path": "encoder/model.onnx_data",
+      "url": "https://huggingface.co/BAAI/bge-m3/resolve/5617a9f61b028005a4858fdac845db406aefb181/onnx/model.onnx_data",
+      "revision": "5617a9f61b028005a4858fdac845db406aefb181",
+      "sha256": "1eebfb28493f67bba03ce0ef64bfdc7fc5a3bd9d7493f818bb1d78cd798416b4",
+      "size": 2266820608
+    },
+    {
+      "path": "reranker/config.json",
+      "url": "https://huggingface.co/BAAI/bge-reranker-v2-m3/raw/953dc6f6f85a1b2dbfca4c34a2796e7dde08d41e/config.json",
+      "revision": "953dc6f6f85a1b2dbfca4c34a2796e7dde08d41e",
+      "sha256": "13dcd6c31d9fec9d1d8e158702072f62d7fa7d312a64b9fe057bec9a08cfe41a",
+      "size": 795
+    },
+    {
+      "path": "reranker/tokenizer.json",
+      "url": "https://huggingface.co/BAAI/bge-reranker-v2-m3/resolve/953dc6f6f85a1b2dbfca4c34a2796e7dde08d41e/tokenizer.json",
+      "revision": "953dc6f6f85a1b2dbfca4c34a2796e7dde08d41e",
+      "sha256": "69564b696052886ed0ac63fa393e928384e0f8caada38c1f4864a9bfbf379c15",
+      "size": 17098273
+    },
+    {
+      "path": "reranker/tokenizer_config.json",
+      "url": "https://huggingface.co/BAAI/bge-reranker-v2-m3/raw/953dc6f6f85a1b2dbfca4c34a2796e7dde08d41e/tokenizer_config.json",
+      "revision": "953dc6f6f85a1b2dbfca4c34a2796e7dde08d41e",
+      "sha256": "7e4c1cc848840aeccdd763458c18dd525eb0f795c992e00ebe9c28554e7db2d4",
+      "size": 1173
+    },
+    {
+      "path": "reranker/special_tokens_map.json",
+      "url": "https://huggingface.co/BAAI/bge-reranker-v2-m3/raw/953dc6f6f85a1b2dbfca4c34a2796e7dde08d41e/special_tokens_map.json",
+      "revision": "953dc6f6f85a1b2dbfca4c34a2796e7dde08d41e",
+      "sha256": "8c785abebea9ae3257b61681b4e6fd8365ceafde980c21970d001e834cf10835",
+      "size": 964
+    },
+    {
+      "path": "reranker/model.onnx",
+      "url": "https://huggingface.co/onnx-community/bge-reranker-v2-m3-ONNX/resolve/6f5ff65298512715a1e669753bc754d2bc8f367b/onnx/model.onnx",
+      "revision": "6f5ff65298512715a1e669753bc754d2bc8f367b",
+      "sha256": "faae32b124a9d54afb7e89b5e9896e03c18a9552d56d1d6b273a709a83012486",
+      "size": 656891
+    },
+    {
+      "path": "reranker/model.onnx_data",
+      "url": "https://huggingface.co/onnx-community/bge-reranker-v2-m3-ONNX/resolve/6f5ff65298512715a1e669753bc754d2bc8f367b/onnx/model.onnx_data",
+      "revision": "6f5ff65298512715a1e669753bc754d2bc8f367b",
+      "sha256": "f009aa6c6cf21986fd7e0021fa66b20ccce27abc6900a57c7109c8496811bcbe",
+      "size": 2271088656
+    }
+  ],
+  "runtimes": [
+    {
+      "system": "Linux",
+      "machine": "x86_64",
+      "python_version": "3.13",
+      "packages": [
+        {
+          "path": "wheelhouse/annotated_doc-0.0.4-py3-none-any.whl",
+          "url": "https://files.pythonhosted.org/packages/1e/d3/26bf1008eb3d2daa8ef4cacc7f3bfdc11818d111f7e2d0201bc6e3b49d45/annotated_doc-0.0.4-py3-none-any.whl",
+          "revision": "26bf1008eb3d2daa8ef4cacc7f3bfdc11818d111f7e2d0201bc6e3b49d45",
+          "sha256": "571ac1dc6991c450b25a9c2d84a3705e2ae7a53467b5d111c24fa8baabbed320",
+          "size": 5303,
+          "name": "annotated-doc",
+          "version": "0.0.4"
+        },
+        {
+          "path": "wheelhouse/annotated_types-0.7.0-py3-none-any.whl",
+          "url": "https://files.pythonhosted.org/packages/78/b6/6307fbef88d9b5ee7421e68d78a9f162e0da4900bc5f5793f6d3d0e34fb8/annotated_types-0.7.0-py3-none-any.whl",
+          "revision": "6307fbef88d9b5ee7421e68d78a9f162e0da4900bc5f5793f6d3d0e34fb8",
+          "sha256": "1f02e8b43a8fbbc3f3e0d4f0f4bfc8131bcb4eebe8849b8e5c773f3a1c582a53",
+          "size": 13643,
+          "name": "annotated-types",
+          "version": "0.7.0"
+        },
+        {
+          "path": "wheelhouse/anyio-4.15.1-py3-none-any.whl",
+          "url": "https://files.pythonhosted.org/packages/12/b8/4bd346e22b28902df4d651910f5242c28d84e4a5c2435ca5c3f797ed7e2e/anyio-4.15.1-py3-none-any.whl",
+          "revision": "4bd346e22b28902df4d651910f5242c28d84e4a5c2435ca5c3f797ed7e2e",
+          "sha256": "6152fdbbf9a77fdec97731721bebf7c4c44f7c29b424b0065826173efc7ed101",
+          "size": 132079,
+          "name": "anyio",
+          "version": "4.15.1"
+        },
+        {
+          "path": "wheelhouse/certifi-2026.10.19-py3-none-any.whl",
+          "url": "https://files.pythonhosted.org/packages/c4/51/29046e48f693c54e5b7412216d447a1d8362c9653148d98c02cdf65fa733/certifi-2026.10.19-py3-none-any.whl",
+          "revision": "29046e48f693c54e5b7412216d447a1d8362c9653148d98c02cdf65fa733",
+          "sha256": "42d35340cc5b9ba78e818ddbff0c5b1c2b779de448a340fd1b989f5fa8670e1b",
+          "size": 136464,
+          "name": "certifi",
+          "version": "2026.10.19"
+        },
+        {
+          "path": "wheelhouse/click-8.5.0-py3-none-any.whl",
+          "url": "https://files.pythonhosted.org/packages/58/50/6c0d534c5f134586a8e1ba4e330569e32f057e33372ae556463212fb4cd3/click-8.5.0-py3-none-any.whl",
+          "revision": "6c0d534c5f134586a8e1ba4e330569e32f057e33372ae556463212fb4cd3",
+          "sha256": "255bc9599cf7748b4b1a446ccc735421bd08a2ae529a8b88597d3de5664ee360",
+          "size": 125251,
+          "name": "click",
+          "version": "8.5.0"
+        },
+        {
+          "path": "wheelhouse/filelock-4.2.10-py3-none-any.whl",
+          "url": "https://files.pythonhosted.org/packages/ef/90/5d0096a325aa0f83ba7a3968bfb485b67e32c947bdf9cd0fcb4b485be718/filelock-4.2.10-py3-none-any.whl",
+          "revision": "5d0096a325aa0f83ba7a3968bfb485b67e32c947bdf9cd0fcb4b485be718",
+          "sha256": "9479aaeb4db20b5a53e3da28493edd24720b66b8a0b84030aa56ccdf243d6857",
+          "size": 218040,
+          "name": "filelock",
+          "version": "4.2.10"
+        },
+        {
+          "path": "wheelhouse/flatbuffers-25.12.19-py2.py3-none-any.whl",
+          "url": "https://files.pythonhosted.org/packages/e8/2d/d2a548598be01649e2d46231d151a6c56d10b964d94043a335ae56ea2d92/flatbuffers-25.12.19-py2.py3-none-any.whl",
+          "revision": "d2a548598be01649e2d46231d151a6c56d10b964d94043a335ae56ea2d92",
+          "sha256": "7634f50c427838bb021c2d66a3d1168e9d199b0607e6329399f04846d42e20b4",
+          "size": 26661,
+          "name": "flatbuffers",
+          "version": "25.12.19"
+        },
+        {
+          "path": "wheelhouse/fsspec-2026.9.0-py3-none-any.whl",
+          "url": "https://files.pythonhosted.org/packages/6c/c0/a98505f18594f1bce828bb159cec0fcf9860562f1a2c85913409fc8f3d9e/fsspec-2026.9.0-py3-none-any.whl",
+          "revision": "a98505f18594f1bce828bb159cec0fcf9860562f1a2c85913409fc8f3d9e",
+          "sha256": "8dd6e646e99ea382bd85f97a45e6b526a442d79423a7dc673f1e2756d05fcb5f",
+          "size": 221738,
+          "name": "fsspec",
+          "version": "2026.9.0"
+        },
+        {
+          "path": "wheelhouse/h11-0.16.0-py3-none-any.whl",
+          "url": "https://files.pythonhosted.org/packages/04/4b/29cac41a4d98d144bf5f6d33995617b185d14b22401f75ca86f384e87ff1/h11-0.16.0-py3-none-any.whl",
+          "revision": "29cac41a4d98d144bf5f6d33995617b185d14b22401f75ca86f384e87ff1",
+          "sha256": "63cf8bbe7522de3bf65932fda1d9c2772064ffb3dae62d55932da54b31cb6c86",
+          "size": 37515,
+          "name": "h11",
+          "version": "0.16.0"
+        },
+        {
+          "path": "wheelhouse/hf_xet-1.8.0-cp38-abi3-manylinux2014_x86_64.manylinux_2_17_x86_64.whl",
+          "url": "https://files.pythonhosted.org/packages/f8/1e/1e8ecc05ef034e9a95c18ed32d2ec07905a7cd2ca611a9d88e25ee1f4850/hf_xet-1.8.0-cp38-abi3-manylinux2014_x86_64.manylinux_2_17_x86_64.whl",
+          "revision": "1e8ecc05ef034e9a95c18ed32d2ec07905a7cd2ca611a9d88e25ee1f4850",
+          "sha256": "29dab7c904cd1914a0439c6e1306c12c7497c8bd32290fbe563ebf51ca4b6d6d",
+          "size": 4292483,
+          "name": "hf-xet",
+          "version": "1.8.0"
+        },
+        {
+          "path": "wheelhouse/httpcore-1.0.9-py3-none-any.whl",
+          "url": "https://files.pythonhosted.org/packages/7e/f5/f66802a942d491edb555dd61e3a9961140fd64c90bce1eafd741609d334d/httpcore-1.0.9-py3-none-any.whl",
+          "revision": "f66802a942d491edb555dd61e3a9961140fd64c90bce1eafd741609d334d",
+          "sha256": "2d400746a40668fc9dec9810239072b40b4484b640a8c38fd654a024c7a1bf55",
+          "size": 78784,
+          "name": "httpcore",
+          "version": "1.0.9"
+        },
+        {
+          "path": "wheelhouse/httpcore2-2.16.2-py3-none-any.whl",
+          "url": "https://files.pythonhosted.org/packages/2a/e8/009c347feac27f8960605aa98d55ed263b5870dd4fd80b82fd1d00d5716c/httpcore2-2.16.2-py3-none-any.whl",
+          "revision": "009c347feac27f8960605aa98d55ed263b5870dd4fd80b82fd1d00d5716c",
+          "sha256": "16051ae2a42f776007543f32de9349a317b23d2cbb4e1456b4bac0e88b87419a",
+          "size": 85551,
+          "name": "httpcore2",
+          "version": "2.16.2"
+        },
+        {
+          "path": "wheelhouse/httpx-0.28.1-py3-none-any.whl",
+          "url": "https://files.pythonhosted.org/packages/2a/39/e50c7c3a983047577ee07d2a9e53faf5a69493943ec3f6a384bdc792deb2/httpx-0.28.1-py3-none-any.whl",
+          "revision": "e50c7c3a983047577ee07d2a9e53faf5a69493943ec3f6a384bdc792deb2",
+          "sha256": "d909fcccc110f8c7faf814ca82a9a4d816bc5a6dbfea25d6591d6985b8ba59ad",
+          "size": 73517,
+          "name": "httpx",
+          "version": "0.28.1"
+        },
+        {
+          "path": "wheelhouse/httpx2-2.16.2-py3-none-any.whl",
+          "url": "https://files.pythonhosted.org/packages/77/de/8c4306a3d6aa2495111986addf33a9e561eff4c47552e4c4b9251160d0ad/httpx2-2.16.2-py3-none-any.whl",
+          "revision": "8c4306a3d6aa2495111986addf33a9e561eff4c47552e4c4b9251160d0ad",
+          "sha256": "f05c13aade4c45dbf1c9060647a1058f0acad62398fad96e741269edb33d46f5",
+          "size": 97893,
+          "name": "httpx2",
+          "version": "2.16.2"
+        },
+        {
+          "path": "wheelhouse/huggingface_hub-2.4.0-py3-none-any.whl",
+          "url": "https://files.pythonhosted.org/packages/d4/55/ff47f1b082ecf5f43f4bc1e3b932d68eead171dabbbd1a92666c686301d7/huggingface_hub-2.4.0-py3-none-any.whl",
+          "revision": "ff47f1b082ecf5f43f4bc1e3b932d68eead171dabbbd1a92666c686301d7",
+          "sha256": "42ecfd93ede47bdd333daebbf66a32d7bfe2e18752754fe4d2d4f98a0179d801",
+          "size": 857021,
+          "name": "huggingface-hub",
+          "version": "2.4.0"
+        },
+        {
+          "path": "wheelhouse/idna-3.18-py3-none-any.whl",
+          "url": "https://files.pythonhosted.org/packages/1e/5e/d4e9f1a599fb8e573b7b87160658329fbf28d19eac2718f51fc3def3aa5a/idna-3.18-py3-none-any.whl",
+          "revision": "d4e9f1a599fb8e573b7b87160658329fbf28d19eac2718f51fc3def3aa5a",
+          "sha256": "7f952cbe720b688055e3f87de14f5c3e5fdaa8bc3928985c4077ca689de849a2",
+          "size": 65455,
+          "name": "idna",
+          "version": "3.18"
+        },
+        {
+          "path": "wheelhouse/markdown_it_py-4.2.0-py3-none-any.whl",
+          "url": "https://files.pythonhosted.org/packages/b3/81/4da04ced5a082363ecfa159c010d200ecbd959ae410c10c0264a38cac0f5/markdown_it_py-4.2.0-py3-none-any.whl",
+          "revision": "4da04ced5a082363ecfa159c010d200ecbd959ae410c10c0264a38cac0f5",
+          "sha256": "9f7ebbcd14fe59494226453aed97c1070d83f8d24b6fc3a3bcf9a38092641c4a",
+          "size": 91687,
+          "name": "markdown-it-py",
+          "version": "4.2.0"
+        },
+        {
+          "path": "wheelhouse/mdurl-0.1.2-py3-none-any.whl",
+          "url": "https://files.pythonhosted.org/packages/b3/38/89ba8ad64ae25be8de66a6d463314cf1eb366222074cfda9ee839c56a4b4/mdurl-0.1.2-py3-none-any.whl",
+          "revision": "89ba8ad64ae25be8de66a6d463314cf1eb366222074cfda9ee839c56a4b4",
+          "sha256": "84008a41e51615a49fc9966191ff91509e3c40b939176e643fd50a5c2196b8f8",
+          "size": 9979,
+          "name": "mdurl",
+          "version": "0.1.2"
+        },
+        {
+          "path": "wheelhouse/ml_dtypes-0.7.0-cp313-cp313-manylinux_2_27_x86_64.manylinux_2_28_x86_64.whl",
+          "url": "https://files.pythonhosted.org/packages/dd/9c/7e9eea3d4ef6739b34f3038b910ea42c8655e4eea372d15d7a5601fc1bc6/ml_dtypes-0.7.0-cp313-cp313-manylinux_2_27_x86_64.manylinux_2_28_x86_64.whl",
+          "revision": "7e9eea3d4ef6739b34f3038b910ea42c8655e4eea372d15d7a5601fc1bc6",
+          "sha256": "5fb56999e1a03f47af5583af4089e00d04b68f87d4fadd659a5927ecd7687c3d",
+          "size": 463634,
+          "name": "ml-dtypes",
+          "version": "0.7.0"
+        },
+        {
+          "path": "wheelhouse/numpy-2.5.5-cp313-cp313-manylinux_2_27_x86_64.manylinux_2_28_x86_64.whl",
+          "url": "https://files.pythonhosted.org/packages/40/d6/68dd5a83914bbcaf32b3165993f7955979916708cb0156d1e28231e18803/numpy-2.5.5-cp313-cp313-manylinux_2_27_x86_64.manylinux_2_28_x86_64.whl",
+          "revision": "68dd5a83914bbcaf32b3165993f7955979916708cb0156d1e28231e18803",
+          "sha256": "824025655df929268bfe6b47ed91a00d14209a6f760847cf150be446829e1ce4",
+          "size": 15713899,
+          "name": "numpy",
+          "version": "2.5.5"
+        },
+        {
+          "path": "wheelhouse/onnx-1.23.2-cp312-abi3-manylinux_2_27_x86_64.manylinux_2_28_x86_64.whl",
+          "url": "https://files.pythonhosted.org/packages/87/56/21509a657f9a73ab0ca307d325043f49ca6c4ff6bf79edeb9e159190d44d/onnx-1.23.2-cp312-abi3-manylinux_2_27_x86_64.manylinux_2_28_x86_64.whl",
+          "revision": "21509a657f9a73ab0ca307d325043f49ca6c4ff6bf79edeb9e159190d44d",
+          "sha256": "7abf381d278f31ac62487fddedc9dd42da842dce94d5d43536836ee3efdf4a2b",
+          "size": 8881633,
+          "name": "onnx",
+          "version": "1.23.2"
+        },
+        {
+          "path": "wheelhouse/onnxruntime-1.32.0-cp313-cp313-manylinux_2_28_x86_64.whl",
+          "url": "https://files.pythonhosted.org/packages/92/74/1f7c51522822e93aa91f633ebcd75688e2deebeca5901b2e6da8a8c5ad7c/onnxruntime-1.32.0-cp313-cp313-manylinux_2_28_x86_64.whl",
+          "revision": "1f7c51522822e93aa91f633ebcd75688e2deebeca5901b2e6da8a8c5ad7c",
+          "sha256": "02ea12a28c069ea8510093d95a7f6ff8126bfd9fc5c0d3381c03b80fb2b424ba",
+          "size": 27780404,
+          "name": "onnxruntime",
+          "version": "1.32.0"
+        },
+        {
+          "path": "wheelhouse/packaging-26.3-py3-none-any.whl",
+          "url": "https://files.pythonhosted.org/packages/63/34/ba1c580383c9eada3711951fef0795c80b829a078d72188184bcab9dd527/packaging-26.3-py3-none-any.whl",
+          "revision": "ba1c580383c9eada3711951fef0795c80b829a078d72188184bcab9dd527",
+          "sha256": "d7193f7c8e4e93f444fde0262bf90af30e16fa0ad0ad44cb553c87339b23cd1c",
+          "size": 129956,
+          "name": "packaging",
+          "version": "26.3"
+        },
+        {
+          "path": "wheelhouse/protobuf-7.36.2-cp310-abi3-manylinux2014_x86_64.whl",
+          "url": "https://files.pythonhosted.org/packages/db/f3/3996583dd2906297a637af12114deddf7658af6e683fedb83be061983fb5/protobuf-7.36.2-cp310-abi3-manylinux2014_x86_64.whl",
+          "revision": "3996583dd2906297a637af12114deddf7658af6e683fedb83be061983fb5",
+          "sha256": "89f23aa53c24553a2416fd4fd1ec06f74fa42b14b546d8883128813f775bbfd2",
+          "size": 343223,
+          "name": "protobuf",
+          "version": "7.36.2"
+        },
+        {
+          "path": "wheelhouse/pydantic-2.14.3-py3-none-any.whl",
+          "url": "https://files.pythonhosted.org/packages/72/b8/b864503789ef5c58597d2a7b4adbee62c26440ab1e682581fc6838df8947/pydantic-2.14.3-py3-none-any.whl",
+          "revision": "b864503789ef5c58597d2a7b4adbee62c26440ab1e682581fc6838df8947",
+          "sha256": "3f7b347782ab7e4cf4c798496ae3a82787d9f21ec12676a9c564355eeef8daa8",
+          "size": 494071,
+          "name": "pydantic",
+          "version": "2.14.3"
+        },
+        {
+          "path": "wheelhouse/pydantic_core-2.50.4-cp313-cp313-manylinux2014_x86_64.manylinux_2_17_x86_64.whl",
+          "url": "https://files.pythonhosted.org/packages/2b/c0/1c8f2c8f1b03d3fe2fdd7962df8f5a744fe48c90b4c49615e4eb77d04141/pydantic_core-2.50.4-cp313-cp313-manylinux2014_x86_64.manylinux_2_17_x86_64.whl",
+          "revision": "1c8f2c8f1b03d3fe2fdd7962df8f5a744fe48c90b4c49615e4eb77d04141",
+          "sha256": "fb2bb5b557080da398b866408117d98fe9731a12334afd0cdff221b458cdc5dc",
+          "size": 2260946,
+          "name": "pydantic-core",
+          "version": "2.50.4"
+        },
+        {
+          "path": "wheelhouse/pygments-2.20.0-py3-none-any.whl",
+          "url": "https://files.pythonhosted.org/packages/f4/7e/a72dd26f3b0f4f2bf1dd8923c85f7ceb43172af56d63c7383eb62b332364/pygments-2.20.0-py3-none-any.whl",
+          "revision": "a72dd26f3b0f4f2bf1dd8923c85f7ceb43172af56d63c7383eb62b332364",
+          "sha256": "81a9e26dd42fd28a23a2d169d86d7ac03b46e2f8b59ed4698fb4785f946d0176",
+          "size": 1231151,
+          "name": "pygments",
+          "version": "2.20.0"
+        },
+        {
+          "path": "wheelhouse/pyyaml-6.0.3-cp313-cp313-manylinux2014_x86_64.manylinux_2_17_x86_64.manylinux_2_28_x86_64.whl",
+          "url": "https://files.pythonhosted.org/packages/74/27/e5b8f34d02d9995b80abcef563ea1f8b56d20134d8f4e5e81733b1feceb2/pyyaml-6.0.3-cp313-cp313-manylinux2014_x86_64.manylinux_2_17_x86_64.manylinux_2_28_x86_64.whl",
+          "revision": "e5b8f34d02d9995b80abcef563ea1f8b56d20134d8f4e5e81733b1feceb2",
+          "sha256": "0f29edc409a6392443abf94b9cf89ce99889a1dd5376d94316ae5145dfedd5d6",
+          "size": 801626,
+          "name": "pyyaml",
+          "version": "6.0.3"
+        },
+        {
+          "path": "wheelhouse/rich-15.0.0-py3-none-any.whl",
+          "url": "https://files.pythonhosted.org/packages/82/3b/64d4899d73f91ba49a8c18a8ff3f0ea8f1c1d75481760df8c68ef5235bf5/rich-15.0.0-py3-none-any.whl",
+          "revision": "64d4899d73f91ba49a8c18a8ff3f0ea8f1c1d75481760df8c68ef5235bf5",
+          "sha256": "33bd4ef74232fb73fe9279a257718407f169c09b78a87ad3d296f548e27de0bb",
+          "size": 310654,
+          "name": "rich",
+          "version": "15.0.0"
+        },
+        {
+          "path": "wheelhouse/shellingham-1.5.4-py2.py3-none-any.whl",
+          "url": "https://files.pythonhosted.org/packages/e0/f9/0595336914c5619e5f28a1fb793285925a8cd4b432c9da0a987836c7f822/shellingham-1.5.4-py2.py3-none-any.whl",
+          "revision": "0595336914c5619e5f28a1fb793285925a8cd4b432c9da0a987836c7f822",
+          "sha256": "7ecfff8f2fd72616f7481040475a65b2bf8af90a56c89140852d1120324e8686",
+          "size": 9755,
+          "name": "shellingham",
+          "version": "1.5.4"
+        },
+        {
+          "path": "wheelhouse/tokenizers-0.23.3-cp310-abi3-manylinux_2_17_x86_64.manylinux2014_x86_64.whl",
+          "url": "https://files.pythonhosted.org/packages/3a/40/6706b82693715581457c6d5423eaa7faae576bb0526c5738a57085eb4449/tokenizers-0.23.3-cp310-abi3-manylinux_2_17_x86_64.manylinux2014_x86_64.whl",
+          "revision": "6706b82693715581457c6d5423eaa7faae576bb0526c5738a57085eb4449",
+          "sha256": "376851d22bcf9d650a5c3090bb83e6cf9e895fbf0595369fa4cd43c1f69b5f87",
+          "size": 3396193,
+          "name": "tokenizers",
+          "version": "0.23.3"
+        },
+        {
+          "path": "wheelhouse/tqdm-4.70.1-py3-none-any.whl",
+          "url": "https://files.pythonhosted.org/packages/a7/03/921a3d3c75785aca9ebfbfcabfbc3a1be12e2ab5265deb026d55a5a3f83e/tqdm-4.70.1-py3-none-any.whl",
+          "revision": "921a3d3c75785aca9ebfbfcabfbc3a1be12e2ab5265deb026d55a5a3f83e",
+          "sha256": "c293e525e6fef9c20e8728fd4612df02a0aa31bb5fe91ecd93e123b1b7bffa73",
+          "size": 80199,
+          "name": "tqdm",
+          "version": "4.70.1"
+        },
+        {
+          "path": "wheelhouse/truststore-0.10.5-py3-none-any.whl",
+          "url": "https://files.pythonhosted.org/packages/51/e9/3a7820be2bb0fe53b6bc9c3be26d3d1158004e4c3ab953aa6840b955b1e9/truststore-0.10.5-py3-none-any.whl",
+          "revision": "3a7820be2bb0fe53b6bc9c3be26d3d1158004e4c3ab953aa6840b955b1e9",
+          "sha256": "9aaaedaefaf06d8b206278cf8b5012bc897f485a874503501e12d776df78951c",
+          "size": 19017,
+          "name": "truststore",
+          "version": "0.10.5"
+        },
+        {
+          "path": "wheelhouse/typer-0.28.0-py3-none-any.whl",
+          "url": "https://files.pythonhosted.org/packages/19/98/8ef60c7cd773dbab9d276a4c7bff505913a25b61acd8a9ef01ceeb70f554/typer-0.28.0-py3-none-any.whl",
+          "revision": "8ef60c7cd773dbab9d276a4c7bff505913a25b61acd8a9ef01ceeb70f554",
+          "sha256": "afd18929180b706c5e9a239f53c3c8136903553c0c2d460598bbaa924191d4ab",
+          "size": 123253,
+          "name": "typer",
+          "version": "0.28.0"
+        },
+        {
+          "path": "wheelhouse/typing_extensions-4.16.0-py3-none-any.whl",
+          "url": "https://files.pythonhosted.org/packages/49/d3/b8441a820a491ddfc024b0b0cf0393375b75ea13866d9c66727e54c2fc80/typing_extensions-4.16.0-py3-none-any.whl",
+          "revision": "b8441a820a491ddfc024b0b0cf0393375b75ea13866d9c66727e54c2fc80",
+          "sha256": "481caa481374e813c1b176ada14e97f1f67a4539ce9cfeb3f350d78d6370c2e8",
+          "size": 45571,
+          "name": "typing-extensions",
+          "version": "4.16.0"
+        },
+        {
+          "path": "wheelhouse/typing_inspection-0.4.4-py3-none-any.whl",
+          "url": "https://files.pythonhosted.org/packages/67/81/4add07e5172b7ac40d8ed5ff580409a7801a4fe26d529bdd915401dabfbe/typing_inspection-0.4.4-py3-none-any.whl",
+          "revision": "4add07e5172b7ac40d8ed5ff580409a7801a4fe26d529bdd915401dabfbe",
+          "sha256": "65b8397ba37ccbce054456aaccddfc91e6e3083c92824df348d96ca832f3f147",
+          "size": 14750,
+          "name": "typing-inspection",
+          "version": "0.4.4"
+        }
+      ]
+    },
+    {
+      "system": "Linux",
+      "machine": "x86_64",
+      "python_version": "3.14",
+      "packages": [
+        {
+          "path": "wheelhouse/annotated_doc-0.0.4-py3-none-any.whl",
+          "url": "https://files.pythonhosted.org/packages/1e/d3/26bf1008eb3d2daa8ef4cacc7f3bfdc11818d111f7e2d0201bc6e3b49d45/annotated_doc-0.0.4-py3-none-any.whl",
+          "revision": "26bf1008eb3d2daa8ef4cacc7f3bfdc11818d111f7e2d0201bc6e3b49d45",
+          "sha256": "571ac1dc6991c450b25a9c2d84a3705e2ae7a53467b5d111c24fa8baabbed320",
+          "size": 5303,
+          "name": "annotated-doc",
+          "version": "0.0.4"
+        },
+        {
+          "path": "wheelhouse/annotated_types-0.7.0-py3-none-any.whl",
+          "url": "https://files.pythonhosted.org/packages/78/b6/6307fbef88d9b5ee7421e68d78a9f162e0da4900bc5f5793f6d3d0e34fb8/annotated_types-0.7.0-py3-none-any.whl",
+          "revision": "6307fbef88d9b5ee7421e68d78a9f162e0da4900bc5f5793f6d3d0e34fb8",
+          "sha256": "1f02e8b43a8fbbc3f3e0d4f0f4bfc8131bcb4eebe8849b8e5c773f3a1c582a53",
+          "size": 13643,
+          "name": "annotated-types",
+          "version": "0.7.0"
+        },
+        {
+          "path": "wheelhouse/anyio-4.15.1-py3-none-any.whl",
+          "url": "https://files.pythonhosted.org/packages/12/b8/4bd346e22b28902df4d651910f5242c28d84e4a5c2435ca5c3f797ed7e2e/anyio-4.15.1-py3-none-any.whl",
+          "revision": "4bd346e22b28902df4d651910f5242c28d84e4a5c2435ca5c3f797ed7e2e",
+          "sha256": "6152fdbbf9a77fdec97731721bebf7c4c44f7c29b424b0065826173efc7ed101",
+          "size": 132079,
+          "name": "anyio",
+          "version": "4.15.1"
+        },
+        {
+          "path": "wheelhouse/certifi-2026.10.19-py3-none-any.whl",
+          "url": "https://files.pythonhosted.org/packages/c4/51/29046e48f693c54e5b7412216d447a1d8362c9653148d98c02cdf65fa733/certifi-2026.10.19-py3-none-any.whl",
+          "revision": "29046e48f693c54e5b7412216d447a1d8362c9653148d98c02cdf65fa733",
+          "sha256": "42d35340cc5b9ba78e818ddbff0c5b1c2b779de448a340fd1b989f5fa8670e1b",
+          "size": 136464,
+          "name": "certifi",
+          "version": "2026.10.19"
+        },
+        {
+          "path": "wheelhouse/click-8.5.0-py3-none-any.whl",
+          "url": "https://files.pythonhosted.org/packages/58/50/6c0d534c5f134586a8e1ba4e330569e32f057e33372ae556463212fb4cd3/click-8.5.0-py3-none-any.whl",
+          "revision": "6c0d534c5f134586a8e1ba4e330569e32f057e33372ae556463212fb4cd3",
+          "sha256": "255bc9599cf7748b4b1a446ccc735421bd08a2ae529a8b88597d3de5664ee360",
+          "size": 125251,
+          "name": "click",
+          "version": "8.5.0"
+        },
+        {
+          "path": "wheelhouse/filelock-4.2.10-py3-none-any.whl",
+          "url": "https://files.pythonhosted.org/packages/ef/90/5d0096a325aa0f83ba7a3968bfb485b67e32c947bdf9cd0fcb4b485be718/filelock-4.2.10-py3-none-any.whl",
+          "revision": "5d0096a325aa0f83ba7a3968bfb485b67e32c947bdf9cd0fcb4b485be718",
+          "sha256": "9479aaeb4db20b5a53e3da28493edd24720b66b8a0b84030aa56ccdf243d6857",
+          "size": 218040,
+          "name": "filelock",
+          "version": "4.2.10"
+        },
+        {
+          "path": "wheelhouse/flatbuffers-25.12.19-py2.py3-none-any.whl",
+          "url": "https://files.pythonhosted.org/packages/e8/2d/d2a548598be01649e2d46231d151a6c56d10b964d94043a335ae56ea2d92/flatbuffers-25.12.19-py2.py3-none-any.whl",
+          "revision": "d2a548598be01649e2d46231d151a6c56d10b964d94043a335ae56ea2d92",
+          "sha256": "7634f50c427838bb021c2d66a3d1168e9d199b0607e6329399f04846d42e20b4",
+          "size": 26661,
+          "name": "flatbuffers",
+          "version": "25.12.19"
+        },
+        {
+          "path": "wheelhouse/fsspec-2026.9.0-py3-none-any.whl",
+          "url": "https://files.pythonhosted.org/packages/6c/c0/a98505f18594f1bce828bb159cec0fcf9860562f1a2c85913409fc8f3d9e/fsspec-2026.9.0-py3-none-any.whl",
+          "revision": "a98505f18594f1bce828bb159cec0fcf9860562f1a2c85913409fc8f3d9e",
+          "sha256": "8dd6e646e99ea382bd85f97a45e6b526a442d79423a7dc673f1e2756d05fcb5f",
+          "size": 221738,
+          "name": "fsspec",
+          "version": "2026.9.0"
+        },
+        {
+          "path": "wheelhouse/h11-0.16.0-py3-none-any.whl",
+          "url": "https://files.pythonhosted.org/packages/04/4b/29cac41a4d98d144bf5f6d33995617b185d14b22401f75ca86f384e87ff1/h11-0.16.0-py3-none-any.whl",
+          "revision": "29cac41a4d98d144bf5f6d33995617b185d14b22401f75ca86f384e87ff1",
+          "sha256": "63cf8bbe7522de3bf65932fda1d9c2772064ffb3dae62d55932da54b31cb6c86",
+          "size": 37515,
+          "name": "h11",
+          "version": "0.16.0"
+        },
+        {
+          "path": "wheelhouse/hf_xet-1.8.0-cp38-abi3-manylinux2014_x86_64.manylinux_2_17_x86_64.whl",
+          "url": "https://files.pythonhosted.org/packages/f8/1e/1e8ecc05ef034e9a95c18ed32d2ec07905a7cd2ca611a9d88e25ee1f4850/hf_xet-1.8.0-cp38-abi3-manylinux2014_x86_64.manylinux_2_17_x86_64.whl",
+          "revision": "1e8ecc05ef034e9a95c18ed32d2ec07905a7cd2ca611a9d88e25ee1f4850",
+          "sha256": "29dab7c904cd1914a0439c6e1306c12c7497c8bd32290fbe563ebf51ca4b6d6d",
+          "size": 4292483,
+          "name": "hf-xet",
+          "version": "1.8.0"
+        },
+        {
+          "path": "wheelhouse/httpcore-1.0.9-py3-none-any.whl",
+          "url": "https://files.pythonhosted.org/packages/7e/f5/f66802a942d491edb555dd61e3a9961140fd64c90bce1eafd741609d334d/httpcore-1.0.9-py3-none-any.whl",
+          "revision": "f66802a942d491edb555dd61e3a9961140fd64c90bce1eafd741609d334d",
+          "sha256": "2d400746a40668fc9dec9810239072b40b4484b640a8c38fd654a024c7a1bf55",
+          "size": 78784,
+          "name": "httpcore",
+          "version": "1.0.9"
+        },
+        {
+          "path": "wheelhouse/httpcore2-2.16.2-py3-none-any.whl",
+          "url": "https://files.pythonhosted.org/packages/2a/e8/009c347feac27f8960605aa98d55ed263b5870dd4fd80b82fd1d00d5716c/httpcore2-2.16.2-py3-none-any.whl",
+          "revision": "009c347feac27f8960605aa98d55ed263b5870dd4fd80b82fd1d00d5716c",
+          "sha256": "16051ae2a42f776007543f32de9349a317b23d2cbb4e1456b4bac0e88b87419a",
+          "size": 85551,
+          "name": "httpcore2",
+          "version": "2.16.2"
+        },
+        {
+          "path": "wheelhouse/httpx-0.28.1-py3-none-any.whl",
+          "url": "https://files.pythonhosted.org/packages/2a/39/e50c7c3a983047577ee07d2a9e53faf5a69493943ec3f6a384bdc792deb2/httpx-0.28.1-py3-none-any.whl",
+          "revision": "e50c7c3a983047577ee07d2a9e53faf5a69493943ec3f6a384bdc792deb2",
+          "sha256": "d909fcccc110f8c7faf814ca82a9a4d816bc5a6dbfea25d6591d6985b8ba59ad",
+          "size": 73517,
+          "name": "httpx",
+          "version": "0.28.1"
+        },
+        {
+          "path": "wheelhouse/httpx2-2.16.2-py3-none-any.whl",
+          "url": "https://files.pythonhosted.org/packages/77/de/8c4306a3d6aa2495111986addf33a9e561eff4c47552e4c4b9251160d0ad/httpx2-2.16.2-py3-none-any.whl",
+          "revision": "8c4306a3d6aa2495111986addf33a9e561eff4c47552e4c4b9251160d0ad",
+          "sha256": "f05c13aade4c45dbf1c9060647a1058f0acad62398fad96e741269edb33d46f5",
+          "size": 97893,
+          "name": "httpx2",
+          "version": "2.16.2"
+        },
+        {
+          "path": "wheelhouse/huggingface_hub-2.4.0-py3-none-any.whl",
+          "url": "https://files.pythonhosted.org/packages/d4/55/ff47f1b082ecf5f43f4bc1e3b932d68eead171dabbbd1a92666c686301d7/huggingface_hub-2.4.0-py3-none-any.whl",
+          "revision": "ff47f1b082ecf5f43f4bc1e3b932d68eead171dabbbd1a92666c686301d7",
+          "sha256": "42ecfd93ede47bdd333daebbf66a32d7bfe2e18752754fe4d2d4f98a0179d801",
+          "size": 857021,
+          "name": "huggingface-hub",
+          "version": "2.4.0"
+        },
+        {
+          "path": "wheelhouse/idna-3.18-py3-none-any.whl",
+          "url": "https://files.pythonhosted.org/packages/1e/5e/d4e9f1a599fb8e573b7b87160658329fbf28d19eac2718f51fc3def3aa5a/idna-3.18-py3-none-any.whl",
+          "revision": "d4e9f1a599fb8e573b7b87160658329fbf28d19eac2718f51fc3def3aa5a",
+          "sha256": "7f952cbe720b688055e3f87de14f5c3e5fdaa8bc3928985c4077ca689de849a2",
+          "size": 65455,
+          "name": "idna",
+          "version": "3.18"
+        },
+        {
+          "path": "wheelhouse/markdown_it_py-4.2.0-py3-none-any.whl",
+          "url": "https://files.pythonhosted.org/packages/b3/81/4da04ced5a082363ecfa159c010d200ecbd959ae410c10c0264a38cac0f5/markdown_it_py-4.2.0-py3-none-any.whl",
+          "revision": "4da04ced5a082363ecfa159c010d200ecbd959ae410c10c0264a38cac0f5",
+          "sha256": "9f7ebbcd14fe59494226453aed97c1070d83f8d24b6fc3a3bcf9a38092641c4a",
+          "size": 91687,
+          "name": "markdown-it-py",
+          "version": "4.2.0"
+        },
+        {
+          "path": "wheelhouse/mdurl-0.1.2-py3-none-any.whl",
+          "url": "https://files.pythonhosted.org/packages/b3/38/89ba8ad64ae25be8de66a6d463314cf1eb366222074cfda9ee839c56a4b4/mdurl-0.1.2-py3-none-any.whl",
+          "revision": "89ba8ad64ae25be8de66a6d463314cf1eb366222074cfda9ee839c56a4b4",
+          "sha256": "84008a41e51615a49fc9966191ff91509e3c40b939176e643fd50a5c2196b8f8",
+          "size": 9979,
+          "name": "mdurl",
+          "version": "0.1.2"
+        },
+        {
+          "path": "wheelhouse/ml_dtypes-0.7.0-cp314-cp314-manylinux_2_27_x86_64.manylinux_2_28_x86_64.whl",
+          "url": "https://files.pythonhosted.org/packages/25/d0/6e0cd52b806a81933e5628834c105147a59f8836e89fe45a29f34d88dca3/ml_dtypes-0.7.0-cp314-cp314-manylinux_2_27_x86_64.manylinux_2_28_x86_64.whl",
+          "revision": "6e0cd52b806a81933e5628834c105147a59f8836e89fe45a29f34d88dca3",
+          "sha256": "d0e87fdd2d380fa32f45e117687070b0e312b9f9a431bb0555edcd3a7821cb1d",
+          "size": 465164,
+          "name": "ml-dtypes",
+          "version": "0.7.0"
+        },
+        {
+          "path": "wheelhouse/numpy-2.5.5-cp314-cp314-manylinux_2_27_x86_64.manylinux_2_28_x86_64.whl",
+          "url": "https://files.pythonhosted.org/packages/a4/1f/fcdce1061fba2bfb2e9bfda01fbd8132d5f7522a4f7c8e2b2f629d54ee38/numpy-2.5.5-cp314-cp314-manylinux_2_27_x86_64.manylinux_2_28_x86_64.whl",
+          "revision": "fcdce1061fba2bfb2e9bfda01fbd8132d5f7522a4f7c8e2b2f629d54ee38",
+          "sha256": "c48960d420e90cf305cb1fde0d4e6082cc90512cda87a9acf0b6e04e91cf4abe",
+          "size": 15718051,
+          "name": "numpy",
+          "version": "2.5.5"
+        },
+        {
+          "path": "wheelhouse/onnx-1.23.2-cp312-abi3-manylinux_2_27_x86_64.manylinux_2_28_x86_64.whl",
+          "url": "https://files.pythonhosted.org/packages/87/56/21509a657f9a73ab0ca307d325043f49ca6c4ff6bf79edeb9e159190d44d/onnx-1.23.2-cp312-abi3-manylinux_2_27_x86_64.manylinux_2_28_x86_64.whl",
+          "revision": "21509a657f9a73ab0ca307d325043f49ca6c4ff6bf79edeb9e159190d44d",
+          "sha256": "7abf381d278f31ac62487fddedc9dd42da842dce94d5d43536836ee3efdf4a2b",
+          "size": 8881633,
+          "name": "onnx",
+          "version": "1.23.2"
+        },
+        {
+          "path": "wheelhouse/onnxruntime-1.32.0-cp314-cp314-manylinux_2_28_x86_64.whl",
+          "url": "https://files.pythonhosted.org/packages/94/b5/cd55e7f1dfcf2e5fbf3a6915a8c6b4cf81df091e81de2db40e58357ffba4/onnxruntime-1.32.0-cp314-cp314-manylinux_2_28_x86_64.whl",
+          "revision": "cd55e7f1dfcf2e5fbf3a6915a8c6b4cf81df091e81de2db40e58357ffba4",
+          "sha256": "48b878f9551d465aa79ee94ecaf49a1f6b5d27f2975efa775ded374db14d0af1",
+          "size": 27780528,
+          "name": "onnxruntime",
+          "version": "1.32.0"
+        },
+        {
+          "path": "wheelhouse/packaging-26.3-py3-none-any.whl",
+          "url": "https://files.pythonhosted.org/packages/63/34/ba1c580383c9eada3711951fef0795c80b829a078d72188184bcab9dd527/packaging-26.3-py3-none-any.whl",
+          "revision": "ba1c580383c9eada3711951fef0795c80b829a078d72188184bcab9dd527",
+          "sha256": "d7193f7c8e4e93f444fde0262bf90af30e16fa0ad0ad44cb553c87339b23cd1c",
+          "size": 129956,
+          "name": "packaging",
+          "version": "26.3"
+        },
+        {
+          "path": "wheelhouse/protobuf-7.36.2-cp310-abi3-manylinux2014_x86_64.whl",
+          "url": "https://files.pythonhosted.org/packages/db/f3/3996583dd2906297a637af12114deddf7658af6e683fedb83be061983fb5/protobuf-7.36.2-cp310-abi3-manylinux2014_x86_64.whl",
+          "revision": "3996583dd2906297a637af12114deddf7658af6e683fedb83be061983fb5",
+          "sha256": "89f23aa53c24553a2416fd4fd1ec06f74fa42b14b546d8883128813f775bbfd2",
+          "size": 343223,
+          "name": "protobuf",
+          "version": "7.36.2"
+        },
+        {
+          "path": "wheelhouse/pydantic-2.14.3-py3-none-any.whl",
+          "url": "https://files.pythonhosted.org/packages/72/b8/b864503789ef5c58597d2a7b4adbee62c26440ab1e682581fc6838df8947/pydantic-2.14.3-py3-none-any.whl",
+          "revision": "b864503789ef5c58597d2a7b4adbee62c26440ab1e682581fc6838df8947",
+          "sha256": "3f7b347782ab7e4cf4c798496ae3a82787d9f21ec12676a9c564355eeef8daa8",
+          "size": 494071,
+          "name": "pydantic",
+          "version": "2.14.3"
+        },
+        {
+          "path": "wheelhouse/pydantic_core-2.50.4-cp314-cp314-manylinux2014_x86_64.manylinux_2_17_x86_64.whl",
+          "url": "https://files.pythonhosted.org/packages/56/9c/621ad8f88590a92a086b1168dce09369d9c5e079e2e635e6646d248af55b/pydantic_core-2.50.4-cp314-cp314-manylinux2014_x86_64.manylinux_2_17_x86_64.whl",
+          "revision": "621ad8f88590a92a086b1168dce09369d9c5e079e2e635e6646d248af55b",
+          "sha256": "f1d62fb172db35c6478c9323da34ff37d1f3d37d7d44337a9d94ba8c583e5730",
+          "size": 2265388,
+          "name": "pydantic-core",
+          "version": "2.50.4"
+        },
+        {
+          "path": "wheelhouse/pygments-2.20.0-py3-none-any.whl",
+          "url": "https://files.pythonhosted.org/packages/f4/7e/a72dd26f3b0f4f2bf1dd8923c85f7ceb43172af56d63c7383eb62b332364/pygments-2.20.0-py3-none-any.whl",
+          "revision": "a72dd26f3b0f4f2bf1dd8923c85f7ceb43172af56d63c7383eb62b332364",
+          "sha256": "81a9e26dd42fd28a23a2d169d86d7ac03b46e2f8b59ed4698fb4785f946d0176",
+          "size": 1231151,
+          "name": "pygments",
+          "version": "2.20.0"
+        },
+        {
+          "path": "wheelhouse/pyyaml-6.0.3-cp314-cp314-manylinux2014_x86_64.manylinux_2_17_x86_64.manylinux_2_28_x86_64.whl",
+          "url": "https://files.pythonhosted.org/packages/88/f9/16491d7ed2a919954993e48aa941b200f38040928474c9e85ea9e64222c3/pyyaml-6.0.3-cp314-cp314-manylinux2014_x86_64.manylinux_2_17_x86_64.manylinux_2_28_x86_64.whl",
+          "revision": "16491d7ed2a919954993e48aa941b200f38040928474c9e85ea9e64222c3",
+          "sha256": "c458b6d084f9b935061bc36216e8a69a7e293a2f1e68bf956dcd9e6cbcd143f5",
+          "size": 794175,
+          "name": "pyyaml",
+          "version": "6.0.3"
+        },
+        {
+          "path": "wheelhouse/rich-15.0.0-py3-none-any.whl",
+          "url": "https://files.pythonhosted.org/packages/82/3b/64d4899d73f91ba49a8c18a8ff3f0ea8f1c1d75481760df8c68ef5235bf5/rich-15.0.0-py3-none-any.whl",
+          "revision": "64d4899d73f91ba49a8c18a8ff3f0ea8f1c1d75481760df8c68ef5235bf5",
+          "sha256": "33bd4ef74232fb73fe9279a257718407f169c09b78a87ad3d296f548e27de0bb",
+          "size": 310654,
+          "name": "rich",
+          "version": "15.0.0"
+        },
+        {
+          "path": "wheelhouse/shellingham-1.5.4-py2.py3-none-any.whl",
+          "url": "https://files.pythonhosted.org/packages/e0/f9/0595336914c5619e5f28a1fb793285925a8cd4b432c9da0a987836c7f822/shellingham-1.5.4-py2.py3-none-any.whl",
+          "revision": "0595336914c5619e5f28a1fb793285925a8cd4b432c9da0a987836c7f822",
+          "sha256": "7ecfff8f2fd72616f7481040475a65b2bf8af90a56c89140852d1120324e8686",
+          "size": 9755,
+          "name": "shellingham",
+          "version": "1.5.4"
+        },
+        {
+          "path": "wheelhouse/tokenizers-0.23.3-cp310-abi3-manylinux_2_17_x86_64.manylinux2014_x86_64.whl",
+          "url": "https://files.pythonhosted.org/packages/3a/40/6706b82693715581457c6d5423eaa7faae576bb0526c5738a57085eb4449/tokenizers-0.23.3-cp310-abi3-manylinux_2_17_x86_64.manylinux2014_x86_64.whl",
+          "revision": "6706b82693715581457c6d5423eaa7faae576bb0526c5738a57085eb4449",
+          "sha256": "376851d22bcf9d650a5c3090bb83e6cf9e895fbf0595369fa4cd43c1f69b5f87",
+          "size": 3396193,
+          "name": "tokenizers",
+          "version": "0.23.3"
+        },
+        {
+          "path": "wheelhouse/tqdm-4.70.1-py3-none-any.whl",
+          "url": "https://files.pythonhosted.org/packages/a7/03/921a3d3c75785aca9ebfbfcabfbc3a1be12e2ab5265deb026d55a5a3f83e/tqdm-4.70.1-py3-none-any.whl",
+          "revision": "921a3d3c75785aca9ebfbfcabfbc3a1be12e2ab5265deb026d55a5a3f83e",
+          "sha256": "c293e525e6fef9c20e8728fd4612df02a0aa31bb5fe91ecd93e123b1b7bffa73",
+          "size": 80199,
+          "name": "tqdm",
+          "version": "4.70.1"
+        },
+        {
+          "path": "wheelhouse/truststore-0.10.5-py3-none-any.whl",
+          "url": "https://files.pythonhosted.org/packages/51/e9/3a7820be2bb0fe53b6bc9c3be26d3d1158004e4c3ab953aa6840b955b1e9/truststore-0.10.5-py3-none-any.whl",
+          "revision": "3a7820be2bb0fe53b6bc9c3be26d3d1158004e4c3ab953aa6840b955b1e9",
+          "sha256": "9aaaedaefaf06d8b206278cf8b5012bc897f485a874503501e12d776df78951c",
+          "size": 19017,
+          "name": "truststore",
+          "version": "0.10.5"
+        },
+        {
+          "path": "wheelhouse/typer-0.28.0-py3-none-any.whl",
+          "url": "https://files.pythonhosted.org/packages/19/98/8ef60c7cd773dbab9d276a4c7bff505913a25b61acd8a9ef01ceeb70f554/typer-0.28.0-py3-none-any.whl",
+          "revision": "8ef60c7cd773dbab9d276a4c7bff505913a25b61acd8a9ef01ceeb70f554",
+          "sha256": "afd18929180b706c5e9a239f53c3c8136903553c0c2d460598bbaa924191d4ab",
+          "size": 123253,
+          "name": "typer",
+          "version": "0.28.0"
+        },
+        {
+          "path": "wheelhouse/typing_extensions-4.16.0-py3-none-any.whl",
+          "url": "https://files.pythonhosted.org/packages/49/d3/b8441a820a491ddfc024b0b0cf0393375b75ea13866d9c66727e54c2fc80/typing_extensions-4.16.0-py3-none-any.whl",
+          "revision": "b8441a820a491ddfc024b0b0cf0393375b75ea13866d9c66727e54c2fc80",
+          "sha256": "481caa481374e813c1b176ada14e97f1f67a4539ce9cfeb3f350d78d6370c2e8",
+          "size": 45571,
+          "name": "typing-extensions",
+          "version": "4.16.0"
+        },
+        {
+          "path": "wheelhouse/typing_inspection-0.4.4-py3-none-any.whl",
+          "url": "https://files.pythonhosted.org/packages/67/81/4add07e5172b7ac40d8ed5ff580409a7801a4fe26d529bdd915401dabfbe/typing_inspection-0.4.4-py3-none-any.whl",
+          "revision": "4add07e5172b7ac40d8ed5ff580409a7801a4fe26d529bdd915401dabfbe",
+          "sha256": "65b8397ba37ccbce054456aaccddfc91e6e3083c92824df348d96ca832f3f147",
+          "size": 14750,
+          "name": "typing-inspection",
+          "version": "0.4.4"
+        }
+      ]
+    },
+    {
+      "system": "Linux",
+      "machine": "aarch64",
+      "python_version": "3.13",
+      "packages": [
+        {
+          "path": "wheelhouse/annotated_doc-0.0.4-py3-none-any.whl",
+          "url": "https://files.pythonhosted.org/packages/1e/d3/26bf1008eb3d2daa8ef4cacc7f3bfdc11818d111f7e2d0201bc6e3b49d45/annotated_doc-0.0.4-py3-none-any.whl",
+          "revision": "26bf1008eb3d2daa8ef4cacc7f3bfdc11818d111f7e2d0201bc6e3b49d45",
+          "sha256": "571ac1dc6991c450b25a9c2d84a3705e2ae7a53467b5d111c24fa8baabbed320",
+          "size": 5303,
+          "name": "annotated-doc",
+          "version": "0.0.4"
+        },
+        {
+          "path": "wheelhouse/annotated_types-0.7.0-py3-none-any.whl",
+          "url": "https://files.pythonhosted.org/packages/78/b6/6307fbef88d9b5ee7421e68d78a9f162e0da4900bc5f5793f6d3d0e34fb8/annotated_types-0.7.0-py3-none-any.whl",
+          "revision": "6307fbef88d9b5ee7421e68d78a9f162e0da4900bc5f5793f6d3d0e34fb8",
+          "sha256": "1f02e8b43a8fbbc3f3e0d4f0f4bfc8131bcb4eebe8849b8e5c773f3a1c582a53",
+          "size": 13643,
+          "name": "annotated-types",
+          "version": "0.7.0"
+        },
+        {
+          "path": "wheelhouse/anyio-4.15.1-py3-none-any.whl",
+          "url": "https://files.pythonhosted.org/packages/12/b8/4bd346e22b28902df4d651910f5242c28d84e4a5c2435ca5c3f797ed7e2e/anyio-4.15.1-py3-none-any.whl",
+          "revision": "4bd346e22b28902df4d651910f5242c28d84e4a5c2435ca5c3f797ed7e2e",
+          "sha256": "6152fdbbf9a77fdec97731721bebf7c4c44f7c29b424b0065826173efc7ed101",
+          "size": 132079,
+          "name": "anyio",
+          "version": "4.15.1"
+        },
+        {
+          "path": "wheelhouse/certifi-2026.10.19-py3-none-any.whl",
+          "url": "https://files.pythonhosted.org/packages/c4/51/29046e48f693c54e5b7412216d447a1d8362c9653148d98c02cdf65fa733/certifi-2026.10.19-py3-none-any.whl",
+          "revision": "29046e48f693c54e5b7412216d447a1d8362c9653148d98c02cdf65fa733",
+          "sha256": "42d35340cc5b9ba78e818ddbff0c5b1c2b779de448a340fd1b989f5fa8670e1b",
+          "size": 136464,
+          "name": "certifi",
+          "version": "2026.10.19"
+        },
+        {
+          "path": "wheelhouse/click-8.5.0-py3-none-any.whl",
+          "url": "https://files.pythonhosted.org/packages/58/50/6c0d534c5f134586a8e1ba4e330569e32f057e33372ae556463212fb4cd3/click-8.5.0-py3-none-any.whl",
+          "revision": "6c0d534c5f134586a8e1ba4e330569e32f057e33372ae556463212fb4cd3",
+          "sha256": "255bc9599cf7748b4b1a446ccc735421bd08a2ae529a8b88597d3de5664ee360",
+          "size": 125251,
+          "name": "click",
+          "version": "8.5.0"
+        },
+        {
+          "path": "wheelhouse/filelock-4.2.10-py3-none-any.whl",
+          "url": "https://files.pythonhosted.org/packages/ef/90/5d0096a325aa0f83ba7a3968bfb485b67e32c947bdf9cd0fcb4b485be718/filelock-4.2.10-py3-none-any.whl",
+          "revision": "5d0096a325aa0f83ba7a3968bfb485b67e32c947bdf9cd0fcb4b485be718",
+          "sha256": "9479aaeb4db20b5a53e3da28493edd24720b66b8a0b84030aa56ccdf243d6857",
+          "size": 218040,
+          "name": "filelock",
+          "version": "4.2.10"
+        },
+        {
+          "path": "wheelhouse/flatbuffers-25.12.19-py2.py3-none-any.whl",
+          "url": "https://files.pythonhosted.org/packages/e8/2d/d2a548598be01649e2d46231d151a6c56d10b964d94043a335ae56ea2d92/flatbuffers-25.12.19-py2.py3-none-any.whl",
+          "revision": "d2a548598be01649e2d46231d151a6c56d10b964d94043a335ae56ea2d92",
+          "sha256": "7634f50c427838bb021c2d66a3d1168e9d199b0607e6329399f04846d42e20b4",
+          "size": 26661,
+          "name": "flatbuffers",
+          "version": "25.12.19"
+        },
+        {
+          "path": "wheelhouse/fsspec-2026.9.0-py3-none-any.whl",
+          "url": "https://files.pythonhosted.org/packages/6c/c0/a98505f18594f1bce828bb159cec0fcf9860562f1a2c85913409fc8f3d9e/fsspec-2026.9.0-py3-none-any.whl",
+          "revision": "a98505f18594f1bce828bb159cec0fcf9860562f1a2c85913409fc8f3d9e",
+          "sha256": "8dd6e646e99ea382bd85f97a45e6b526a442d79423a7dc673f1e2756d05fcb5f",
+          "size": 221738,
+          "name": "fsspec",
+          "version": "2026.9.0"
+        },
+        {
+          "path": "wheelhouse/h11-0.16.0-py3-none-any.whl",
+          "url": "https://files.pythonhosted.org/packages/04/4b/29cac41a4d98d144bf5f6d33995617b185d14b22401f75ca86f384e87ff1/h11-0.16.0-py3-none-any.whl",
+          "revision": "29cac41a4d98d144bf5f6d33995617b185d14b22401f75ca86f384e87ff1",
+          "sha256": "63cf8bbe7522de3bf65932fda1d9c2772064ffb3dae62d55932da54b31cb6c86",
+          "size": 37515,
+          "name": "h11",
+          "version": "0.16.0"
+        },
+        {
+          "path": "wheelhouse/hf_xet-1.8.0-cp38-abi3-manylinux_2_28_aarch64.whl",
+          "url": "https://files.pythonhosted.org/packages/35/c4/127a1548df019ea4c80f06e685f263e146075143335a02e78a3c41dbc4eb/hf_xet-1.8.0-cp38-abi3-manylinux_2_28_aarch64.whl",
+          "revision": "127a1548df019ea4c80f06e685f263e146075143335a02e78a3c41dbc4eb",
+          "sha256": "8800e3444770f2c630b361bc6d5c6ebb770b7830646cf632fbb79d0e5bbc9e7f",
+          "size": 4069340,
+          "name": "hf-xet",
+          "version": "1.8.0"
+        },
+        {
+          "path": "wheelhouse/httpcore-1.0.9-py3-none-any.whl",
+          "url": "https://files.pythonhosted.org/packages/7e/f5/f66802a942d491edb555dd61e3a9961140fd64c90bce1eafd741609d334d/httpcore-1.0.9-py3-none-any.whl",
+          "revision": "f66802a942d491edb555dd61e3a9961140fd64c90bce1eafd741609d334d",
+          "sha256": "2d400746a40668fc9dec9810239072b40b4484b640a8c38fd654a024c7a1bf55",
+          "size": 78784,
+          "name": "httpcore",
+          "version": "1.0.9"
+        },
+        {
+          "path": "wheelhouse/httpcore2-2.16.2-py3-none-any.whl",
+          "url": "https://files.pythonhosted.org/packages/2a/e8/009c347feac27f8960605aa98d55ed263b5870dd4fd80b82fd1d00d5716c/httpcore2-2.16.2-py3-none-any.whl",
+          "revision": "009c347feac27f8960605aa98d55ed263b5870dd4fd80b82fd1d00d5716c",
+          "sha256": "16051ae2a42f776007543f32de9349a317b23d2cbb4e1456b4bac0e88b87419a",
+          "size": 85551,
+          "name": "httpcore2",
+          "version": "2.16.2"
+        },
+        {
+          "path": "wheelhouse/httpx-0.28.1-py3-none-any.whl",
+          "url": "https://files.pythonhosted.org/packages/2a/39/e50c7c3a983047577ee07d2a9e53faf5a69493943ec3f6a384bdc792deb2/httpx-0.28.1-py3-none-any.whl",
+          "revision": "e50c7c3a983047577ee07d2a9e53faf5a69493943ec3f6a384bdc792deb2",
+          "sha256": "d909fcccc110f8c7faf814ca82a9a4d816bc5a6dbfea25d6591d6985b8ba59ad",
+          "size": 73517,
+          "name": "httpx",
+          "version": "0.28.1"
+        },
+        {
+          "path": "wheelhouse/httpx2-2.16.2-py3-none-any.whl",
+          "url": "https://files.pythonhosted.org/packages/77/de/8c4306a3d6aa2495111986addf33a9e561eff4c47552e4c4b9251160d0ad/httpx2-2.16.2-py3-none-any.whl",
+          "revision": "8c4306a3d6aa2495111986addf33a9e561eff4c47552e4c4b9251160d0ad",
+          "sha256": "f05c13aade4c45dbf1c9060647a1058f0acad62398fad96e741269edb33d46f5",
+          "size": 97893,
+          "name": "httpx2",
+          "version": "2.16.2"
+        },
+        {
+          "path": "wheelhouse/huggingface_hub-2.4.0-py3-none-any.whl",
+          "url": "https://files.pythonhosted.org/packages/d4/55/ff47f1b082ecf5f43f4bc1e3b932d68eead171dabbbd1a92666c686301d7/huggingface_hub-2.4.0-py3-none-any.whl",
+          "revision": "ff47f1b082ecf5f43f4bc1e3b932d68eead171dabbbd1a92666c686301d7",
+          "sha256": "42ecfd93ede47bdd333daebbf66a32d7bfe2e18752754fe4d2d4f98a0179d801",
+          "size": 857021,
+          "name": "huggingface-hub",
+          "version": "2.4.0"
+        },
+        {
+          "path": "wheelhouse/idna-3.18-py3-none-any.whl",
+          "url": "https://files.pythonhosted.org/packages/1e/5e/d4e9f1a599fb8e573b7b87160658329fbf28d19eac2718f51fc3def3aa5a/idna-3.18-py3-none-any.whl",
+          "revision": "d4e9f1a599fb8e573b7b87160658329fbf28d19eac2718f51fc3def3aa5a",
+          "sha256": "7f952cbe720b688055e3f87de14f5c3e5fdaa8bc3928985c4077ca689de849a2",
+          "size": 65455,
+          "name": "idna",
+          "version": "3.18"
+        },
+        {
+          "path": "wheelhouse/markdown_it_py-4.2.0-py3-none-any.whl",
+          "url": "https://files.pythonhosted.org/packages/b3/81/4da04ced5a082363ecfa159c010d200ecbd959ae410c10c0264a38cac0f5/markdown_it_py-4.2.0-py3-none-any.whl",
+          "revision": "4da04ced5a082363ecfa159c010d200ecbd959ae410c10c0264a38cac0f5",
+          "sha256": "9f7ebbcd14fe59494226453aed97c1070d83f8d24b6fc3a3bcf9a38092641c4a",
+          "size": 91687,
+          "name": "markdown-it-py",
+          "version": "4.2.0"
+        },
+        {
+          "path": "wheelhouse/mdurl-0.1.2-py3-none-any.whl",
+          "url": "https://files.pythonhosted.org/packages/b3/38/89ba8ad64ae25be8de66a6d463314cf1eb366222074cfda9ee839c56a4b4/mdurl-0.1.2-py3-none-any.whl",
+          "revision": "89ba8ad64ae25be8de66a6d463314cf1eb366222074cfda9ee839c56a4b4",
+          "sha256": "84008a41e51615a49fc9966191ff91509e3c40b939176e643fd50a5c2196b8f8",
+          "size": 9979,
+          "name": "mdurl",
+          "version": "0.1.2"
+        },
+        {
+          "path": "wheelhouse/ml_dtypes-0.7.0-cp313-cp313-manylinux_2_27_aarch64.manylinux_2_28_aarch64.whl",
+          "url": "https://files.pythonhosted.org/packages/c6/5d/4a429dad9a622aea8135c2bd38b4e8222119b4168292dd030b6df579f0c3/ml_dtypes-0.7.0-cp313-cp313-manylinux_2_27_aarch64.manylinux_2_28_aarch64.whl",
+          "revision": "4a429dad9a622aea8135c2bd38b4e8222119b4168292dd030b6df579f0c3",
+          "sha256": "9e0f30247d011782286f9f5b8b0a3fad3f4f945d2a92cb9964c68d566ed17878",
+          "size": 436745,
+          "name": "ml-dtypes",
+          "version": "0.7.0"
+        },
+        {
+          "path": "wheelhouse/numpy-2.5.5-cp313-cp313-manylinux_2_27_aarch64.manylinux_2_28_aarch64.whl",
+          "url": "https://files.pythonhosted.org/packages/57/06/de83b859944409bb9058bc6110581a3d7fc1f54d6df1222744911d7f6b19/numpy-2.5.5-cp313-cp313-manylinux_2_27_aarch64.manylinux_2_28_aarch64.whl",
+          "revision": "de83b859944409bb9058bc6110581a3d7fc1f54d6df1222744911d7f6b19",
+          "sha256": "ae2b8285d0b4eed24739c3ca9ec0fa424a0247489c01e1d5fe2815a599e11d33",
+          "size": 15278148,
+          "name": "numpy",
+          "version": "2.5.5"
+        },
+        {
+          "path": "wheelhouse/onnx-1.23.2-cp312-abi3-manylinux_2_26_aarch64.manylinux_2_28_aarch64.whl",
+          "url": "https://files.pythonhosted.org/packages/f9/50/2e156ef2cae1c9f4ff01a41dffa43fc1eb7b969755055436bf6df1805d54/onnx-1.23.2-cp312-abi3-manylinux_2_26_aarch64.manylinux_2_28_aarch64.whl",
+          "revision": "2e156ef2cae1c9f4ff01a41dffa43fc1eb7b969755055436bf6df1805d54",
+          "sha256": "a203efdbaabbbe8f25e854e2b2921382d6fcf4c67895656f939044b0632974e8",
+          "size": 8640515,
+          "name": "onnx",
+          "version": "1.23.2"
+        },
+        {
+          "path": "wheelhouse/onnxruntime-1.32.0-cp313-cp313-manylinux_2_28_aarch64.whl",
+          "url": "https://files.pythonhosted.org/packages/96/c7/26be6be3ebe42597a521645a7bb18701ce0716af87af0cd2c9281d2e84a5/onnxruntime-1.32.0-cp313-cp313-manylinux_2_28_aarch64.whl",
+          "revision": "26be6be3ebe42597a521645a7bb18701ce0716af87af0cd2c9281d2e84a5",
+          "sha256": "54d02baff2df38777b4c3cc7af326406fe8b8a48f54720f4c446d2d327920a79",
+          "size": 23195811,
+          "name": "onnxruntime",
+          "version": "1.32.0"
+        },
+        {
+          "path": "wheelhouse/packaging-26.3-py3-none-any.whl",
+          "url": "https://files.pythonhosted.org/packages/63/34/ba1c580383c9eada3711951fef0795c80b829a078d72188184bcab9dd527/packaging-26.3-py3-none-any.whl",
+          "revision": "ba1c580383c9eada3711951fef0795c80b829a078d72188184bcab9dd527",
+          "sha256": "d7193f7c8e4e93f444fde0262bf90af30e16fa0ad0ad44cb553c87339b23cd1c",
+          "size": 129956,
+          "name": "packaging",
+          "version": "26.3"
+        },
+        {
+          "path": "wheelhouse/protobuf-7.36.2-cp310-abi3-manylinux2014_aarch64.whl",
+          "url": "https://files.pythonhosted.org/packages/b6/ea/91fdf7c2b8bbd49cde056f00a9df6773532987e1c00fe2830b895af95c7e/protobuf-7.36.2-cp310-abi3-manylinux2014_aarch64.whl",
+          "revision": "91fdf7c2b8bbd49cde056f00a9df6773532987e1c00fe2830b895af95c7e",
+          "sha256": "e11e1f0180583a2af89db6a2ecd9e8dc40aa6d2988ca175bfd0e6d12ea72d74e",
+          "size": 344219,
+          "name": "protobuf",
+          "version": "7.36.2"
+        },
+        {
+          "path": "wheelhouse/pydantic-2.14.3-py3-none-any.whl",
+          "url": "https://files.pythonhosted.org/packages/72/b8/b864503789ef5c58597d2a7b4adbee62c26440ab1e682581fc6838df8947/pydantic-2.14.3-py3-none-any.whl",
+          "revision": "b864503789ef5c58597d2a7b4adbee62c26440ab1e682581fc6838df8947",
+          "sha256": "3f7b347782ab7e4cf4c798496ae3a82787d9f21ec12676a9c564355eeef8daa8",
+          "size": 494071,
+          "name": "pydantic",
+          "version": "2.14.3"
+        },
+        {
+          "path": "wheelhouse/pydantic_core-2.50.4-cp313-cp313-manylinux2014_aarch64.manylinux_2_17_aarch64.whl",
+          "url": "https://files.pythonhosted.org/packages/b3/b8/936cb0d85a4082e902c7397db0f05c4372eac08372c8bd2d0b43088fcf17/pydantic_core-2.50.4-cp313-cp313-manylinux2014_aarch64.manylinux_2_17_aarch64.whl",
+          "revision": "936cb0d85a4082e902c7397db0f05c4372eac08372c8bd2d0b43088fcf17",
+          "sha256": "a9ee990bf2cfbd81574c5d4f9f6c9d480a14b5b43d2c4f2ca13f4c6f48089394",
+          "size": 2125469,
+          "name": "pydantic-core",
+          "version": "2.50.4"
+        },
+        {
+          "path": "wheelhouse/pygments-2.20.0-py3-none-any.whl",
+          "url": "https://files.pythonhosted.org/packages/f4/7e/a72dd26f3b0f4f2bf1dd8923c85f7ceb43172af56d63c7383eb62b332364/pygments-2.20.0-py3-none-any.whl",
+          "revision": "a72dd26f3b0f4f2bf1dd8923c85f7ceb43172af56d63c7383eb62b332364",
+          "sha256": "81a9e26dd42fd28a23a2d169d86d7ac03b46e2f8b59ed4698fb4785f946d0176",
+          "size": 1231151,
+          "name": "pygments",
+          "version": "2.20.0"
+        },
+        {
+          "path": "wheelhouse/pyyaml-6.0.3-cp313-cp313-manylinux2014_aarch64.manylinux_2_17_aarch64.manylinux_2_28_aarch64.whl",
+          "url": "https://files.pythonhosted.org/packages/50/31/b20f376d3f810b9b2371e72ef5adb33879b25edb7a6d072cb7ca0c486398/pyyaml-6.0.3-cp313-cp313-manylinux2014_aarch64.manylinux_2_17_aarch64.manylinux_2_28_aarch64.whl",
+          "revision": "b20f376d3f810b9b2371e72ef5adb33879b25edb7a6d072cb7ca0c486398",
+          "sha256": "ee2922902c45ae8ccada2c5b501ab86c36525b883eff4255313a253a3160861c",
+          "size": 767081,
+          "name": "pyyaml",
+          "version": "6.0.3"
+        },
+        {
+          "path": "wheelhouse/rich-15.0.0-py3-none-any.whl",
+          "url": "https://files.pythonhosted.org/packages/82/3b/64d4899d73f91ba49a8c18a8ff3f0ea8f1c1d75481760df8c68ef5235bf5/rich-15.0.0-py3-none-any.whl",
+          "revision": "64d4899d73f91ba49a8c18a8ff3f0ea8f1c1d75481760df8c68ef5235bf5",
+          "sha256": "33bd4ef74232fb73fe9279a257718407f169c09b78a87ad3d296f548e27de0bb",
+          "size": 310654,
+          "name": "rich",
+          "version": "15.0.0"
+        },
+        {
+          "path": "wheelhouse/shellingham-1.5.4-py2.py3-none-any.whl",
+          "url": "https://files.pythonhosted.org/packages/e0/f9/0595336914c5619e5f28a1fb793285925a8cd4b432c9da0a987836c7f822/shellingham-1.5.4-py2.py3-none-any.whl",
+          "revision": "0595336914c5619e5f28a1fb793285925a8cd4b432c9da0a987836c7f822",
+          "sha256": "7ecfff8f2fd72616f7481040475a65b2bf8af90a56c89140852d1120324e8686",
+          "size": 9755,
+          "name": "shellingham",
+          "version": "1.5.4"
+        },
+        {
+          "path": "wheelhouse/tokenizers-0.23.3-cp310-abi3-manylinux_2_17_aarch64.manylinux2014_aarch64.whl",
+          "url": "https://files.pythonhosted.org/packages/15/fc/ae987741829b1cd547668c4c94be732ae3eefd1d74344e64c3d2ca714acd/tokenizers-0.23.3-cp310-abi3-manylinux_2_17_aarch64.manylinux2014_aarch64.whl",
+          "revision": "ae987741829b1cd547668c4c94be732ae3eefd1d74344e64c3d2ca714acd",
+          "sha256": "ec82e80e65a862275b97c3d90b7a523df8d9519ee48aeb4e9625b2cc909274e0",
+          "size": 3519944,
+          "name": "tokenizers",
+          "version": "0.23.3"
+        },
+        {
+          "path": "wheelhouse/tqdm-4.70.1-py3-none-any.whl",
+          "url": "https://files.pythonhosted.org/packages/a7/03/921a3d3c75785aca9ebfbfcabfbc3a1be12e2ab5265deb026d55a5a3f83e/tqdm-4.70.1-py3-none-any.whl",
+          "revision": "921a3d3c75785aca9ebfbfcabfbc3a1be12e2ab5265deb026d55a5a3f83e",
+          "sha256": "c293e525e6fef9c20e8728fd4612df02a0aa31bb5fe91ecd93e123b1b7bffa73",
+          "size": 80199,
+          "name": "tqdm",
+          "version": "4.70.1"
+        },
+        {
+          "path": "wheelhouse/truststore-0.10.5-py3-none-any.whl",
+          "url": "https://files.pythonhosted.org/packages/51/e9/3a7820be2bb0fe53b6bc9c3be26d3d1158004e4c3ab953aa6840b955b1e9/truststore-0.10.5-py3-none-any.whl",
+          "revision": "3a7820be2bb0fe53b6bc9c3be26d3d1158004e4c3ab953aa6840b955b1e9",
+          "sha256": "9aaaedaefaf06d8b206278cf8b5012bc897f485a874503501e12d776df78951c",
+          "size": 19017,
+          "name": "truststore",
+          "version": "0.10.5"
+        },
+        {
+          "path": "wheelhouse/typer-0.28.0-py3-none-any.whl",
+          "url": "https://files.pythonhosted.org/packages/19/98/8ef60c7cd773dbab9d276a4c7bff505913a25b61acd8a9ef01ceeb70f554/typer-0.28.0-py3-none-any.whl",
+          "revision": "8ef60c7cd773dbab9d276a4c7bff505913a25b61acd8a9ef01ceeb70f554",
+          "sha256": "afd18929180b706c5e9a239f53c3c8136903553c0c2d460598bbaa924191d4ab",
+          "size": 123253,
+          "name": "typer",
+          "version": "0.28.0"
+        },
+        {
+          "path": "wheelhouse/typing_extensions-4.16.0-py3-none-any.whl",
+          "url": "https://files.pythonhosted.org/packages/49/d3/b8441a820a491ddfc024b0b0cf0393375b75ea13866d9c66727e54c2fc80/typing_extensions-4.16.0-py3-none-any.whl",
+          "revision": "b8441a820a491ddfc024b0b0cf0393375b75ea13866d9c66727e54c2fc80",
+          "sha256": "481caa481374e813c1b176ada14e97f1f67a4539ce9cfeb3f350d78d6370c2e8",
+          "size": 45571,
+          "name": "typing-extensions",
+          "version": "4.16.0"
+        },
+        {
+          "path": "wheelhouse/typing_inspection-0.4.4-py3-none-any.whl",
+          "url": "https://files.pythonhosted.org/packages/67/81/4add07e5172b7ac40d8ed5ff580409a7801a4fe26d529bdd915401dabfbe/typing_inspection-0.4.4-py3-none-any.whl",
+          "revision": "4add07e5172b7ac40d8ed5ff580409a7801a4fe26d529bdd915401dabfbe",
+          "sha256": "65b8397ba37ccbce054456aaccddfc91e6e3083c92824df348d96ca832f3f147",
+          "size": 14750,
+          "name": "typing-inspection",
+          "version": "0.4.4"
+        }
+      ]
+    },
+    {
+      "system": "Linux",
+      "machine": "aarch64",
+      "python_version": "3.14",
+      "packages": [
+        {
+          "path": "wheelhouse/annotated_doc-0.0.4-py3-none-any.whl",
+          "url": "https://files.pythonhosted.org/packages/1e/d3/26bf1008eb3d2daa8ef4cacc7f3bfdc11818d111f7e2d0201bc6e3b49d45/annotated_doc-0.0.4-py3-none-any.whl",
+          "revision": "26bf1008eb3d2daa8ef4cacc7f3bfdc11818d111f7e2d0201bc6e3b49d45",
+          "sha256": "571ac1dc6991c450b25a9c2d84a3705e2ae7a53467b5d111c24fa8baabbed320",
+          "size": 5303,
+          "name": "annotated-doc",
+          "version": "0.0.4"
+        },
+        {
+          "path": "wheelhouse/annotated_types-0.7.0-py3-none-any.whl",
+          "url": "https://files.pythonhosted.org/packages/78/b6/6307fbef88d9b5ee7421e68d78a9f162e0da4900bc5f5793f6d3d0e34fb8/annotated_types-0.7.0-py3-none-any.whl",
+          "revision": "6307fbef88d9b5ee7421e68d78a9f162e0da4900bc5f5793f6d3d0e34fb8",
+          "sha256": "1f02e8b43a8fbbc3f3e0d4f0f4bfc8131bcb4eebe8849b8e5c773f3a1c582a53",
+          "size": 13643,
+          "name": "annotated-types",
+          "version": "0.7.0"
+        },
+        {
+          "path": "wheelhouse/anyio-4.15.1-py3-none-any.whl",
+          "url": "https://files.pythonhosted.org/packages/12/b8/4bd346e22b28902df4d651910f5242c28d84e4a5c2435ca5c3f797ed7e2e/anyio-4.15.1-py3-none-any.whl",
+          "revision": "4bd346e22b28902df4d651910f5242c28d84e4a5c2435ca5c3f797ed7e2e",
+          "sha256": "6152fdbbf9a77fdec97731721bebf7c4c44f7c29b424b0065826173efc7ed101",
+          "size": 132079,
+          "name": "anyio",
+          "version": "4.15.1"
+        },
+        {
+          "path": "wheelhouse/certifi-2026.10.19-py3-none-any.whl",
+          "url": "https://files.pythonhosted.org/packages/c4/51/29046e48f693c54e5b7412216d447a1d8362c9653148d98c02cdf65fa733/certifi-2026.10.19-py3-none-any.whl",
+          "revision": "29046e48f693c54e5b7412216d447a1d8362c9653148d98c02cdf65fa733",
+          "sha256": "42d35340cc5b9ba78e818ddbff0c5b1c2b779de448a340fd1b989f5fa8670e1b",
+          "size": 136464,
+          "name": "certifi",
+          "version": "2026.10.19"
+        },
+        {
+          "path": "wheelhouse/click-8.5.0-py3-none-any.whl",
+          "url": "https://files.pythonhosted.org/packages/58/50/6c0d534c5f134586a8e1ba4e330569e32f057e33372ae556463212fb4cd3/click-8.5.0-py3-none-any.whl",
+          "revision": "6c0d534c5f134586a8e1ba4e330569e32f057e33372ae556463212fb4cd3",
+          "sha256": "255bc9599cf7748b4b1a446ccc735421bd08a2ae529a8b88597d3de5664ee360",
+          "size": 125251,
+          "name": "click",
+          "version": "8.5.0"
+        },
+        {
+          "path": "wheelhouse/filelock-4.2.10-py3-none-any.whl",
+          "url": "https://files.pythonhosted.org/packages/ef/90/5d0096a325aa0f83ba7a3968bfb485b67e32c947bdf9cd0fcb4b485be718/filelock-4.2.10-py3-none-any.whl",
+          "revision": "5d0096a325aa0f83ba7a3968bfb485b67e32c947bdf9cd0fcb4b485be718",
+          "sha256": "9479aaeb4db20b5a53e3da28493edd24720b66b8a0b84030aa56ccdf243d6857",
+          "size": 218040,
+          "name": "filelock",
+          "version": "4.2.10"
+        },
+        {
+          "path": "wheelhouse/flatbuffers-25.12.19-py2.py3-none-any.whl",
+          "url": "https://files.pythonhosted.org/packages/e8/2d/d2a548598be01649e2d46231d151a6c56d10b964d94043a335ae56ea2d92/flatbuffers-25.12.19-py2.py3-none-any.whl",
+          "revision": "d2a548598be01649e2d46231d151a6c56d10b964d94043a335ae56ea2d92",
+          "sha256": "7634f50c427838bb021c2d66a3d1168e9d199b0607e6329399f04846d42e20b4",
+          "size": 26661,
+          "name": "flatbuffers",
+          "version": "25.12.19"
+        },
+        {
+          "path": "wheelhouse/fsspec-2026.9.0-py3-none-any.whl",
+          "url": "https://files.pythonhosted.org/packages/6c/c0/a98505f18594f1bce828bb159cec0fcf9860562f1a2c85913409fc8f3d9e/fsspec-2026.9.0-py3-none-any.whl",
+          "revision": "a98505f18594f1bce828bb159cec0fcf9860562f1a2c85913409fc8f3d9e",
+          "sha256": "8dd6e646e99ea382bd85f97a45e6b526a442d79423a7dc673f1e2756d05fcb5f",
+          "size": 221738,
+          "name": "fsspec",
+          "version": "2026.9.0"
+        },
+        {
+          "path": "wheelhouse/h11-0.16.0-py3-none-any.whl",
+          "url": "https://files.pythonhosted.org/packages/04/4b/29cac41a4d98d144bf5f6d33995617b185d14b22401f75ca86f384e87ff1/h11-0.16.0-py3-none-any.whl",
+          "revision": "29cac41a4d98d144bf5f6d33995617b185d14b22401f75ca86f384e87ff1",
+          "sha256": "63cf8bbe7522de3bf65932fda1d9c2772064ffb3dae62d55932da54b31cb6c86",
+          "size": 37515,
+          "name": "h11",
+          "version": "0.16.0"
+        },
+        {
+          "path": "wheelhouse/hf_xet-1.8.0-cp38-abi3-manylinux_2_28_aarch64.whl",
+          "url": "https://files.pythonhosted.org/packages/35/c4/127a1548df019ea4c80f06e685f263e146075143335a02e78a3c41dbc4eb/hf_xet-1.8.0-cp38-abi3-manylinux_2_28_aarch64.whl",
+          "revision": "127a1548df019ea4c80f06e685f263e146075143335a02e78a3c41dbc4eb",
+          "sha256": "8800e3444770f2c630b361bc6d5c6ebb770b7830646cf632fbb79d0e5bbc9e7f",
+          "size": 4069340,
+          "name": "hf-xet",
+          "version": "1.8.0"
+        },
+        {
+          "path": "wheelhouse/httpcore-1.0.9-py3-none-any.whl",
+          "url": "https://files.pythonhosted.org/packages/7e/f5/f66802a942d491edb555dd61e3a9961140fd64c90bce1eafd741609d334d/httpcore-1.0.9-py3-none-any.whl",
+          "revision": "f66802a942d491edb555dd61e3a9961140fd64c90bce1eafd741609d334d",
+          "sha256": "2d400746a40668fc9dec9810239072b40b4484b640a8c38fd654a024c7a1bf55",
+          "size": 78784,
+          "name": "httpcore",
+          "version": "1.0.9"
+        },
+        {
+          "path": "wheelhouse/httpcore2-2.16.2-py3-none-any.whl",
+          "url": "https://files.pythonhosted.org/packages/2a/e8/009c347feac27f8960605aa98d55ed263b5870dd4fd80b82fd1d00d5716c/httpcore2-2.16.2-py3-none-any.whl",
+          "revision": "009c347feac27f8960605aa98d55ed263b5870dd4fd80b82fd1d00d5716c",
+          "sha256": "16051ae2a42f776007543f32de9349a317b23d2cbb4e1456b4bac0e88b87419a",
+          "size": 85551,
+          "name": "httpcore2",
+          "version": "2.16.2"
+        },
+        {
+          "path": "wheelhouse/httpx-0.28.1-py3-none-any.whl",
+          "url": "https://files.pythonhosted.org/packages/2a/39/e50c7c3a983047577ee07d2a9e53faf5a69493943ec3f6a384bdc792deb2/httpx-0.28.1-py3-none-any.whl",
+          "revision": "e50c7c3a983047577ee07d2a9e53faf5a69493943ec3f6a384bdc792deb2",
+          "sha256": "d909fcccc110f8c7faf814ca82a9a4d816bc5a6dbfea25d6591d6985b8ba59ad",
+          "size": 73517,
+          "name": "httpx",
+          "version": "0.28.1"
+        },
+        {
+          "path": "wheelhouse/httpx2-2.16.2-py3-none-any.whl",
+          "url": "https://files.pythonhosted.org/packages/77/de/8c4306a3d6aa2495111986addf33a9e561eff4c47552e4c4b9251160d0ad/httpx2-2.16.2-py3-none-any.whl",
+          "revision": "8c4306a3d6aa2495111986addf33a9e561eff4c47552e4c4b9251160d0ad",
+          "sha256": "f05c13aade4c45dbf1c9060647a1058f0acad62398fad96e741269edb33d46f5",
+          "size": 97893,
+          "name": "httpx2",
+          "version": "2.16.2"
+        },
+        {
+          "path": "wheelhouse/huggingface_hub-2.4.0-py3-none-any.whl",
+          "url": "https://files.pythonhosted.org/packages/d4/55/ff47f1b082ecf5f43f4bc1e3b932d68eead171dabbbd1a92666c686301d7/huggingface_hub-2.4.0-py3-none-any.whl",
+          "revision": "ff47f1b082ecf5f43f4bc1e3b932d68eead171dabbbd1a92666c686301d7",
+          "sha256": "42ecfd93ede47bdd333daebbf66a32d7bfe2e18752754fe4d2d4f98a0179d801",
+          "size": 857021,
+          "name": "huggingface-hub",
+          "version": "2.4.0"
+        },
+        {
+          "path": "wheelhouse/idna-3.18-py3-none-any.whl",
+          "url": "https://files.pythonhosted.org/packages/1e/5e/d4e9f1a599fb8e573b7b87160658329fbf28d19eac2718f51fc3def3aa5a/idna-3.18-py3-none-any.whl",
+          "revision": "d4e9f1a599fb8e573b7b87160658329fbf28d19eac2718f51fc3def3aa5a",
+          "sha256": "7f952cbe720b688055e3f87de14f5c3e5fdaa8bc3928985c4077ca689de849a2",
+          "size": 65455,
+          "name": "idna",
+          "version": "3.18"
+        },
+        {
+          "path": "wheelhouse/markdown_it_py-4.2.0-py3-none-any.whl",
+          "url": "https://files.pythonhosted.org/packages/b3/81/4da04ced5a082363ecfa159c010d200ecbd959ae410c10c0264a38cac0f5/markdown_it_py-4.2.0-py3-none-any.whl",
+          "revision": "4da04ced5a082363ecfa159c010d200ecbd959ae410c10c0264a38cac0f5",
+          "sha256": "9f7ebbcd14fe59494226453aed97c1070d83f8d24b6fc3a3bcf9a38092641c4a",
+          "size": 91687,
+          "name": "markdown-it-py",
+          "version": "4.2.0"
+        },
+        {
+          "path": "wheelhouse/mdurl-0.1.2-py3-none-any.whl",
+          "url": "https://files.pythonhosted.org/packages/b3/38/89ba8ad64ae25be8de66a6d463314cf1eb366222074cfda9ee839c56a4b4/mdurl-0.1.2-py3-none-any.whl",
+          "revision": "89ba8ad64ae25be8de66a6d463314cf1eb366222074cfda9ee839c56a4b4",
+          "sha256": "84008a41e51615a49fc9966191ff91509e3c40b939176e643fd50a5c2196b8f8",
+          "size": 9979,
+          "name": "mdurl",
+          "version": "0.1.2"
+        },
+        {
+          "path": "wheelhouse/ml_dtypes-0.7.0-cp314-cp314-manylinux_2_27_aarch64.manylinux_2_28_aarch64.whl",
+          "url": "https://files.pythonhosted.org/packages/5c/9d/159b18f3e34d778dca919cbd029c569ed25db7909cb4eb94459a9192070a/ml_dtypes-0.7.0-cp314-cp314-manylinux_2_27_aarch64.manylinux_2_28_aarch64.whl",
+          "revision": "159b18f3e34d778dca919cbd029c569ed25db7909cb4eb94459a9192070a",
+          "sha256": "8be8a421dca82572fd554a026d42f8e7aec6c5c9ddae4bbc118cf04051d13445",
+          "size": 436711,
+          "name": "ml-dtypes",
+          "version": "0.7.0"
+        },
+        {
+          "path": "wheelhouse/numpy-2.5.5-cp314-cp314-manylinux_2_27_aarch64.manylinux_2_28_aarch64.whl",
+          "url": "https://files.pythonhosted.org/packages/26/5b/5cd4b88a64bb57ca6d3bd6a9e057db445544a2179a2ebf985660e0454648/numpy-2.5.5-cp314-cp314-manylinux_2_27_aarch64.manylinux_2_28_aarch64.whl",
+          "revision": "5cd4b88a64bb57ca6d3bd6a9e057db445544a2179a2ebf985660e0454648",
+          "sha256": "cc6eb7502facce90349b4097a26821af224aaa0ab36e78304711cdb544352882",
+          "size": 15300777,
+          "name": "numpy",
+          "version": "2.5.5"
+        },
+        {
+          "path": "wheelhouse/onnx-1.23.2-cp312-abi3-manylinux_2_26_aarch64.manylinux_2_28_aarch64.whl",
+          "url": "https://files.pythonhosted.org/packages/f9/50/2e156ef2cae1c9f4ff01a41dffa43fc1eb7b969755055436bf6df1805d54/onnx-1.23.2-cp312-abi3-manylinux_2_26_aarch64.manylinux_2_28_aarch64.whl",
+          "revision": "2e156ef2cae1c9f4ff01a41dffa43fc1eb7b969755055436bf6df1805d54",
+          "sha256": "a203efdbaabbbe8f25e854e2b2921382d6fcf4c67895656f939044b0632974e8",
+          "size": 8640515,
+          "name": "onnx",
+          "version": "1.23.2"
+        },
+        {
+          "path": "wheelhouse/onnxruntime-1.32.0-cp314-cp314-manylinux_2_28_aarch64.whl",
+          "url": "https://files.pythonhosted.org/packages/04/69/325c7e39e7000eadbbbfe39c07b42a3d2958a095cd46eeeb44cc235b2ed9/onnxruntime-1.32.0-cp314-cp314-manylinux_2_28_aarch64.whl",
+          "revision": "325c7e39e7000eadbbbfe39c07b42a3d2958a095cd46eeeb44cc235b2ed9",
+          "sha256": "4135431395c1f37de0811f452c20a8b774f51812fda6c49611ed9899bbdbeeb4",
+          "size": 23197888,
+          "name": "onnxruntime",
+          "version": "1.32.0"
+        },
+        {
+          "path": "wheelhouse/packaging-26.3-py3-none-any.whl",
+          "url": "https://files.pythonhosted.org/packages/63/34/ba1c580383c9eada3711951fef0795c80b829a078d72188184bcab9dd527/packaging-26.3-py3-none-any.whl",
+          "revision": "ba1c580383c9eada3711951fef0795c80b829a078d72188184bcab9dd527",
+          "sha256": "d7193f7c8e4e93f444fde0262bf90af30e16fa0ad0ad44cb553c87339b23cd1c",
+          "size": 129956,
+          "name": "packaging",
+          "version": "26.3"
+        },
+        {
+          "path": "wheelhouse/protobuf-7.36.2-cp310-abi3-manylinux2014_aarch64.whl",
+          "url": "https://files.pythonhosted.org/packages/b6/ea/91fdf7c2b8bbd49cde056f00a9df6773532987e1c00fe2830b895af95c7e/protobuf-7.36.2-cp310-abi3-manylinux2014_aarch64.whl",
+          "revision": "91fdf7c2b8bbd49cde056f00a9df6773532987e1c00fe2830b895af95c7e",
+          "sha256": "e11e1f0180583a2af89db6a2ecd9e8dc40aa6d2988ca175bfd0e6d12ea72d74e",
+          "size": 344219,
+          "name": "protobuf",
+          "version": "7.36.2"
+        },
+        {
+          "path": "wheelhouse/pydantic-2.14.3-py3-none-any.whl",
+          "url": "https://files.pythonhosted.org/packages/72/b8/b864503789ef5c58597d2a7b4adbee62c26440ab1e682581fc6838df8947/pydantic-2.14.3-py3-none-any.whl",
+          "revision": "b864503789ef5c58597d2a7b4adbee62c26440ab1e682581fc6838df8947",
+          "sha256": "3f7b347782ab7e4cf4c798496ae3a82787d9f21ec12676a9c564355eeef8daa8",
+          "size": 494071,
+          "name": "pydantic",
+          "version": "2.14.3"
+        },
+        {
+          "path": "wheelhouse/pydantic_core-2.50.4-cp314-cp314-manylinux2014_aarch64.manylinux_2_17_aarch64.whl",
+          "url": "https://files.pythonhosted.org/packages/91/ff/1117a3cccabb67305bd98d992a84eaf275939a9a043b4f14126ed7252e4f/pydantic_core-2.50.4-cp314-cp314-manylinux2014_aarch64.manylinux_2_17_aarch64.whl",
+          "revision": "1117a3cccabb67305bd98d992a84eaf275939a9a043b4f14126ed7252e4f",
+          "sha256": "70dbc9f83c41f37a4faa62dae5203853847223a891da446f48ef2efcfd5df806",
+          "size": 2128667,
+          "name": "pydantic-core",
+          "version": "2.50.4"
+        },
+        {
+          "path": "wheelhouse/pygments-2.20.0-py3-none-any.whl",
+          "url": "https://files.pythonhosted.org/packages/f4/7e/a72dd26f3b0f4f2bf1dd8923c85f7ceb43172af56d63c7383eb62b332364/pygments-2.20.0-py3-none-any.whl",
+          "revision": "a72dd26f3b0f4f2bf1dd8923c85f7ceb43172af56d63c7383eb62b332364",
+          "sha256": "81a9e26dd42fd28a23a2d169d86d7ac03b46e2f8b59ed4698fb4785f946d0176",
+          "size": 1231151,
+          "name": "pygments",
+          "version": "2.20.0"
+        },
+        {
+          "path": "wheelhouse/pyyaml-6.0.3-cp314-cp314-manylinux2014_aarch64.manylinux_2_17_aarch64.manylinux_2_28_aarch64.whl",
+          "url": "https://files.pythonhosted.org/packages/92/b5/47e807c2623074914e29dabd16cbbdd4bf5e9b2db9f8090fa64411fc5382/pyyaml-6.0.3-cp314-cp314-manylinux2014_aarch64.manylinux_2_17_aarch64.manylinux_2_28_aarch64.whl",
+          "revision": "47e807c2623074914e29dabd16cbbdd4bf5e9b2db9f8090fa64411fc5382",
+          "sha256": "501a031947e3a9025ed4405a168e6ef5ae3126c59f90ce0cd6f2bfc477be31b7",
+          "size": 766454,
+          "name": "pyyaml",
+          "version": "6.0.3"
+        },
+        {
+          "path": "wheelhouse/rich-15.0.0-py3-none-any.whl",
+          "url": "https://files.pythonhosted.org/packages/82/3b/64d4899d73f91ba49a8c18a8ff3f0ea8f1c1d75481760df8c68ef5235bf5/rich-15.0.0-py3-none-any.whl",
+          "revision": "64d4899d73f91ba49a8c18a8ff3f0ea8f1c1d75481760df8c68ef5235bf5",
+          "sha256": "33bd4ef74232fb73fe9279a257718407f169c09b78a87ad3d296f548e27de0bb",
+          "size": 310654,
+          "name": "rich",
+          "version": "15.0.0"
+        },
+        {
+          "path": "wheelhouse/shellingham-1.5.4-py2.py3-none-any.whl",
+          "url": "https://files.pythonhosted.org/packages/e0/f9/0595336914c5619e5f28a1fb793285925a8cd4b432c9da0a987836c7f822/shellingham-1.5.4-py2.py3-none-any.whl",
+          "revision": "0595336914c5619e5f28a1fb793285925a8cd4b432c9da0a987836c7f822",
+          "sha256": "7ecfff8f2fd72616f7481040475a65b2bf8af90a56c89140852d1120324e8686",
+          "size": 9755,
+          "name": "shellingham",
+          "version": "1.5.4"
+        },
+        {
+          "path": "wheelhouse/tokenizers-0.23.3-cp310-abi3-manylinux_2_17_aarch64.manylinux2014_aarch64.whl",
+          "url": "https://files.pythonhosted.org/packages/15/fc/ae987741829b1cd547668c4c94be732ae3eefd1d74344e64c3d2ca714acd/tokenizers-0.23.3-cp310-abi3-manylinux_2_17_aarch64.manylinux2014_aarch64.whl",
+          "revision": "ae987741829b1cd547668c4c94be732ae3eefd1d74344e64c3d2ca714acd",
+          "sha256": "ec82e80e65a862275b97c3d90b7a523df8d9519ee48aeb4e9625b2cc909274e0",
+          "size": 3519944,
+          "name": "tokenizers",
+          "version": "0.23.3"
+        },
+        {
+          "path": "wheelhouse/tqdm-4.70.1-py3-none-any.whl",
+          "url": "https://files.pythonhosted.org/packages/a7/03/921a3d3c75785aca9ebfbfcabfbc3a1be12e2ab5265deb026d55a5a3f83e/tqdm-4.70.1-py3-none-any.whl",
+          "revision": "921a3d3c75785aca9ebfbfcabfbc3a1be12e2ab5265deb026d55a5a3f83e",
+          "sha256": "c293e525e6fef9c20e8728fd4612df02a0aa31bb5fe91ecd93e123b1b7bffa73",
+          "size": 80199,
+          "name": "tqdm",
+          "version": "4.70.1"
+        },
+        {
+          "path": "wheelhouse/truststore-0.10.5-py3-none-any.whl",
+          "url": "https://files.pythonhosted.org/packages/51/e9/3a7820be2bb0fe53b6bc9c3be26d3d1158004e4c3ab953aa6840b955b1e9/truststore-0.10.5-py3-none-any.whl",
+          "revision": "3a7820be2bb0fe53b6bc9c3be26d3d1158004e4c3ab953aa6840b955b1e9",
+          "sha256": "9aaaedaefaf06d8b206278cf8b5012bc897f485a874503501e12d776df78951c",
+          "size": 19017,
+          "name": "truststore",
+          "version": "0.10.5"
+        },
+        {
+          "path": "wheelhouse/typer-0.28.0-py3-none-any.whl",
+          "url": "https://files.pythonhosted.org/packages/19/98/8ef60c7cd773dbab9d276a4c7bff505913a25b61acd8a9ef01ceeb70f554/typer-0.28.0-py3-none-any.whl",
+          "revision": "8ef60c7cd773dbab9d276a4c7bff505913a25b61acd8a9ef01ceeb70f554",
+          "sha256": "afd18929180b706c5e9a239f53c3c8136903553c0c2d460598bbaa924191d4ab",
+          "size": 123253,
+          "name": "typer",
+          "version": "0.28.0"
+        },
+        {
+          "path": "wheelhouse/typing_extensions-4.16.0-py3-none-any.whl",
+          "url": "https://files.pythonhosted.org/packages/49/d3/b8441a820a491ddfc024b0b0cf0393375b75ea13866d9c66727e54c2fc80/typing_extensions-4.16.0-py3-none-any.whl",
+          "revision": "b8441a820a491ddfc024b0b0cf0393375b75ea13866d9c66727e54c2fc80",
+          "sha256": "481caa481374e813c1b176ada14e97f1f67a4539ce9cfeb3f350d78d6370c2e8",
+          "size": 45571,
+          "name": "typing-extensions",
+          "version": "4.16.0"
+        },
+        {
+          "path": "wheelhouse/typing_inspection-0.4.4-py3-none-any.whl",
+          "url": "https://files.pythonhosted.org/packages/67/81/4add07e5172b7ac40d8ed5ff580409a7801a4fe26d529bdd915401dabfbe/typing_inspection-0.4.4-py3-none-any.whl",
+          "revision": "4add07e5172b7ac40d8ed5ff580409a7801a4fe26d529bdd915401dabfbe",
+          "sha256": "65b8397ba37ccbce054456aaccddfc91e6e3083c92824df348d96ca832f3f147",
+          "size": 14750,
+          "name": "typing-inspection",
+          "version": "0.4.4"
+        }
+      ]
+    },
+    {
+      "system": "Darwin",
+      "machine": "arm64",
+      "python_version": "3.13",
+      "packages": [
+        {
+          "path": "wheelhouse/annotated_doc-0.0.4-py3-none-any.whl",
+          "url": "https://files.pythonhosted.org/packages/1e/d3/26bf1008eb3d2daa8ef4cacc7f3bfdc11818d111f7e2d0201bc6e3b49d45/annotated_doc-0.0.4-py3-none-any.whl",
+          "revision": "26bf1008eb3d2daa8ef4cacc7f3bfdc11818d111f7e2d0201bc6e3b49d45",
+          "sha256": "571ac1dc6991c450b25a9c2d84a3705e2ae7a53467b5d111c24fa8baabbed320",
+          "size": 5303,
+          "name": "annotated-doc",
+          "version": "0.0.4"
+        },
+        {
+          "path": "wheelhouse/annotated_types-0.7.0-py3-none-any.whl",
+          "url": "https://files.pythonhosted.org/packages/78/b6/6307fbef88d9b5ee7421e68d78a9f162e0da4900bc5f5793f6d3d0e34fb8/annotated_types-0.7.0-py3-none-any.whl",
+          "revision": "6307fbef88d9b5ee7421e68d78a9f162e0da4900bc5f5793f6d3d0e34fb8",
+          "sha256": "1f02e8b43a8fbbc3f3e0d4f0f4bfc8131bcb4eebe8849b8e5c773f3a1c582a53",
+          "size": 13643,
+          "name": "annotated-types",
+          "version": "0.7.0"
+        },
+        {
+          "path": "wheelhouse/anyio-4.15.1-py3-none-any.whl",
+          "url": "https://files.pythonhosted.org/packages/12/b8/4bd346e22b28902df4d651910f5242c28d84e4a5c2435ca5c3f797ed7e2e/anyio-4.15.1-py3-none-any.whl",
+          "revision": "4bd346e22b28902df4d651910f5242c28d84e4a5c2435ca5c3f797ed7e2e",
+          "sha256": "6152fdbbf9a77fdec97731721bebf7c4c44f7c29b424b0065826173efc7ed101",
+          "size": 132079,
+          "name": "anyio",
+          "version": "4.15.1"
+        },
+        {
+          "path": "wheelhouse/certifi-2026.10.19-py3-none-any.whl",
+          "url": "https://files.pythonhosted.org/packages/c4/51/29046e48f693c54e5b7412216d447a1d8362c9653148d98c02cdf65fa733/certifi-2026.10.19-py3-none-any.whl",
+          "revision": "29046e48f693c54e5b7412216d447a1d8362c9653148d98c02cdf65fa733",
+          "sha256": "42d35340cc5b9ba78e818ddbff0c5b1c2b779de448a340fd1b989f5fa8670e1b",
+          "size": 136464,
+          "name": "certifi",
+          "version": "2026.10.19"
+        },
+        {
+          "path": "wheelhouse/click-8.5.0-py3-none-any.whl",
+          "url": "https://files.pythonhosted.org/packages/58/50/6c0d534c5f134586a8e1ba4e330569e32f057e33372ae556463212fb4cd3/click-8.5.0-py3-none-any.whl",
+          "revision": "6c0d534c5f134586a8e1ba4e330569e32f057e33372ae556463212fb4cd3",
+          "sha256": "255bc9599cf7748b4b1a446ccc735421bd08a2ae529a8b88597d3de5664ee360",
+          "size": 125251,
+          "name": "click",
+          "version": "8.5.0"
+        },
+        {
+          "path": "wheelhouse/filelock-4.2.10-py3-none-any.whl",
+          "url": "https://files.pythonhosted.org/packages/ef/90/5d0096a325aa0f83ba7a3968bfb485b67e32c947bdf9cd0fcb4b485be718/filelock-4.2.10-py3-none-any.whl",
+          "revision": "5d0096a325aa0f83ba7a3968bfb485b67e32c947bdf9cd0fcb4b485be718",
+          "sha256": "9479aaeb4db20b5a53e3da28493edd24720b66b8a0b84030aa56ccdf243d6857",
+          "size": 218040,
+          "name": "filelock",
+          "version": "4.2.10"
+        },
+        {
+          "path": "wheelhouse/flatbuffers-25.12.19-py2.py3-none-any.whl",
+          "url": "https://files.pythonhosted.org/packages/e8/2d/d2a548598be01649e2d46231d151a6c56d10b964d94043a335ae56ea2d92/flatbuffers-25.12.19-py2.py3-none-any.whl",
+          "revision": "d2a548598be01649e2d46231d151a6c56d10b964d94043a335ae56ea2d92",
+          "sha256": "7634f50c427838bb021c2d66a3d1168e9d199b0607e6329399f04846d42e20b4",
+          "size": 26661,
+          "name": "flatbuffers",
+          "version": "25.12.19"
+        },
+        {
+          "path": "wheelhouse/fsspec-2026.9.0-py3-none-any.whl",
+          "url": "https://files.pythonhosted.org/packages/6c/c0/a98505f18594f1bce828bb159cec0fcf9860562f1a2c85913409fc8f3d9e/fsspec-2026.9.0-py3-none-any.whl",
+          "revision": "a98505f18594f1bce828bb159cec0fcf9860562f1a2c85913409fc8f3d9e",
+          "sha256": "8dd6e646e99ea382bd85f97a45e6b526a442d79423a7dc673f1e2756d05fcb5f",
+          "size": 221738,
+          "name": "fsspec",
+          "version": "2026.9.0"
+        },
+        {
+          "path": "wheelhouse/h11-0.16.0-py3-none-any.whl",
+          "url": "https://files.pythonhosted.org/packages/04/4b/29cac41a4d98d144bf5f6d33995617b185d14b22401f75ca86f384e87ff1/h11-0.16.0-py3-none-any.whl",
+          "revision": "29cac41a4d98d144bf5f6d33995617b185d14b22401f75ca86f384e87ff1",
+          "sha256": "63cf8bbe7522de3bf65932fda1d9c2772064ffb3dae62d55932da54b31cb6c86",
+          "size": 37515,
+          "name": "h11",
+          "version": "0.16.0"
+        },
+        {
+          "path": "wheelhouse/hf_xet-1.8.0-cp38-abi3-macosx_11_0_arm64.whl",
+          "url": "https://files.pythonhosted.org/packages/d4/f2/ef25e2085e92dcaeaa675331e443923aed2006f6fe2d984e15d8b8d40766/hf_xet-1.8.0-cp38-abi3-macosx_11_0_arm64.whl",
+          "revision": "ef25e2085e92dcaeaa675331e443923aed2006f6fe2d984e15d8b8d40766",
+          "sha256": "3e8934784425781f0f779b91044df441f3a7af4dab47375d7e3aeaecbb8eecb4",
+          "size": 3600947,
+          "name": "hf-xet",
+          "version": "1.8.0"
+        },
+        {
+          "path": "wheelhouse/httpcore-1.0.9-py3-none-any.whl",
+          "url": "https://files.pythonhosted.org/packages/7e/f5/f66802a942d491edb555dd61e3a9961140fd64c90bce1eafd741609d334d/httpcore-1.0.9-py3-none-any.whl",
+          "revision": "f66802a942d491edb555dd61e3a9961140fd64c90bce1eafd741609d334d",
+          "sha256": "2d400746a40668fc9dec9810239072b40b4484b640a8c38fd654a024c7a1bf55",
+          "size": 78784,
+          "name": "httpcore",
+          "version": "1.0.9"
+        },
+        {
+          "path": "wheelhouse/httpcore2-2.16.2-py3-none-any.whl",
+          "url": "https://files.pythonhosted.org/packages/2a/e8/009c347feac27f8960605aa98d55ed263b5870dd4fd80b82fd1d00d5716c/httpcore2-2.16.2-py3-none-any.whl",
+          "revision": "009c347feac27f8960605aa98d55ed263b5870dd4fd80b82fd1d00d5716c",
+          "sha256": "16051ae2a42f776007543f32de9349a317b23d2cbb4e1456b4bac0e88b87419a",
+          "size": 85551,
+          "name": "httpcore2",
+          "version": "2.16.2"
+        },
+        {
+          "path": "wheelhouse/httpx-0.28.1-py3-none-any.whl",
+          "url": "https://files.pythonhosted.org/packages/2a/39/e50c7c3a983047577ee07d2a9e53faf5a69493943ec3f6a384bdc792deb2/httpx-0.28.1-py3-none-any.whl",
+          "revision": "e50c7c3a983047577ee07d2a9e53faf5a69493943ec3f6a384bdc792deb2",
+          "sha256": "d909fcccc110f8c7faf814ca82a9a4d816bc5a6dbfea25d6591d6985b8ba59ad",
+          "size": 73517,
+          "name": "httpx",
+          "version": "0.28.1"
+        },
+        {
+          "path": "wheelhouse/httpx2-2.16.2-py3-none-any.whl",
+          "url": "https://files.pythonhosted.org/packages/77/de/8c4306a3d6aa2495111986addf33a9e561eff4c47552e4c4b9251160d0ad/httpx2-2.16.2-py3-none-any.whl",
+          "revision": "8c4306a3d6aa2495111986addf33a9e561eff4c47552e4c4b9251160d0ad",
+          "sha256": "f05c13aade4c45dbf1c9060647a1058f0acad62398fad96e741269edb33d46f5",
+          "size": 97893,
+          "name": "httpx2",
+          "version": "2.16.2"
+        },
+        {
+          "path": "wheelhouse/huggingface_hub-2.4.0-py3-none-any.whl",
+          "url": "https://files.pythonhosted.org/packages/d4/55/ff47f1b082ecf5f43f4bc1e3b932d68eead171dabbbd1a92666c686301d7/huggingface_hub-2.4.0-py3-none-any.whl",
+          "revision": "ff47f1b082ecf5f43f4bc1e3b932d68eead171dabbbd1a92666c686301d7",
+          "sha256": "42ecfd93ede47bdd333daebbf66a32d7bfe2e18752754fe4d2d4f98a0179d801",
+          "size": 857021,
+          "name": "huggingface-hub",
+          "version": "2.4.0"
+        },
+        {
+          "path": "wheelhouse/idna-3.18-py3-none-any.whl",
+          "url": "https://files.pythonhosted.org/packages/1e/5e/d4e9f1a599fb8e573b7b87160658329fbf28d19eac2718f51fc3def3aa5a/idna-3.18-py3-none-any.whl",
+          "revision": "d4e9f1a599fb8e573b7b87160658329fbf28d19eac2718f51fc3def3aa5a",
+          "sha256": "7f952cbe720b688055e3f87de14f5c3e5fdaa8bc3928985c4077ca689de849a2",
+          "size": 65455,
+          "name": "idna",
+          "version": "3.18"
+        },
+        {
+          "path": "wheelhouse/markdown_it_py-4.2.0-py3-none-any.whl",
+          "url": "https://files.pythonhosted.org/packages/b3/81/4da04ced5a082363ecfa159c010d200ecbd959ae410c10c0264a38cac0f5/markdown_it_py-4.2.0-py3-none-any.whl",
+          "revision": "4da04ced5a082363ecfa159c010d200ecbd959ae410c10c0264a38cac0f5",
+          "sha256": "9f7ebbcd14fe59494226453aed97c1070d83f8d24b6fc3a3bcf9a38092641c4a",
+          "size": 91687,
+          "name": "markdown-it-py",
+          "version": "4.2.0"
+        },
+        {
+          "path": "wheelhouse/mdurl-0.1.2-py3-none-any.whl",
+          "url": "https://files.pythonhosted.org/packages/b3/38/89ba8ad64ae25be8de66a6d463314cf1eb366222074cfda9ee839c56a4b4/mdurl-0.1.2-py3-none-any.whl",
+          "revision": "89ba8ad64ae25be8de66a6d463314cf1eb366222074cfda9ee839c56a4b4",
+          "sha256": "84008a41e51615a49fc9966191ff91509e3c40b939176e643fd50a5c2196b8f8",
+          "size": 9979,
+          "name": "mdurl",
+          "version": "0.1.2"
+        },
+        {
+          "path": "wheelhouse/ml_dtypes-0.7.0-cp313-cp313-macosx_10_13_universal2.whl",
+          "url": "https://files.pythonhosted.org/packages/38/64/e435533e50e407cd7f8cb9570f824c3e0e40463715cc6f4bfccf81632107/ml_dtypes-0.7.0-cp313-cp313-macosx_10_13_universal2.whl",
+          "revision": "e435533e50e407cd7f8cb9570f824c3e0e40463715cc6f4bfccf81632107",
+          "sha256": "1c442cebb388bbe3bcebda9e3864bdbb719a2611742fdd72687b424b5b3a4080",
+          "size": 738753,
+          "name": "ml-dtypes",
+          "version": "0.7.0"
+        },
+        {
+          "path": "wheelhouse/numpy-2.5.5-cp313-cp313-macosx_14_0_arm64.whl",
+          "url": "https://files.pythonhosted.org/packages/03/bd/a1a721ab8da5632c811caf56b7735646a440eddbbf6e57817ae1a900c9c9/numpy-2.5.5-cp313-cp313-macosx_14_0_arm64.whl",
+          "revision": "a1a721ab8da5632c811caf56b7735646a440eddbbf6e57817ae1a900c9c9",
+          "sha256": "e0cf407a83118faf0463ade48a4533982f1737c7c58aac29e08855f7d9ad2977",
+          "size": 5508218,
+          "name": "numpy",
+          "version": "2.5.5"
+        },
+        {
+          "path": "wheelhouse/onnx-1.23.2-cp312-abi3-macosx_13_0_universal2.whl",
+          "url": "https://files.pythonhosted.org/packages/d7/d9/967d6f6838ad60964de912a5e7d01915282899b254460705d952f5d14c1a/onnx-1.23.2-cp312-abi3-macosx_13_0_universal2.whl",
+          "revision": "967d6f6838ad60964de912a5e7d01915282899b254460705d952f5d14c1a",
+          "sha256": "1b8680ce1e6a9a4736374a9dce4de14ea8ee05e0dccf0784a78a6e5646bdc1f6",
+          "size": 9725612,
+          "name": "onnx",
+          "version": "1.23.2"
+        },
+        {
+          "path": "wheelhouse/onnxruntime-1.32.0-cp313-cp313-macosx_14_0_arm64.whl",
+          "url": "https://files.pythonhosted.org/packages/f1/0c/97eb4ac42266545d7630e8231f8cc969f5c3f144d2ee6cb568ef45f81360/onnxruntime-1.32.0-cp313-cp313-macosx_14_0_arm64.whl",
+          "revision": "97eb4ac42266545d7630e8231f8cc969f5c3f144d2ee6cb568ef45f81360",
+          "sha256": "27bf5dad46355a8a435c9c4e1556464d99ca834ea44e0f452909712068b8821b",
+          "size": 22518865,
+          "name": "onnxruntime",
+          "version": "1.32.0"
+        },
+        {
+          "path": "wheelhouse/packaging-26.3-py3-none-any.whl",
+          "url": "https://files.pythonhosted.org/packages/63/34/ba1c580383c9eada3711951fef0795c80b829a078d72188184bcab9dd527/packaging-26.3-py3-none-any.whl",
+          "revision": "ba1c580383c9eada3711951fef0795c80b829a078d72188184bcab9dd527",
+          "sha256": "d7193f7c8e4e93f444fde0262bf90af30e16fa0ad0ad44cb553c87339b23cd1c",
+          "size": 129956,
+          "name": "packaging",
+          "version": "26.3"
+        },
+        {
+          "path": "wheelhouse/protobuf-7.36.2-cp310-abi3-macosx_10_9_universal2.whl",
+          "url": "https://files.pythonhosted.org/packages/32/72/98342feb672507c8f3a69e34b4fa8961f608edba5c1a48a6f47156d92cb5/protobuf-7.36.2-cp310-abi3-macosx_10_9_universal2.whl",
+          "revision": "98342feb672507c8f3a69e34b4fa8961f608edba5c1a48a6f47156d92cb5",
+          "sha256": "cbc70b17ee27e28894c7fee8bb04be1abead49e936bc70eb60052531eee2079e",
+          "size": 456039,
+          "name": "protobuf",
+          "version": "7.36.2"
+        },
+        {
+          "path": "wheelhouse/pydantic-2.14.3-py3-none-any.whl",
+          "url": "https://files.pythonhosted.org/packages/72/b8/b864503789ef5c58597d2a7b4adbee62c26440ab1e682581fc6838df8947/pydantic-2.14.3-py3-none-any.whl",
+          "revision": "b864503789ef5c58597d2a7b4adbee62c26440ab1e682581fc6838df8947",
+          "sha256": "3f7b347782ab7e4cf4c798496ae3a82787d9f21ec12676a9c564355eeef8daa8",
+          "size": 494071,
+          "name": "pydantic",
+          "version": "2.14.3"
+        },
+        {
+          "path": "wheelhouse/pydantic_core-2.50.4-cp313-cp313-macosx_11_0_arm64.whl",
+          "url": "https://files.pythonhosted.org/packages/90/a9/fc89a632331882c4cb91b949003418e6f5085ddcf2c9b875d499682bca91/pydantic_core-2.50.4-cp313-cp313-macosx_11_0_arm64.whl",
+          "revision": "fc89a632331882c4cb91b949003418e6f5085ddcf2c9b875d499682bca91",
+          "sha256": "1239daaf063e62213ca1f34d96663900bd7510c42a786e843fd328af70e46445",
+          "size": 2108326,
+          "name": "pydantic-core",
+          "version": "2.50.4"
+        },
+        {
+          "path": "wheelhouse/pygments-2.20.0-py3-none-any.whl",
+          "url": "https://files.pythonhosted.org/packages/f4/7e/a72dd26f3b0f4f2bf1dd8923c85f7ceb43172af56d63c7383eb62b332364/pygments-2.20.0-py3-none-any.whl",
+          "revision": "a72dd26f3b0f4f2bf1dd8923c85f7ceb43172af56d63c7383eb62b332364",
+          "sha256": "81a9e26dd42fd28a23a2d169d86d7ac03b46e2f8b59ed4698fb4785f946d0176",
+          "size": 1231151,
+          "name": "pygments",
+          "version": "2.20.0"
+        },
+        {
+          "path": "wheelhouse/pyyaml-6.0.3-cp313-cp313-macosx_11_0_arm64.whl",
+          "url": "https://files.pythonhosted.org/packages/b1/16/95309993f1d3748cd644e02e38b75d50cbc0d9561d21f390a76242ce073f/pyyaml-6.0.3-cp313-cp313-macosx_11_0_arm64.whl",
+          "revision": "95309993f1d3748cd644e02e38b75d50cbc0d9561d21f390a76242ce073f",
+          "sha256": "2283a07e2c21a2aa78d9c4442724ec1eb15f5e42a723b99cb3d822d48f5f7ad1",
+          "size": 173252,
+          "name": "pyyaml",
+          "version": "6.0.3"
+        },
+        {
+          "path": "wheelhouse/rich-15.0.0-py3-none-any.whl",
+          "url": "https://files.pythonhosted.org/packages/82/3b/64d4899d73f91ba49a8c18a8ff3f0ea8f1c1d75481760df8c68ef5235bf5/rich-15.0.0-py3-none-any.whl",
+          "revision": "64d4899d73f91ba49a8c18a8ff3f0ea8f1c1d75481760df8c68ef5235bf5",
+          "sha256": "33bd4ef74232fb73fe9279a257718407f169c09b78a87ad3d296f548e27de0bb",
+          "size": 310654,
+          "name": "rich",
+          "version": "15.0.0"
+        },
+        {
+          "path": "wheelhouse/shellingham-1.5.4-py2.py3-none-any.whl",
+          "url": "https://files.pythonhosted.org/packages/e0/f9/0595336914c5619e5f28a1fb793285925a8cd4b432c9da0a987836c7f822/shellingham-1.5.4-py2.py3-none-any.whl",
+          "revision": "0595336914c5619e5f28a1fb793285925a8cd4b432c9da0a987836c7f822",
+          "sha256": "7ecfff8f2fd72616f7481040475a65b2bf8af90a56c89140852d1120324e8686",
+          "size": 9755,
+          "name": "shellingham",
+          "version": "1.5.4"
+        },
+        {
+          "path": "wheelhouse/tokenizers-0.23.3-cp310-abi3-macosx_11_0_arm64.whl",
+          "url": "https://files.pythonhosted.org/packages/b2/72/01e49f032bb346e5aaf06c10c74fe8aeec847173adbadd66eb7c53054bf2/tokenizers-0.23.3-cp310-abi3-macosx_11_0_arm64.whl",
+          "revision": "01e49f032bb346e5aaf06c10c74fe8aeec847173adbadd66eb7c53054bf2",
+          "sha256": "68649e97d5b43c44c031d8d848874a6eecae8f8fe40ea989aa777a5a83aca716",
+          "size": 3101381,
+          "name": "tokenizers",
+          "version": "0.23.3"
+        },
+        {
+          "path": "wheelhouse/tqdm-4.70.1-py3-none-any.whl",
+          "url": "https://files.pythonhosted.org/packages/a7/03/921a3d3c75785aca9ebfbfcabfbc3a1be12e2ab5265deb026d55a5a3f83e/tqdm-4.70.1-py3-none-any.whl",
+          "revision": "921a3d3c75785aca9ebfbfcabfbc3a1be12e2ab5265deb026d55a5a3f83e",
+          "sha256": "c293e525e6fef9c20e8728fd4612df02a0aa31bb5fe91ecd93e123b1b7bffa73",
+          "size": 80199,
+          "name": "tqdm",
+          "version": "4.70.1"
+        },
+        {
+          "path": "wheelhouse/truststore-0.10.5-py3-none-any.whl",
+          "url": "https://files.pythonhosted.org/packages/51/e9/3a7820be2bb0fe53b6bc9c3be26d3d1158004e4c3ab953aa6840b955b1e9/truststore-0.10.5-py3-none-any.whl",
+          "revision": "3a7820be2bb0fe53b6bc9c3be26d3d1158004e4c3ab953aa6840b955b1e9",
+          "sha256": "9aaaedaefaf06d8b206278cf8b5012bc897f485a874503501e12d776df78951c",
+          "size": 19017,
+          "name": "truststore",
+          "version": "0.10.5"
+        },
+        {
+          "path": "wheelhouse/typer-0.28.0-py3-none-any.whl",
+          "url": "https://files.pythonhosted.org/packages/19/98/8ef60c7cd773dbab9d276a4c7bff505913a25b61acd8a9ef01ceeb70f554/typer-0.28.0-py3-none-any.whl",
+          "revision": "8ef60c7cd773dbab9d276a4c7bff505913a25b61acd8a9ef01ceeb70f554",
+          "sha256": "afd18929180b706c5e9a239f53c3c8136903553c0c2d460598bbaa924191d4ab",
+          "size": 123253,
+          "name": "typer",
+          "version": "0.28.0"
+        },
+        {
+          "path": "wheelhouse/typing_extensions-4.16.0-py3-none-any.whl",
+          "url": "https://files.pythonhosted.org/packages/49/d3/b8441a820a491ddfc024b0b0cf0393375b75ea13866d9c66727e54c2fc80/typing_extensions-4.16.0-py3-none-any.whl",
+          "revision": "b8441a820a491ddfc024b0b0cf0393375b75ea13866d9c66727e54c2fc80",
+          "sha256": "481caa481374e813c1b176ada14e97f1f67a4539ce9cfeb3f350d78d6370c2e8",
+          "size": 45571,
+          "name": "typing-extensions",
+          "version": "4.16.0"
+        },
+        {
+          "path": "wheelhouse/typing_inspection-0.4.4-py3-none-any.whl",
+          "url": "https://files.pythonhosted.org/packages/67/81/4add07e5172b7ac40d8ed5ff580409a7801a4fe26d529bdd915401dabfbe/typing_inspection-0.4.4-py3-none-any.whl",
+          "revision": "4add07e5172b7ac40d8ed5ff580409a7801a4fe26d529bdd915401dabfbe",
+          "sha256": "65b8397ba37ccbce054456aaccddfc91e6e3083c92824df348d96ca832f3f147",
+          "size": 14750,
+          "name": "typing-inspection",
+          "version": "0.4.4"
+        }
+      ]
+    },
+    {
+      "system": "Darwin",
+      "machine": "arm64",
+      "python_version": "3.14",
+      "packages": [
+        {
+          "path": "wheelhouse/annotated_doc-0.0.4-py3-none-any.whl",
+          "url": "https://files.pythonhosted.org/packages/1e/d3/26bf1008eb3d2daa8ef4cacc7f3bfdc11818d111f7e2d0201bc6e3b49d45/annotated_doc-0.0.4-py3-none-any.whl",
+          "revision": "26bf1008eb3d2daa8ef4cacc7f3bfdc11818d111f7e2d0201bc6e3b49d45",
+          "sha256": "571ac1dc6991c450b25a9c2d84a3705e2ae7a53467b5d111c24fa8baabbed320",
+          "size": 5303,
+          "name": "annotated-doc",
+          "version": "0.0.4"
+        },
+        {
+          "path": "wheelhouse/annotated_types-0.7.0-py3-none-any.whl",
+          "url": "https://files.pythonhosted.org/packages/78/b6/6307fbef88d9b5ee7421e68d78a9f162e0da4900bc5f5793f6d3d0e34fb8/annotated_types-0.7.0-py3-none-any.whl",
+          "revision": "6307fbef88d9b5ee7421e68d78a9f162e0da4900bc5f5793f6d3d0e34fb8",
+          "sha256": "1f02e8b43a8fbbc3f3e0d4f0f4bfc8131bcb4eebe8849b8e5c773f3a1c582a53",
+          "size": 13643,
+          "name": "annotated-types",
+          "version": "0.7.0"
+        },
+        {
+          "path": "wheelhouse/anyio-4.15.1-py3-none-any.whl",
+          "url": "https://files.pythonhosted.org/packages/12/b8/4bd346e22b28902df4d651910f5242c28d84e4a5c2435ca5c3f797ed7e2e/anyio-4.15.1-py3-none-any.whl",
+          "revision": "4bd346e22b28902df4d651910f5242c28d84e4a5c2435ca5c3f797ed7e2e",
+          "sha256": "6152fdbbf9a77fdec97731721bebf7c4c44f7c29b424b0065826173efc7ed101",
+          "size": 132079,
+          "name": "anyio",
+          "version": "4.15.1"
+        },
+        {
+          "path": "wheelhouse/certifi-2026.10.19-py3-none-any.whl",
+          "url": "https://files.pythonhosted.org/packages/c4/51/29046e48f693c54e5b7412216d447a1d8362c9653148d98c02cdf65fa733/certifi-2026.10.19-py3-none-any.whl",
+          "revision": "29046e48f693c54e5b7412216d447a1d8362c9653148d98c02cdf65fa733",
+          "sha256": "42d35340cc5b9ba78e818ddbff0c5b1c2b779de448a340fd1b989f5fa8670e1b",
+          "size": 136464,
+          "name": "certifi",
+          "version": "2026.10.19"
+        },
+        {
+          "path": "wheelhouse/click-8.5.0-py3-none-any.whl",
+          "url": "https://files.pythonhosted.org/packages/58/50/6c0d534c5f134586a8e1ba4e330569e32f057e33372ae556463212fb4cd3/click-8.5.0-py3-none-any.whl",
+          "revision": "6c0d534c5f134586a8e1ba4e330569e32f057e33372ae556463212fb4cd3",
+          "sha256": "255bc9599cf7748b4b1a446ccc735421bd08a2ae529a8b88597d3de5664ee360",
+          "size": 125251,
+          "name": "click",
+          "version": "8.5.0"
+        },
+        {
+          "path": "wheelhouse/filelock-4.2.10-py3-none-any.whl",
+          "url": "https://files.pythonhosted.org/packages/ef/90/5d0096a325aa0f83ba7a3968bfb485b67e32c947bdf9cd0fcb4b485be718/filelock-4.2.10-py3-none-any.whl",
+          "revision": "5d0096a325aa0f83ba7a3968bfb485b67e32c947bdf9cd0fcb4b485be718",
+          "sha256": "9479aaeb4db20b5a53e3da28493edd24720b66b8a0b84030aa56ccdf243d6857",
+          "size": 218040,
+          "name": "filelock",
+          "version": "4.2.10"
+        },
+        {
+          "path": "wheelhouse/flatbuffers-25.12.19-py2.py3-none-any.whl",
+          "url": "https://files.pythonhosted.org/packages/e8/2d/d2a548598be01649e2d46231d151a6c56d10b964d94043a335ae56ea2d92/flatbuffers-25.12.19-py2.py3-none-any.whl",
+          "revision": "d2a548598be01649e2d46231d151a6c56d10b964d94043a335ae56ea2d92",
+          "sha256": "7634f50c427838bb021c2d66a3d1168e9d199b0607e6329399f04846d42e20b4",
+          "size": 26661,
+          "name": "flatbuffers",
+          "version": "25.12.19"
+        },
+        {
+          "path": "wheelhouse/fsspec-2026.9.0-py3-none-any.whl",
+          "url": "https://files.pythonhosted.org/packages/6c/c0/a98505f18594f1bce828bb159cec0fcf9860562f1a2c85913409fc8f3d9e/fsspec-2026.9.0-py3-none-any.whl",
+          "revision": "a98505f18594f1bce828bb159cec0fcf9860562f1a2c85913409fc8f3d9e",
+          "sha256": "8dd6e646e99ea382bd85f97a45e6b526a442d79423a7dc673f1e2756d05fcb5f",
+          "size": 221738,
+          "name": "fsspec",
+          "version": "2026.9.0"
+        },
+        {
+          "path": "wheelhouse/h11-0.16.0-py3-none-any.whl",
+          "url": "https://files.pythonhosted.org/packages/04/4b/29cac41a4d98d144bf5f6d33995617b185d14b22401f75ca86f384e87ff1/h11-0.16.0-py3-none-any.whl",
+          "revision": "29cac41a4d98d144bf5f6d33995617b185d14b22401f75ca86f384e87ff1",
+          "sha256": "63cf8bbe7522de3bf65932fda1d9c2772064ffb3dae62d55932da54b31cb6c86",
+          "size": 37515,
+          "name": "h11",
+          "version": "0.16.0"
+        },
+        {
+          "path": "wheelhouse/hf_xet-1.8.0-cp38-abi3-macosx_11_0_arm64.whl",
+          "url": "https://files.pythonhosted.org/packages/d4/f2/ef25e2085e92dcaeaa675331e443923aed2006f6fe2d984e15d8b8d40766/hf_xet-1.8.0-cp38-abi3-macosx_11_0_arm64.whl",
+          "revision": "ef25e2085e92dcaeaa675331e443923aed2006f6fe2d984e15d8b8d40766",
+          "sha256": "3e8934784425781f0f779b91044df441f3a7af4dab47375d7e3aeaecbb8eecb4",
+          "size": 3600947,
+          "name": "hf-xet",
+          "version": "1.8.0"
+        },
+        {
+          "path": "wheelhouse/httpcore-1.0.9-py3-none-any.whl",
+          "url": "https://files.pythonhosted.org/packages/7e/f5/f66802a942d491edb555dd61e3a9961140fd64c90bce1eafd741609d334d/httpcore-1.0.9-py3-none-any.whl",
+          "revision": "f66802a942d491edb555dd61e3a9961140fd64c90bce1eafd741609d334d",
+          "sha256": "2d400746a40668fc9dec9810239072b40b4484b640a8c38fd654a024c7a1bf55",
+          "size": 78784,
+          "name": "httpcore",
+          "version": "1.0.9"
+        },
+        {
+          "path": "wheelhouse/httpcore2-2.16.2-py3-none-any.whl",
+          "url": "https://files.pythonhosted.org/packages/2a/e8/009c347feac27f8960605aa98d55ed263b5870dd4fd80b82fd1d00d5716c/httpcore2-2.16.2-py3-none-any.whl",
+          "revision": "009c347feac27f8960605aa98d55ed263b5870dd4fd80b82fd1d00d5716c",
+          "sha256": "16051ae2a42f776007543f32de9349a317b23d2cbb4e1456b4bac0e88b87419a",
+          "size": 85551,
+          "name": "httpcore2",
+          "version": "2.16.2"
+        },
+        {
+          "path": "wheelhouse/httpx-0.28.1-py3-none-any.whl",
+          "url": "https://files.pythonhosted.org/packages/2a/39/e50c7c3a983047577ee07d2a9e53faf5a69493943ec3f6a384bdc792deb2/httpx-0.28.1-py3-none-any.whl",
+          "revision": "e50c7c3a983047577ee07d2a9e53faf5a69493943ec3f6a384bdc792deb2",
+          "sha256": "d909fcccc110f8c7faf814ca82a9a4d816bc5a6dbfea25d6591d6985b8ba59ad",
+          "size": 73517,
+          "name": "httpx",
+          "version": "0.28.1"
+        },
+        {
+          "path": "wheelhouse/httpx2-2.16.2-py3-none-any.whl",
+          "url": "https://files.pythonhosted.org/packages/77/de/8c4306a3d6aa2495111986addf33a9e561eff4c47552e4c4b9251160d0ad/httpx2-2.16.2-py3-none-any.whl",
+          "revision": "8c4306a3d6aa2495111986addf33a9e561eff4c47552e4c4b9251160d0ad",
+          "sha256": "f05c13aade4c45dbf1c9060647a1058f0acad62398fad96e741269edb33d46f5",
+          "size": 97893,
+          "name": "httpx2",
+          "version": "2.16.2"
+        },
+        {
+          "path": "wheelhouse/huggingface_hub-2.4.0-py3-none-any.whl",
+          "url": "https://files.pythonhosted.org/packages/d4/55/ff47f1b082ecf5f43f4bc1e3b932d68eead171dabbbd1a92666c686301d7/huggingface_hub-2.4.0-py3-none-any.whl",
+          "revision": "ff47f1b082ecf5f43f4bc1e3b932d68eead171dabbbd1a92666c686301d7",
+          "sha256": "42ecfd93ede47bdd333daebbf66a32d7bfe2e18752754fe4d2d4f98a0179d801",
+          "size": 857021,
+          "name": "huggingface-hub",
+          "version": "2.4.0"
+        },
+        {
+          "path": "wheelhouse/idna-3.18-py3-none-any.whl",
+          "url": "https://files.pythonhosted.org/packages/1e/5e/d4e9f1a599fb8e573b7b87160658329fbf28d19eac2718f51fc3def3aa5a/idna-3.18-py3-none-any.whl",
+          "revision": "d4e9f1a599fb8e573b7b87160658329fbf28d19eac2718f51fc3def3aa5a",
+          "sha256": "7f952cbe720b688055e3f87de14f5c3e5fdaa8bc3928985c4077ca689de849a2",
+          "size": 65455,
+          "name": "idna",
+          "version": "3.18"
+        },
+        {
+          "path": "wheelhouse/markdown_it_py-4.2.0-py3-none-any.whl",
+          "url": "https://files.pythonhosted.org/packages/b3/81/4da04ced5a082363ecfa159c010d200ecbd959ae410c10c0264a38cac0f5/markdown_it_py-4.2.0-py3-none-any.whl",
+          "revision": "4da04ced5a082363ecfa159c010d200ecbd959ae410c10c0264a38cac0f5",
+          "sha256": "9f7ebbcd14fe59494226453aed97c1070d83f8d24b6fc3a3bcf9a38092641c4a",
+          "size": 91687,
+          "name": "markdown-it-py",
+          "version": "4.2.0"
+        },
+        {
+          "path": "wheelhouse/mdurl-0.1.2-py3-none-any.whl",
+          "url": "https://files.pythonhosted.org/packages/b3/38/89ba8ad64ae25be8de66a6d463314cf1eb366222074cfda9ee839c56a4b4/mdurl-0.1.2-py3-none-any.whl",
+          "revision": "89ba8ad64ae25be8de66a6d463314cf1eb366222074cfda9ee839c56a4b4",
+          "sha256": "84008a41e51615a49fc9966191ff91509e3c40b939176e643fd50a5c2196b8f8",
+          "size": 9979,
+          "name": "mdurl",
+          "version": "0.1.2"
+        },
+        {
+          "path": "wheelhouse/ml_dtypes-0.7.0-cp314-cp314-macosx_10_15_universal2.whl",
+          "url": "https://files.pythonhosted.org/packages/98/71/51867a1a1bcdcbf15cbe905107c0bcff99844d38fba3e92a3fa19ea45e4d/ml_dtypes-0.7.0-cp314-cp314-macosx_10_15_universal2.whl",
+          "revision": "51867a1a1bcdcbf15cbe905107c0bcff99844d38fba3e92a3fa19ea45e4d",
+          "sha256": "364d3b29ef3d06cd7f6bdfd7bd235f8dba104d7aa0de77df31b804d47b7b904f",
+          "size": 739397,
+          "name": "ml-dtypes",
+          "version": "0.7.0"
+        },
+        {
+          "path": "wheelhouse/numpy-2.5.5-cp314-cp314-macosx_14_0_arm64.whl",
+          "url": "https://files.pythonhosted.org/packages/4c/e1/016c3d9c9c6e5a457d615cfbcf6bcd01a4cabde82c639776be23365186c1/numpy-2.5.5-cp314-cp314-macosx_14_0_arm64.whl",
+          "revision": "016c3d9c9c6e5a457d615cfbcf6bcd01a4cabde82c639776be23365186c1",
+          "sha256": "229743571f901a082f031f511dc4f926b4b4a714075d98b1ff2af62d836365ac",
+          "size": 5518338,
+          "name": "numpy",
+          "version": "2.5.5"
+        },
+        {
+          "path": "wheelhouse/onnx-1.23.2-cp312-abi3-macosx_13_0_universal2.whl",
+          "url": "https://files.pythonhosted.org/packages/d7/d9/967d6f6838ad60964de912a5e7d01915282899b254460705d952f5d14c1a/onnx-1.23.2-cp312-abi3-macosx_13_0_universal2.whl",
+          "revision": "967d6f6838ad60964de912a5e7d01915282899b254460705d952f5d14c1a",
+          "sha256": "1b8680ce1e6a9a4736374a9dce4de14ea8ee05e0dccf0784a78a6e5646bdc1f6",
+          "size": 9725612,
+          "name": "onnx",
+          "version": "1.23.2"
+        },
+        {
+          "path": "wheelhouse/onnxruntime-1.32.0-cp314-cp314-macosx_14_0_arm64.whl",
+          "url": "https://files.pythonhosted.org/packages/39/d7/2aaaf8e62912c222cbda5779ffacbea026e4953682680ca3eddd41075774/onnxruntime-1.32.0-cp314-cp314-macosx_14_0_arm64.whl",
+          "revision": "2aaaf8e62912c222cbda5779ffacbea026e4953682680ca3eddd41075774",
+          "sha256": "ab327b736552324af8d2a38bef5a65ed773f67184a36ff642beec7f5b4e9b03f",
+          "size": 22520362,
+          "name": "onnxruntime",
+          "version": "1.32.0"
+        },
+        {
+          "path": "wheelhouse/packaging-26.3-py3-none-any.whl",
+          "url": "https://files.pythonhosted.org/packages/63/34/ba1c580383c9eada3711951fef0795c80b829a078d72188184bcab9dd527/packaging-26.3-py3-none-any.whl",
+          "revision": "ba1c580383c9eada3711951fef0795c80b829a078d72188184bcab9dd527",
+          "sha256": "d7193f7c8e4e93f444fde0262bf90af30e16fa0ad0ad44cb553c87339b23cd1c",
+          "size": 129956,
+          "name": "packaging",
+          "version": "26.3"
+        },
+        {
+          "path": "wheelhouse/protobuf-7.36.2-cp310-abi3-macosx_10_9_universal2.whl",
+          "url": "https://files.pythonhosted.org/packages/32/72/98342feb672507c8f3a69e34b4fa8961f608edba5c1a48a6f47156d92cb5/protobuf-7.36.2-cp310-abi3-macosx_10_9_universal2.whl",
+          "revision": "98342feb672507c8f3a69e34b4fa8961f608edba5c1a48a6f47156d92cb5",
+          "sha256": "cbc70b17ee27e28894c7fee8bb04be1abead49e936bc70eb60052531eee2079e",
+          "size": 456039,
+          "name": "protobuf",
+          "version": "7.36.2"
+        },
+        {
+          "path": "wheelhouse/pydantic-2.14.3-py3-none-any.whl",
+          "url": "https://files.pythonhosted.org/packages/72/b8/b864503789ef5c58597d2a7b4adbee62c26440ab1e682581fc6838df8947/pydantic-2.14.3-py3-none-any.whl",
+          "revision": "b864503789ef5c58597d2a7b4adbee62c26440ab1e682581fc6838df8947",
+          "sha256": "3f7b347782ab7e4cf4c798496ae3a82787d9f21ec12676a9c564355eeef8daa8",
+          "size": 494071,
+          "name": "pydantic",
+          "version": "2.14.3"
+        },
+        {
+          "path": "wheelhouse/pydantic_core-2.50.4-cp314-cp314-macosx_11_0_arm64.whl",
+          "url": "https://files.pythonhosted.org/packages/56/32/92c174c17bfc5fc52d0c064e6a7969a727731e25829ede752fba8bacce0f/pydantic_core-2.50.4-cp314-cp314-macosx_11_0_arm64.whl",
+          "revision": "92c174c17bfc5fc52d0c064e6a7969a727731e25829ede752fba8bacce0f",
+          "sha256": "a4bb174bd65f795c39ad6642d9d5bdc43351b306b7d0a654ab0d0abb38be245f",
+          "size": 2108348,
+          "name": "pydantic-core",
+          "version": "2.50.4"
+        },
+        {
+          "path": "wheelhouse/pygments-2.20.0-py3-none-any.whl",
+          "url": "https://files.pythonhosted.org/packages/f4/7e/a72dd26f3b0f4f2bf1dd8923c85f7ceb43172af56d63c7383eb62b332364/pygments-2.20.0-py3-none-any.whl",
+          "revision": "a72dd26f3b0f4f2bf1dd8923c85f7ceb43172af56d63c7383eb62b332364",
+          "sha256": "81a9e26dd42fd28a23a2d169d86d7ac03b46e2f8b59ed4698fb4785f946d0176",
+          "size": 1231151,
+          "name": "pygments",
+          "version": "2.20.0"
+        },
+        {
+          "path": "wheelhouse/pyyaml-6.0.3-cp314-cp314-macosx_11_0_arm64.whl",
+          "url": "https://files.pythonhosted.org/packages/bd/9c/4d95bb87eb2063d20db7b60faa3840c1b18025517ae857371c4dd55a6b3a/pyyaml-6.0.3-cp314-cp314-macosx_11_0_arm64.whl",
+          "revision": "4d95bb87eb2063d20db7b60faa3840c1b18025517ae857371c4dd55a6b3a",
+          "sha256": "34d5fcd24b8445fadc33f9cf348c1047101756fd760b4dacb5c3e99755703310",
+          "size": 173809,
+          "name": "pyyaml",
+          "version": "6.0.3"
+        },
+        {
+          "path": "wheelhouse/rich-15.0.0-py3-none-any.whl",
+          "url": "https://files.pythonhosted.org/packages/82/3b/64d4899d73f91ba49a8c18a8ff3f0ea8f1c1d75481760df8c68ef5235bf5/rich-15.0.0-py3-none-any.whl",
+          "revision": "64d4899d73f91ba49a8c18a8ff3f0ea8f1c1d75481760df8c68ef5235bf5",
+          "sha256": "33bd4ef74232fb73fe9279a257718407f169c09b78a87ad3d296f548e27de0bb",
+          "size": 310654,
+          "name": "rich",
+          "version": "15.0.0"
+        },
+        {
+          "path": "wheelhouse/shellingham-1.5.4-py2.py3-none-any.whl",
+          "url": "https://files.pythonhosted.org/packages/e0/f9/0595336914c5619e5f28a1fb793285925a8cd4b432c9da0a987836c7f822/shellingham-1.5.4-py2.py3-none-any.whl",
+          "revision": "0595336914c5619e5f28a1fb793285925a8cd4b432c9da0a987836c7f822",
+          "sha256": "7ecfff8f2fd72616f7481040475a65b2bf8af90a56c89140852d1120324e8686",
+          "size": 9755,
+          "name": "shellingham",
+          "version": "1.5.4"
+        },
+        {
+          "path": "wheelhouse/tokenizers-0.23.3-cp310-abi3-macosx_11_0_arm64.whl",
+          "url": "https://files.pythonhosted.org/packages/b2/72/01e49f032bb346e5aaf06c10c74fe8aeec847173adbadd66eb7c53054bf2/tokenizers-0.23.3-cp310-abi3-macosx_11_0_arm64.whl",
+          "revision": "01e49f032bb346e5aaf06c10c74fe8aeec847173adbadd66eb7c53054bf2",
+          "sha256": "68649e97d5b43c44c031d8d848874a6eecae8f8fe40ea989aa777a5a83aca716",
+          "size": 3101381,
+          "name": "tokenizers",
+          "version": "0.23.3"
+        },
+        {
+          "path": "wheelhouse/tqdm-4.70.1-py3-none-any.whl",
+          "url": "https://files.pythonhosted.org/packages/a7/03/921a3d3c75785aca9ebfbfcabfbc3a1be12e2ab5265deb026d55a5a3f83e/tqdm-4.70.1-py3-none-any.whl",
+          "revision": "921a3d3c75785aca9ebfbfcabfbc3a1be12e2ab5265deb026d55a5a3f83e",
+          "sha256": "c293e525e6fef9c20e8728fd4612df02a0aa31bb5fe91ecd93e123b1b7bffa73",
+          "size": 80199,
+          "name": "tqdm",
+          "version": "4.70.1"
+        },
+        {
+          "path": "wheelhouse/truststore-0.10.5-py3-none-any.whl",
+          "url": "https://files.pythonhosted.org/packages/51/e9/3a7820be2bb0fe53b6bc9c3be26d3d1158004e4c3ab953aa6840b955b1e9/truststore-0.10.5-py3-none-any.whl",
+          "revision": "3a7820be2bb0fe53b6bc9c3be26d3d1158004e4c3ab953aa6840b955b1e9",
+          "sha256": "9aaaedaefaf06d8b206278cf8b5012bc897f485a874503501e12d776df78951c",
+          "size": 19017,
+          "name": "truststore",
+          "version": "0.10.5"
+        },
+        {
+          "path": "wheelhouse/typer-0.28.0-py3-none-any.whl",
+          "url": "https://files.pythonhosted.org/packages/19/98/8ef60c7cd773dbab9d276a4c7bff505913a25b61acd8a9ef01ceeb70f554/typer-0.28.0-py3-none-any.whl",
+          "revision": "8ef60c7cd773dbab9d276a4c7bff505913a25b61acd8a9ef01ceeb70f554",
+          "sha256": "afd18929180b706c5e9a239f53c3c8136903553c0c2d460598bbaa924191d4ab",
+          "size": 123253,
+          "name": "typer",
+          "version": "0.28.0"
+        },
+        {
+          "path": "wheelhouse/typing_extensions-4.16.0-py3-none-any.whl",
+          "url": "https://files.pythonhosted.org/packages/49/d3/b8441a820a491ddfc024b0b0cf0393375b75ea13866d9c66727e54c2fc80/typing_extensions-4.16.0-py3-none-any.whl",
+          "revision": "b8441a820a491ddfc024b0b0cf0393375b75ea13866d9c66727e54c2fc80",
+          "sha256": "481caa481374e813c1b176ada14e97f1f67a4539ce9cfeb3f350d78d6370c2e8",
+          "size": 45571,
+          "name": "typing-extensions",
+          "version": "4.16.0"
+        },
+        {
+          "path": "wheelhouse/typing_inspection-0.4.4-py3-none-any.whl",
+          "url": "https://files.pythonhosted.org/packages/67/81/4add07e5172b7ac40d8ed5ff580409a7801a4fe26d529bdd915401dabfbe/typing_inspection-0.4.4-py3-none-any.whl",
+          "revision": "4add07e5172b7ac40d8ed5ff580409a7801a4fe26d529bdd915401dabfbe",
+          "sha256": "65b8397ba37ccbce054456aaccddfc91e6e3083c92824df348d96ca832f3f147",
+          "size": 14750,
+          "name": "typing-inspection",
+          "version": "0.4.4"
+        }
+      ]
+    }
+  ],
+  "licenses": [
+    "BAAI/bge-m3 (MIT)",
+    "BAAI/bge-reranker-v2-m3 (Apache-2.0); ONNX export from onnx-community/bge-reranker-v2-m3-ONNX"
+  ],
+  "required_actions": [],
+  "installed_bytes": 5100273664,
+  "staging_bytes": 4697620480
+}

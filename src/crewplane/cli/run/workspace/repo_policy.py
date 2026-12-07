@@ -3,6 +3,7 @@ from __future__ import annotations
 from pathlib import Path
 
 from crewplane.core.config import Settings
+from crewplane.core.memory.project import canonical_memory_blob, generated_memory_index
 from crewplane.core.state_paths import RUNTIME_ARTIFACT_ROOTS, is_reserved_state_path
 from crewplane.core.workspace.git_policy import (
     GitTreeMode,
@@ -257,8 +258,9 @@ def validate_clean_start(
         elif record.startswith("? "):
             path = record[2:]
             project_path = project_root_relative_source_path(path, git_context)
-            if project_path is not None and not is_reserved_state_path(
-                project_path, RUNTIME_ARTIFACT_ROOTS
+            if project_path is not None and not (
+                generated_memory_index(project_path)
+                or is_reserved_state_path(project_path, RUNTIME_ARTIFACT_ROOTS)
             ):
                 untracked.append(path)
     if tracked:
@@ -315,8 +317,12 @@ def validate_source_tree(
                 "and commit it, or set settings.workspace.enabled: false."
             )
         project_path = project_root_relative_source_path(path, git_context)
-        if project_path is not None and is_reserved_state_path(
-            project_path, RUNTIME_ARTIFACT_ROOTS
+        if project_path is not None and (
+            generated_memory_index(project_path)
+            or (
+                is_reserved_state_path(project_path, RUNTIME_ARTIFACT_ROOTS)
+                and not canonical_memory_blob(project_path, mode)
+            )
         ):
             builder.errors.append(
                 "Workspace source policy failed: tracked files under reserved "

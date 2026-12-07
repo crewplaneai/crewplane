@@ -18,6 +18,7 @@ class RunCompletionReceipt(FrozenModel):
     run_id: Nonempty
     run_key_name: Nonempty
     workflow_signature: Digest
+    default_memory_extractor: Nonempty | None
     outcome: Literal["succeeded", "failed"]
     manifest_committed: bool = Field(strict=True)
     cleanup_confirmed: bool = Field(strict=True)

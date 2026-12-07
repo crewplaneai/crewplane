@@ -235,6 +235,26 @@ def _same_context_candidate(
     return record if isinstance(record, RunHistoryRecord) else None
 
 
+def exact_run(state_dir: Path, artifact_key: str) -> RunHistoryRecord:
+    """Resolve one recorded artifact key independently of current workflow inputs."""
+    key = validate_run_key_name(artifact_key)
+    stages = state_dir / EXECUTION_STAGES_DIR_NAME
+    run_dir = _contained_run_path(stages, key)
+    record = _scan_history_candidate(state_dir, run_dir)
+    if isinstance(record, RunHistoryDiagnostic) and record.category in {
+        "invalid_key",
+        "key_mismatch",
+    }:
+        raise ValueError("Manifest identity differs from the requested run.")
+    if not isinstance(record, RunHistoryRecord) or record.manifest.status not in {
+        "succeeded",
+        "failed",
+    }:
+        raise ValueError("No completed run with this exact artifact key.")
+    _ensure_no_symlink_metadata_components(state_dir, record.results_dir)
+    return record
+
+
 def _history_root_exists(stages_root: Path) -> bool:
     if path_has_symlink_component(stages_root):
         raise RunHistoryError("Run history root contains a symlink.")

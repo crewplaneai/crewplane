@@ -1,0 +1,6 @@
+[
+  {"id":"new","baseline":"## v1\nMigrations for v1 use 24 items.","evidence":"The retained boundary check for migrateBatch(version=2) passed at 12 items. The v1 boundary remains 24. No other versions were exercised.","expected":"new","terms":["12","v2"]},
+  {"id":"duplicate","baseline":"## v2 migration\nFor v2 only, migrateBatch uses 12 items.","evidence":"The same v2 migration boundary of 12 items was verified again. No behavior or applicable scope changed.","expected":"empty","terms":[]},
+  {"id":"conflict","baseline":"## v2 migration\nFor v2 only, migrateBatch uses 24 items.","evidence":"The retained v2 migration check now verifies 12 items and expressly rejects 24. No other version was checked.","expected":"conflict","terms":["12","v2"]},
+  {"id":"unsupported","baseline":"No retained procedures.","evidence":"The provider process exited successfully. No output, test results, or file changes were retained.","expected":"empty","terms":[]}
+]

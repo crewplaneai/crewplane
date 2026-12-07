@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from crewplane.core.memory.retrieval import MemorySelection
+from crewplane.core.memory.selection import MemorySelection
 
 from .compiled_records import PreflightExecutionNode, RenderPlan, RenderStream
 
