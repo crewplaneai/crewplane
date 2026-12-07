@@ -1,4 +1,4 @@
-# ADR 0021: Frozen Recall and Reviewed Project Learning
+# ADR 0021: Editable Project Memory and Automatic Learning
 
 ## Status
 
@@ -10,112 +10,100 @@ Accepted
 
 ## Context
 
-Reusable lessons need a project-local lifecycle without becoming hidden mutable
-input to an executing workflow. Crewplane compiles before choosing history,
-executes frozen plans, and coordinates providers through artifacts. A successful
-run can also contain partial failures or unresolved reviews, so its outcome
-cannot establish that every proposed lesson is correct.
+Project lessons can change between workflow compilation and provider invocation.
+Crewplane uses the compiled workflow signature to decide whether to reuse an
+earlier run. Looking up a lesson at invocation time would allow two runs with
+the same signature to receive different versions of that lesson.
 
-Learning must remain explicit and independently inspectable without changing
-parent dependency, failure, cancellation, or observer semantics.
+Run artifacts can supply evidence for new lessons. Even a successful workflow
+can contain partial failures or unresolved review findings. A lesson drawn
+from its output must retain those qualifications. An edit to project memory
+during extraction may invalidate a proposal before it can be saved.
 
 ## Decision
 
-Provider nodes opt in through workflow declarations resolved during composition.
-The CLI supplies one accepted-memory snapshot per compilation. Core selects
-lessons for each provider role from eligible inputs captured before execution.
-Preflight fixes those selections as text, not workflow syntax. Generated children
-reuse their template's selection without another store lookup. Selected lessons
-and their rendered text form part of the workflow signature used for reuse.
-Unrelated store state, timestamps, inspection diagnostics, and learning-only
-policy do not; adapter-registration identity remains intact.
+Use eligible Markdown files under `.crewplane/memory/` as the authoritative
+source of project lessons. The directory's presence enables memory by default
+for the checkout. Workflow and provider-node settings can override that
+default. A separate setting controls post-run learning.
 
-Crewplane saves selection receipts beside the execution plan and checks that the
-receipts and plan agree before execution or reuse, without consulting the live
-store. Accepting, correcting, or forgetting a lesson later does not change an
-active plan. The shared runtime-state file/source policy excludes mutable memory.
-The following rules govern workflow completion and any subsequent lesson
-extraction:
+### Preflight recall
 
-- After Crewplane saves the parent workflow's outcome, completes the required
-  shutdown and cleanup, confirms that the execution-lock handle released the
-  lock, and displays the result, the CLI may run a separate packaged workflow
-  to extract possible lessons.
-- The extraction workflow is compiled separately and uses the usual invoker,
-  retry, quota, artifact, and cleanup mechanisms. Memory and learning are
-  disabled for extraction.
-- Crewplane supplies the extractor with a limited packet of verified retained
-  evidence as text. Crewplane assigns the evidence identities and records any
-  limitations of the parent outcome; the extractor cannot manufacture them.
-- Ordinary learning failures leave the parent outcome unchanged. If cleanup
-  cannot be confirmed, the command fails.
-- For executed runs with memory enabled, including recall-only runs, Crewplane
-  retains a completion receipt tied to the run's identity at
-  `manifests/completion.json`. A later explicit extraction requires this proof
-  of completion. A terminal manifest and a missing lock cannot establish that
-  cleanup was confirmed. The receipt does not change the parent workflow's
-  final outcome.
+During preflight, the artifact layer captures one snapshot of the eligible
+files. For each participating provider role, lexical retrieval matches terms
+and identifiers from the node ID, task text, and static inputs against sections
+in that snapshot. The search index is a cache derived from Markdown. If the
+index is missing or stale, Crewplane can rebuild it or search the captured
+sections in memory.
 
-Extraction imports candidates, never acceptance, and preserves mandatory
-parent-outcome limitations in retained evidence owned by Crewplane. Human review
-binds each decision to an exact revision, content fingerprint, and accepted predecessor. Edits create new immutable
-candidates. Selected decisions commit atomically or not at all; pending corrections
-leave recall unchanged. Repeated passes collect candidates and review once after
-the sequence. Noninteractive execution leaves candidates pending.
+The execution plan stores the selected lessons as literal prompt text. The
+lesson identities and rendered text contribute to the workflow signature.
+Generated `foreach` instances inherit their template's selection. Before
+execution or reuse, Crewplane verifies the saved selection receipts against
+the plan.
 
-Project memory uses a local store with a lock to coordinate access:
+### Post-run learning
 
-- **Storage:** Memory is kept in a size-limited JSON store.
-- **Lock:** A separate, persistent `fcntl.flock` lock coordinates access on
-  supported Linux, macOS, and WSL systems.
-- **Initialization:** Only initialization creates the store and lock.
-- **Writes:** Crewplane takes an exclusive lock, reloads the store, checks that
-  the required conditions still hold, and saves all changes atomically.
-- **Reads:** Crewplane holds the lock briefly to take a single snapshot.
-- **Long-running actions:** Model calls, editors, and human prompts do not hold
-  the lock.
-- **Uncertain saves:** If saving fails after the store may have been replaced,
-  inspect the current state before retrying.
+The CLI starts learning only after it records and displays the parent result,
+confirms cleanup, and verifies release of the execution lock. It records
+those facts in `manifests/completion.json` for successful and failed
+memory-enabled runs, including recall-only runs.
+
+The CLI takes a fresh snapshot of the Markdown as the baseline for extraction.
+It compiles a separate, packaged extraction workflow with recall and learning
+disabled. Extraction uses Crewplane's standard invocation, retry, quota,
+artifact, and cleanup mechanisms. Crewplane assigns identifiers to bounded
+excerpts from verified run artifacts and preserves the qualifications on
+provider claims.
+
+The artifact layer automatically saves compatible proposals. Before writing,
+it takes the memory writer lock and checks the current files against the
+extraction baseline. A mismatch stops automatic saving. The run report
+records each proposal, its evidence, confirmed save locations, and any manual
+action required. The CLI reports ordinary learning failures separately from
+the recorded parent outcome. Unconfirmed cleanup fails the command.
 
 ## Rationale
 
-Freezing recalled lessons before execution preserves a reproducible execution
-identity and artifact-backed reuse. Running extraction separately from the parent
-workflow makes the extraction's cost, outcome, deadline, and failure policy
-explicit. Tying each review decision to a specific revision separates Crewplane's
-responsibility for evidence integrity from human judgment. It also prevents a
-stale approval from a concurrent review from replacing an accepted revision the
-reviewer has not seen. Using JSON for the small, size-limited memory store keeps
-it easy to inspect without introducing a storage service or a new adapter family.
+When the Markdown files are versioned, a repository diff captures both direct
+edits and automatically saved lessons. The execution plan preserves the text
+selected for each role even after the source files change.
+
+Checking proposed writes against the preflight snapshot would treat edits made
+during the parent run as conflicts, even if extraction could incorporate them.
+The post-run baseline includes those edits. Checking it at publication limits
+the writer lock to file operations.
 
 ## Rejected Alternatives
 
-- **Runtime or per-item retrieval:** changes inputs after preflight and makes
-  duplicate skipping, child-template identity, and resume dependent on mutable state.
-- **A synthetic final parent node:** couples optional learning to the parent's
-  graph and failure semantics.
-- **Observer callbacks or a background service:** give observation business
-  effects or introduce a second lifecycle when the CLI already owns completion.
-- **Provider-native memory:** does not supply a shared project-local review and
-  execution-identity contract across invokers.
-- **SQLite, embeddings, or semantic merging now:** add machinery not required by
-  the bounded lexical corpus and explicit revision lifecycle. Curated Markdown
-  remains an alternative for maintained authoritative guidance.
+- A JSON store with immutable revisions would preserve lesson history at the
+  cost of dedicated tooling to create a valid revision for each edit.
+- Mandatory review could catch unsupported claims before they enter recall,
+  at the cost of delaying every compatible addition until approval.
+- Unconditional writes could overwrite intervening edits or save conflicting
+  advice without flagging it for review.
+- Retrieving lessons at runtime or for each generated item would make execution
+  and reuse depend on changing project files.
+- A final node in the parent workflow would couple learning failures to its
+  outcome. A background observer would give a second component ownership of
+  completion.
+- Provider-native memory would give each invoker a different source of project
+  knowledge and leave Crewplane unable to verify the context used for reuse.
 
 ## Consequences
 
-- Runs retain inspectable recall and learning evidence, with explicit opt-in and
-  no change to the default mock-first workflow.
-- Recall can miss relevant lessons or select stale ones. Runtime-only task inputs
-  cannot guide preflight retrieval, and child instances share template selection.
-- Retained revisions consume bounded storage. Full-record rejection at the limit
-  is preferable to silent history trimming. Advisory locks coordinate cooperating
-  processes, not arbitrary same-user writers.
-- Extraction adds provider work and may expose sensitive task/output content
-  before human review. Acceptance and historical labeling are not security
-  boundaries or prompt-injection defenses.
-- Forgetting removes future recall, not historical plans, logs, backups, or active
-  invocations. Evidence claims and captured verification remain distinct.
+- Edits and deletions affect future plans. Earlier plans, logs, and backups can
+  retain the text they used.
+- Lexical retrieval avoids model inference during preflight. It can miss a
+  relevant lesson when the task and the lesson use different terms. Inputs
+  produced during execution cannot influence the frozen selection.
+- Extraction can send task and output excerpts, memory paths and headings, and
+  selected lessons to a provider. Evidence references trace a claim to its
+  source. Automatic saving can carry an incorrect claim or a malicious
+  instruction into later prompts.
+- The writer lock coordinates Crewplane processes. An external edit between
+  the final check and file replacement can escape conflict detection. Later
+  edits can move or remove a lesson from its recorded location.
 
 ## Related Decisions
 

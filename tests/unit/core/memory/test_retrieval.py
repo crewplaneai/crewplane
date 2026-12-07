@@ -8,24 +8,21 @@ import pytest
 from pydantic import ValidationError
 
 from crewplane.core.memory import query as memory_query
-from crewplane.core.memory.candidates import LessonProposal
-from crewplane.core.memory.models import MemorySnapshot
+from crewplane.core.memory.policy import MAX_QUERY_CHARS, MAX_QUERY_TERMS
 from crewplane.core.memory.query import (
-    MAX_QUERY_CHARS,
-    MAX_QUERY_TERMS,
     QUERY_REVISION,
     QueryContribution,
     QueryExclusion,
     build_query,
     tokens,
 )
-from crewplane.core.memory.rendering import render_block
-from crewplane.core.memory.retrieval import (
+from tests.experiments.memory.record_reference.lexical import RetrievalCorpus
+from tests.experiments.memory.record_reference.models import MemorySnapshot
+from tests.experiments.memory.record_reference.retrieval import (
     MemorySelection,
-    score_revision,
-    select_memory,
+    RoleRetrieval,
+    empty_selection,
 )
-from tests.helpers.memory import accepted_snapshot
 
 
 def query(text: str):
@@ -125,24 +122,6 @@ def test_prefix_only_and_truncated_relative_paths_complete_within_bounds(
     )
 
 
-def test_exact_tag_ranking_normalizes_unicode_and_case():
-    task = build_query(
-        (QueryContribution(kind="identifier", source="node", text="build"),)
-    )
-    scores = [
-        score_revision(
-            task,
-            accepted_snapshot(
-                LessonProposal(title="Lesson", body="Details", tags=(tag,))
-            )
-            .records[0]
-            .revisions[0],
-        )
-        for tag in ("build", "BUILD", "ｂｕｉｌｄ")
-    ]
-    assert scores == [(1, 1, 0)] * 3
-
-
 @pytest.mark.parametrize(
     "text,identifier,components",
     [
@@ -172,7 +151,8 @@ def test_authored_priority_and_bounded_query_diagnostics():
         contributions,
         (QueryExclusion(source="env:SECRET", reason="environment excluded"),),
     )
-    assert result.terms[:1] == ("src/important.py",)
+    assert "src/important.py" in result.terms
+    assert result.terms[0] == "unhelpful"
     assert result.examined_chars == MAX_QUERY_CHARS
     assert any("character limit" in item.reason for item in result.exclusions)
     assert result.exclusions[0].source == "env:SECRET"
@@ -215,7 +195,14 @@ def test_query_budget_preserves_later_current_context(kind, padding, reason):
     assert reconstructed.contributions == result.contributions
     assert reconstructed.examined_chars == result.examined_chars
     assert build_query(reconstructed.contributions) == reconstructed
-    selection = select_memory(MemorySnapshot(), "work", "executor", result)
+    selection = empty_selection(
+        RoleRetrieval(
+            RetrievalCorpus(MemorySnapshot()),
+            "work",
+            "executor",
+            result,
+        )
+    )
     assert MemorySelection.model_validate_json(selection.model_dump_json()) == selection
 
 
@@ -231,8 +218,8 @@ def test_query_term_budget_shares_capacity_and_keeps_source_order():
         )
     )
 
-    assert result.terms == tuple(
-        f"{prefix}{index}" for prefix in ("left", "right") for index in range(128)
+    assert result.terms == tuple(f"left{index}" for index in range(144)) + tuple(
+        f"right{index}" for index in range(112)
     )
     assert {item.source for item in result.exclusions} == {"left", "right"}
     assert all("term limit" in item.reason for item in result.exclusions)
@@ -251,24 +238,20 @@ def test_query_character_budget_redistributes_unused_shares():
 
     assert lengths["short"] == 4
     assert sum(lengths.values()) == result.examined_chars == MAX_QUERY_CHARS
-    assert (
-        max(lengths[key] for key in ("long", "file", "input"))
-        - min(lengths[key] for key in ("long", "file", "input"))
-        <= 1
-    )
+    assert lengths == {"long": 11996, "short": 4, "file": 8000, "input": 12000}
     assert {"x", "node", "y", "z"} <= set(result.terms)
     assert {item.source for item in result.exclusions} == {"long", "file", "input"}
     assert build_query(result.contributions).contributions == result.contributions
 
 
-def test_query_tokenization_never_examines_more_than_the_shared_character_cap(
+def test_query_tokenization_remains_bounded_across_source_and_facet_passes(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     examined = []
 
-    def counted_tokens(text, include_simple_identifiers=False):
+    def counted_tokens(text, include_simple_identifiers=False, cut_offsets=()):
         examined.append(len(text))
-        return tokens(text, include_simple_identifiers)
+        return tokens(text, include_simple_identifiers, cut_offsets)
 
     monkeypatch.setattr(memory_query, "tokens", counted_tokens)
     result = build_query(
@@ -278,7 +261,11 @@ def test_query_tokenization_never_examines_more_than_the_shared_character_cap(
         )
     )
 
-    assert sum(examined) == result.examined_chars == MAX_QUERY_CHARS
+    assert result.examined_chars == MAX_QUERY_CHARS
+    # Source allocation, lexical omission accounting, and facet tokenization
+    # each see only bounded captured text, rather than the original long inputs.
+    assert sum(examined) <= 3 * MAX_QUERY_CHARS
+    assert max(examined) <= MAX_QUERY_CHARS
     assert len(result.terms) <= MAX_QUERY_TERMS
     assert set(result.identifiers) <= set(result.terms)
     assert {item.source for item in result.exclusions} == {
@@ -301,8 +288,8 @@ def test_query_character_budget_handles_more_sources_than_characters():
     assert result.terms == ()
     assert result.examined_chars == len(result.contributions) == MAX_QUERY_CHARS
     assert result.exclusions == (
-        QueryExclusion(source="32000", reason="query character limit"),
-        QueryExclusion(source="32001", reason="query character limit"),
+        QueryExclusion(source="32000", reason="query character limit", start=0, end=1),
+        QueryExclusion(source="32001", reason="query character limit", start=0, end=1),
     )
     reconstructed = build_query(result.contributions)
     assert reconstructed.contributions == result.contributions
@@ -361,13 +348,13 @@ def test_query_small_inputs_keep_lexical_order_and_all_contribution_kinds():
     result = build_query(contributions, excluded)
 
     assert result.terms == (
+        "strasse",
+        "filetext",
         "readfile",
         "read",
         "file",
         "build",
         "chosen",
-        "strasse",
-        "filetext",
         "inputtext",
     )
     assert result.identifiers == ("readfile", "build")
@@ -385,203 +372,18 @@ def test_query_small_inputs_keep_lexical_order_and_all_contribution_kinds():
 
 
 def test_query_budget_policy_is_versioned_in_semantic_identity():
-    selection = select_memory(MemorySnapshot(), "work", "executor", query("read"))
+    selection = empty_selection(
+        RoleRetrieval(
+            RetrievalCorpus(MemorySnapshot()),
+            "work",
+            "executor",
+            query("read"),
+        )
+    )
 
     assert selection.query.policy_revision == QUERY_REVISION
     assert selection.semantic_payload()["query"]["policy_revision"] == QUERY_REVISION
     payload = selection.model_dump(mode="json")
     payload["query"]["policy_revision"] = QUERY_REVISION + 1
-    with pytest.raises(ValidationError, match="policy revision"):
-        MemorySelection.model_validate(payload)
-
-
-def test_accepted_only_deterministic_ranking_and_complete_packing():
-    snapshot = accepted_snapshot(
-        LessonProposal(title="Path", body="Use src/read_file.py safely."),
-        LessonProposal(title="Read file", body="Apply file reads."),
-        LessonProposal(title="No match", body="Unrelated ocean topic."),
-    )
-    selected = select_memory(snapshot, "build", "executor", query("src/read_file.py"))
-    assert selected.selected[0].revision.title == "Path"
-    assert len(selected.selected) == 2
-    assert selected == select_memory(
-        snapshot, "build", "executor", query("src/read_file.py")
-    )
-    exact = select_memory(
-        snapshot, "build", "executor", query("src/read_file.py"), max_records=1
-    )
-    assert len(exact.selected) == 1
-    assert any("record limit" in item for item in exact.omissions)
-    assert "historical evidence" in selected.rendered
-    assert "authoritative project guidance" in selected.rendered
-    assert "2026" not in selected.rendered
-    too_small = select_memory(
-        snapshot, "build", "executor", query("src/read_file.py"), max_chars=2
-    )
-    assert too_small.rendered == ""
-    assert any("No whole" in item for item in too_small.omissions)
-
-
-def test_oversized_first_record_does_not_hide_later_fit():
-    snapshot = accepted_snapshot(
-        LessonProposal(title="src/file.py", body="x" * 9000),
-        LessonProposal(title="File", body="Keep file checks."),
-    )
-    result = select_memory(snapshot, "build", "executor", query("src/file.py"))
-    assert [item.revision.title for item in result.selected] == ["File"]
-    assert "complete record" in result.omissions[0]
-
-
-def test_exact_fit_keeps_ranked_omissions_and_record_limit_precedence():
-    snapshot = accepted_snapshot(
-        LessonProposal(title="src/file.py", body="x" * 9000),
-        LessonProposal(title="File", body="Retain checks."),
-        LessonProposal(title="File", body="y" * 9000),
-        LessonProposal(title="Ocean", body="Inspect file."),
-    )
-    records = tuple(
-        record.model_copy(update={"record_id": record_id})
-        for record, record_id in zip(
-            snapshot.records,
-            ("a-oversized", "b-fit", "c-oversized", "d-body"),
-            strict=True,
-        )
-    )
-    expected_rendered = render_block((("b-fit", records[1].revisions[0]),))
-    snapshot = MemorySnapshot(records=tuple(reversed(records)))
-    before = snapshot.model_dump_json()
-
-    result = select_memory(
-        snapshot,
-        "build",
-        "reviewer",
-        query("src/file.py"),
-        max_records=1,
-        max_chars=len(expected_rendered),
-        append_after_fragment_count=3,
-    )
-
-    assert [item.record_id for item in result.selected] == ["b-fit"]
-    assert result.rendered == expected_rendered
-    assert result.rendered_chars == result.max_chars
-    assert result.omissions == (
-        "a-oversized: complete record does not fit character limit",
-        "c-oversized: record limit",
-        "d-body: record limit",
-    )
-    assert (result.node_id, result.role, result.append_after_fragment_count) == (
-        "build",
-        "reviewer",
-        3,
-    )
-    assert snapshot.model_dump_json() == before
-
-
-@pytest.mark.parametrize(
-    "tamper,message",
-    [
-        ("query", "Memory query disagrees with its frozen eligible contributions."),
-        ("policy", "Unsupported memory retrieval/rendering policy revision."),
-        ("duplicate", "A memory record can be selected only once per role."),
-        ("limit", "Memory selection exceeds recall limits."),
-        (
-            "rendering",
-            "Memory selection rendering disagrees with complete frozen records.",
-        ),
-        (
-            "score",
-            "Selected memory must be an accepted matching revision with its lexical score.",
-        ),
-        (
-            "disposition",
-            "Selected memory must be an accepted matching revision with its lexical score.",
-        ),
-        ("order", "Memory selection is not in deterministic rank order."),
-    ],
-)
-def test_frozen_selection_validation_preserves_error_precedence(tamper, message):
-    selection = select_memory(
-        accepted_snapshot(
-            LessonProposal(title="Files", body="Protect reads."),
-            LessonProposal(title="Reads", body="Protect files."),
-        ),
-        "build",
-        "executor",
-        query("files"),
-    )
-    payload = selection.model_dump(mode="json")
-    payload["selected"].reverse()
-    payload["rendered"] = render_block(
-        tuple((item.record_id, item.revision) for item in reversed(selection.selected))
-    )
-    payload["rendered_chars"] = len(payload["rendered"])
-    if tamper in {"query", "policy"}:
-        payload["retrieval_revision"] += 1
-    if tamper == "query":
-        payload["query"]["terms"] = ["other"]
-    if tamper in {"query", "policy", "duplicate"}:
-        payload["selected"].append(payload["selected"][0])
-    if tamper in {"query", "policy", "duplicate", "limit"}:
-        payload["max_records"] = 1
-    if tamper in {"query", "policy", "duplicate", "limit", "rendering"}:
-        payload["rendered"] += "tampered"
-    if tamper in {"rendering", "score"}:
-        payload["selected"][0]["score"] = [0, 0, 0]
-    if tamper == "disposition":
-        payload["selected"][0]["revision"]["disposition"] = "pending"
-        payload["selected"][0]["revision"]["acceptance"] = None
-
-    with pytest.raises(ValidationError) as error:
-        MemorySelection.model_validate(payload)
-
-    assert [item["msg"] for item in error.value.errors()] == [f"Value error, {message}"]
-
-
-@pytest.mark.parametrize(
-    "text,reason", [("the and of", "Insufficient"), ("banana", "No accepted")]
-)
-def test_no_context_and_no_match_are_explained(text, reason):
-    result = select_memory(MemorySnapshot(), "node", "executor", query(text))
-    assert not result.rendered
-    assert reason in result.omissions[0]
-
-
-@pytest.mark.parametrize(
-    "tamper",
-    [
-        "rendered",
-        "rendered_chars",
-        "max_chars",
-        "policy",
-        "terms",
-        "chars",
-        "digest",
-        "role",
-    ],
-)
-def test_frozen_selection_rejects_tampering(tamper):
-    selected = select_memory(
-        accepted_snapshot(LessonProposal(title="Files", body="Protect files.")),
-        "build",
-        "executor",
-        query("files"),
-    )
-    payload = selected.model_dump(mode="json")
-    if tamper == "rendered":
-        payload["rendered"] += "injected"
-    elif tamper == "rendered_chars":
-        payload["rendered_chars"] += 1
-    elif tamper == "max_chars":
-        payload["max_chars"] = 1
-    elif tamper == "policy":
-        payload["retrieval_revision"] = 999
-    elif tamper == "terms":
-        payload["query"]["terms"] = ["other"]
-    elif tamper == "chars":
-        payload["query"]["examined_chars"] = 0
-    elif tamper == "digest":
-        payload["selected"][0]["revision"]["content_digest"] = "0" * 64
-    else:
-        payload["role"] = "system"
-    with pytest.raises(ValidationError):
+    with pytest.raises(ValidationError, match="query disagrees|policy revision"):
         MemorySelection.model_validate(payload)

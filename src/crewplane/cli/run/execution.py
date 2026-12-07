@@ -7,12 +7,14 @@ import sys
 from collections.abc import Callable
 from pathlib import Path
 
+import typer
 from rich.console import Console
 
 from crewplane.architecture.errors import AdapterContractError
 from crewplane.architecture.ports import ArtifactStorePort
 from crewplane.architecture.ports.runtime import RuntimeComponents
 from crewplane.artifacts.locks import acquire_same_context_lock
+from crewplane.artifacts.memory.selections import MemoryExecutionPlanSizeError
 from crewplane.artifacts.resume.expansions import hydrate_expansions
 from crewplane.bootstrap import (
     RuntimeConfigSnapshotBuildResult,
@@ -22,6 +24,11 @@ from crewplane.core.config import Config
 from crewplane.core.preflight import (
     PreflightCompilationPreview,
     PreflightExecutionPlan,
+)
+from crewplane.core.preflight.diagnostics import (
+    PreflightDiagnostic,
+    PreflightDiagnosticCode,
+    PreflightDiagnosticPhase,
 )
 from crewplane.core.preflight.foreach.compilation import inventory_workflow
 from crewplane.core.preflight.secrets import SecretContext
@@ -44,6 +51,7 @@ from .completion import (
 from .components import allocate_run_output, build_components_for_run
 from .context import WorkflowRunContext, build_workflow_run_context
 from .execution_helpers import (
+    print_run_preflight_diagnostics,
     raise_for_workspace_runtime_error,
     raise_run_preflight_errors,
     write_initial_run_manifest,
@@ -72,6 +80,7 @@ from .preflight import (
     materialize_preflight_success,
     print_preflight_diagnostics,
     uses_mock_invoker,
+    write_preflight_diagnostics,
 )
 from .resume import (
     ResumePlan,
@@ -343,12 +352,19 @@ def _publish_run_completion(
         cleanup_confirmed=unconfirmed_process_cleanup(terminal_error) is None,
         lock_released=released,
         result_displayed=displayed,
+        summary_path=display.logger.summary_path
+        if display.logger is not None
+        else None,
     )
-    if any(node.memory for node in inventory_workflow(context.source).nodes):
-        completion = persist_memory_completion(completion, context.console)
-    if terminal_error is not None and (
-        not defer_terminal_failure or not completion.can_learn
-    ):
+    participates = any(node.memory for node in inventory_workflow(context.source).nodes)
+    if participates:
+        completion = persist_memory_completion(completion)
+    if terminal_error is not None and not defer_terminal_failure:
+        if participates:
+            reason = (
+                completion.learning_blocker or "the parent ended with a terminal error"
+            )
+            context.console.print(f"Memory learning skipped: {reason}.", markup=False)
         raise terminal_error
     return completion
 
@@ -410,9 +426,22 @@ async def execute_workflow_run(
         await run_owned_publication(
             same_context_lock.update_run, output.run_id, output.run_key_name
         )
-        plan = await run_owned_publication(
-            materialize_preflight_success, output, preview, context.project_root
-        )
+        try:
+            plan = await run_owned_publication(
+                materialize_preflight_success, output, preview, context.project_root
+            )
+        except MemoryExecutionPlanSizeError as exc:
+            diagnostic = PreflightDiagnostic(
+                code=PreflightDiagnosticCode.PREFLIGHT_VALIDATION,
+                phase=PreflightDiagnosticPhase.VALIDATION,
+                message=str(exc),
+            )
+            diagnostics = [*preview.diagnostics, diagnostic]
+            await run_owned_publication(
+                write_preflight_diagnostics, output, diagnostics, context.workflow.name
+            )
+            print_run_preflight_diagnostics(context, diagnostics)
+            raise typer.Exit(code=1) from exc
         completed_plan, completed_output = plan, output
         if artifact_locations is not None:
             artifact_locations.plan = plan
@@ -466,15 +495,23 @@ async def execute_workflow_run(
             terminalization is not None and terminalization.committed
         )
         active_error = terminal_error or sys.exception()
-        (released, displayed), cancellation = await settle_run_publication(
-            release_and_display_run,
-            same_context_lock,
-            terminal_complete,
-            active_error,
-            artifact_locations,
-            display,
-            context.console,
-        )
+        try:
+            (released, displayed), cancellation = await settle_run_publication(
+                release_and_display_run,
+                same_context_lock,
+                terminal_complete,
+                active_error,
+                artifact_locations,
+                display,
+                context.console,
+            )
+        except Exception as error:
+            if any(node.memory for node in inventory_workflow(source).nodes):
+                console.print(
+                    f"Memory learning skipped: run release or result display failed: {error}",
+                    markup=False,
+                )
+            raise
         if cancellation is not None:
             raise cancellation from active_error
     return await run_owned_publication(

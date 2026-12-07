@@ -233,22 +233,22 @@ See [Foreach nodes](workflow-syntax.md#foreach-nodes) for collection limits.
 
 ## `settings.memory`
 
-This policy does not enable recall by itself. Set workflow or provider-node
-`memory: true` and explicitly run `crewplane memory init`. With no enabled nodes,
-preflight does not inspect memory or require an extractor.
+The canonical `.crewplane/memory/` directory supplies the workflow default.
+Participating provider nodes receive relevant sections from the plan’s captured
+Markdown.
 
 | Field | Type and default | Description |
 | --- | --- | --- |
-| `learn` | Boolean, `true` | Extract pending lesson candidates after eligible opted-in runs. `false` selects recall-only operation. |
-| `extractor` | Optional nonempty agent ID, unset | Existing `agents` entry used for extraction, including its model and invocation settings. Required when an opted-in workflow learns or `memory extract` is requested; never selected automatically. |
-| `max_records` | Strict positive integer, `5` | Maximum complete accepted records recalled per scheduled node role. |
+| `learn` | Boolean, `true` | Extract and automatically save compatible lessons after eligible opted-in runs. `false` selects recall-only operation. |
+| `extractor` | Optional nonempty agent ID, unset | Optional override naming a configured agent. By default Crewplane selects the first executor of the first participating provider node in composed declaration order, including children at their `foreach` group's position. |
+| `max_records` | Strict positive integer, `5` | Maximum complete Markdown sections (up to five) recalled per scheduled node role. |
 | `max_chars` | Strict positive integer, `8000` | Maximum rendered recall characters per role, including framing, provenance, qualifications, and separators. |
-| `extraction_timeout_seconds` | Positive finite number, `120` | Total extraction model/retry/quota-wait deadline. Required cleanup may finish later; human review is outside this deadline. |
+| `extraction_timeout_seconds` | Positive finite number, `120` | Total extraction model/retry/quota-wait deadline. Required cleanup may finish later. |
 
 Boolean strings, numeric strings, booleans used as numbers, zero/negative limits,
 nonfinite timeouts, and unknown fields are invalid. See
-[Project memory](../guides/project-memory.md) for inheritance, review, evidence
-limits, security considerations, and failure handling.
+[Project memory](../guides/project-memory.md) for participation, provider
+exposure, and recovery.
 
 ## `settings.file_access`
 

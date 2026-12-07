@@ -27,7 +27,8 @@ from crewplane.artifacts.naming import node_state_relative_path
 from crewplane.cli.run.execution import execute_workflow_run
 from crewplane.core.config import MemorySettings
 from crewplane.core.execution_state import ResumeOrigin, ReviewCheckpointResumeSummary
-from crewplane.core.memory.models import digest_payload
+from crewplane.core.memory.markdown import MAX_MARKDOWN_LINES
+from crewplane.core.memory.models import EvidenceReceipt, digest_payload
 from crewplane.core.memory.packets import EvidencePacket
 from crewplane.core.preflight.source import load_workflow_source_for_preflight
 from tests.helpers.foreach import (
@@ -51,6 +52,13 @@ def clear_packet(parent):
     (parent.stages_dir / "manifests/memory/evidence.json").unlink()
 
 
+@pytest.mark.parametrize("spans", [[(-1, 1)], [(1, 20)], [(0, 3), (2, 4)]])
+def test_receipt_rejects_quote_ranges_outside_or_overlapping_the_excerpt(spans):
+    payload = evidence_receipt("report").model_dump()
+    with pytest.raises(ValueError, match="within the verified excerpt"):
+        EvidenceReceipt.model_validate({**payload, "quote_spans": spans})
+
+
 @requires_project_memory
 def test_verified_sources_tamper_rejection_and_saved_packet_reuse(tmp_path: Path):
     _config, parent, packet, _fixtures, _console = setup_parent(tmp_path)
@@ -71,6 +79,9 @@ def test_generated_evidence_isolates_invalid_retained_sources(
 ):
     root = tmp_path / "project"
     workflow = copy_foreach_fixture(root)
+    parent, body = workflow_document(workflow)
+    parent["memory"] = False
+    write_workflow_document(workflow, parent, body)
     child = root / "analyze.md"
     payload, body = workflow_document(child)
     payload["memory"] = True
@@ -255,6 +266,31 @@ def test_receipt_preserves_unicode_excerpt_bounds_and_workspace_provenance(
         'Retained workspace provenance: {"a": "first", "z": "last"}',
     )
     assert read_packet(parent.stages_dir) == packet
+
+
+@requires_project_memory
+@pytest.mark.parametrize(
+    "tail",
+    [
+        "\n" * MAX_MARKDOWN_LINES + "[proof]: checks.md",
+        '[proof]: checks.md "' + "x" * PACKET_LIMIT_BYTES + '"',
+    ],
+    ids=["source-over-markdown-limit", "definition-over-packet-limit"],
+)
+def test_over_budget_reference_lookup_retains_the_verified_excerpt(tmp_path, tail):
+    report = "See [proof].\n\n" + "Report detail.\n" * 320 + "\n" + tail + "\n"
+    _, _, packet, _, _ = setup_parent(tmp_path, evidence_link=report)
+
+    (receipt,) = packet.evidence
+    assert "See [proof]." in receipt.quote
+    assert (
+        receipt.source_sha256
+        == hashlib.sha256(Path(receipt.source_locator).read_bytes()).hexdigest()
+    )
+    assert not receipt.quote_reference_definitions
+    assert any(
+        "reference links" in qualification for qualification in receipt.qualifications
+    )
 
 
 @requires_project_memory

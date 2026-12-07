@@ -39,6 +39,21 @@ def json_bytes(payload: Any) -> bytes:
     ).encode("utf-8")
 
 
+def guarded_write_bytes(
+    directory_fd: int,
+    name: str,
+    payload: bytes,
+    replace: bool,
+    guard: Callable[[], None],
+) -> None:
+    from crewplane.architecture.safe_file_paths import is_safe_path_component
+    from crewplane.artifacts.atomic_posix import guarded_publish_bytes
+
+    if not is_safe_path_component(name):
+        raise ValueError("Guarded publication requires one safe path component.")
+    guarded_publish_bytes(directory_fd, name, payload, replace, guard)
+
+
 def atomic_write_json(path: Path, payload: Any, ensure_parent: bool = True) -> Path:
     return atomic_write_bytes(path, json_bytes(payload), ensure_parent)
 

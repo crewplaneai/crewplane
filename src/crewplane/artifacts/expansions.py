@@ -5,17 +5,20 @@ from __future__ import annotations
 import hashlib
 from collections.abc import Callable
 from dataclasses import dataclass, field
+from functools import cached_property
 from pathlib import Path
 
 from crewplane.architecture.contracts import JsonObject, NodeArtifactRequest
 from crewplane.architecture.ports.artifacts import ArtifactStorePort
 from crewplane.architecture.safe_file_reads import read_contained_bytes
+from crewplane.artifacts.memory.selections import read_memory_execution_plan
 from crewplane.core.execution_state import NodeState
 from crewplane.core.expansion_state import ExpansionArtifact
 from crewplane.core.preflight.compiled_records import PreflightExecutionNode
 from crewplane.core.preflight.foreach.expansion import (
     descriptor,
     expansion_directory,
+    instance_memory_selections,
     instantiate_foreach,
 )
 from crewplane.core.preflight.foreach.index import projected_index
@@ -192,6 +195,7 @@ def reconstruct_expansions(
     plan: PreflightExecutionPlan, stages_dir: Path
 ) -> ReconstructedExpansions:
     result = ReconstructedExpansions(plan)
+    reader = ExpansionReader(stages_dir)
     templates = {template.group_id: template for template in plan.foreach_templates}
     for group_id in plan.execution_order:
         template = templates.get(group_id)
@@ -200,7 +204,7 @@ def reconstruct_expansions(
         if group_id in result.plan.expansions:
             continue
         try:
-            batch, items = load_expansion(result.plan, template, stages_dir)
+            batch, items = reader.load(result.plan, template)
             effective = apply_expansion(result.plan, batch)
             projected_index(effective, template, items)
         except (OSError, ValueError, RecursionError):
@@ -211,35 +215,65 @@ def reconstruct_expansions(
     return result
 
 
+@dataclass(frozen=True)
+class ExpansionReader:
+    """Read committed groups using their source run's frozen child templates."""
+
+    stages_dir: Path
+
+    @cached_property
+    def _frozen_templates(self) -> dict[str, CompiledForeach]:
+        plan = read_memory_execution_plan(self.stages_dir)
+        return {template.group_id: template for template in plan.foreach_templates}
+
+    def _validate_frozen_memory(self, group_id: str, recorded: ExpansionBatch) -> None:
+        template = self._frozen_templates.get(group_id)
+        if template is None or recorded.memory_selections != [
+            selection
+            for ordinal in range(len(recorded.state.items))
+            for selection in instance_memory_selections(template, ordinal)
+        ]:
+            raise ValueError(
+                "Recorded memory selections differ from their frozen child template."
+            )
+
+    def load(
+        self, plan: PreflightExecutionPlan, template: CompiledForeach
+    ) -> tuple[ExpansionBatch, list[JsonObject]]:
+        path = f"{expansion_directory(template.group_id)}/expansion.json"
+        recorded = ExpansionBatch.model_validate_json(
+            read_contained_bytes(self.stages_dir, path)
+        )
+        items = decode_collection(
+            read_expansion_artifact(
+                self.stages_dir, recorded.state.collection, COLLECTION_BYTE_LIMIT
+            ),
+            template.max_items,
+            template.group_id,
+        )
+        derived = instantiate_foreach(
+            plan, template, items, recorded.state.caller_artifacts
+        )
+        if recorded.state != derived.state:
+            raise ValueError("Expansion identity or item descriptors changed")
+        _validate_expansion_caller_bindings(plan, template, recorded)
+        if isinstance(template.items, list) and items != template.items:
+            raise ValueError("Literal expansion items differ from compiled collection")
+        for evidence, item in zip(recorded.state.items, items, strict=True):
+            if read_expansion_artifact(
+                self.stages_dir, evidence, COLLECTION_BYTE_LIMIT
+            ) != canonical_json_bytes(item):
+                raise ValueError("Expansion item file differs from collection")
+        _validate_expansion_semantics(recorded, derived)
+        if recorded.memory_selections:
+            self._validate_frozen_memory(template.group_id, recorded)
+        return derived, items
+
+
 def load_expansion(
     plan: PreflightExecutionPlan, template: CompiledForeach, stages_dir: Path
 ) -> tuple[ExpansionBatch, list[JsonObject]]:
-    path = f"{expansion_directory(template.group_id)}/expansion.json"
-    recorded = ExpansionBatch.model_validate_json(
-        read_contained_bytes(stages_dir, path)
-    )
-    items = decode_collection(
-        read_expansion_artifact(
-            stages_dir, recorded.state.collection, COLLECTION_BYTE_LIMIT
-        ),
-        template.max_items,
-        template.group_id,
-    )
-    derived = instantiate_foreach(
-        plan, template, items, recorded.state.caller_artifacts
-    )
-    if recorded.state != derived.state:
-        raise ValueError("Expansion identity or item descriptors changed")
-    _validate_expansion_caller_bindings(plan, template, recorded)
-    if isinstance(template.items, list) and items != template.items:
-        raise ValueError("Literal expansion items differ from compiled collection")
-    for evidence, item in zip(recorded.state.items, items, strict=True):
-        if read_expansion_artifact(
-            stages_dir, evidence, COLLECTION_BYTE_LIMIT
-        ) != canonical_json_bytes(item):
-            raise ValueError("Expansion item file differs from collection")
-    _validate_expansion_semantics(recorded, derived)
-    return derived, items
+    return ExpansionReader(stages_dir).load(plan, template)
 
 
 def _validate_expansion_caller_bindings(
@@ -266,9 +300,17 @@ def _validate_expansion_caller_bindings(
 def _validate_expansion_semantics(
     recorded: ExpansionBatch, derived: ExpansionBatch
 ) -> None:
-    recorded_payload, derived_payload = recorded.model_dump(), derived.model_dump()
+    exclude = {"memory_selections"}
+    recorded_payload = recorded.model_dump(exclude=exclude)
+    derived_payload = derived.model_dump(exclude=exclude)
     recorded_payload["nodes"] = semantic_node_payloads(recorded.nodes)
     derived_payload["nodes"] = semantic_node_payloads(derived.nodes)
+    recorded_payload["memory_selections"] = [
+        selection.semantic_payload() for selection in recorded.memory_selections
+    ]
+    derived_payload["memory_selections"] = [
+        selection.semantic_payload() for selection in derived.memory_selections
+    ]
     if semantic_source_location_payload(
         recorded_payload
     ) != semantic_source_location_payload(derived_payload):

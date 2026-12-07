@@ -41,8 +41,13 @@ def _mock_invocation_failure(message: str) -> InvocationFailureError:
 class MockAgentInvoker:
     """Deterministic, filesystem-local invoker for tests and first-run workflows."""
 
-    def __init__(self, options: MockInvokerOptions) -> None:
+    def __init__(
+        self, options: MockInvokerOptions, default_fixture: Path | None = None
+    ) -> None:
         self._options = options
+        self._default_output = (
+            OutputResolution.from_fixture(default_fixture) if default_fixture else None
+        )
 
     def log_presentation_for(
         self,
@@ -104,7 +109,7 @@ class MockAgentInvoker:
             case "lorem":
                 if is_reviewer_context(context):
                     return review_contract_resolution("lorem_review_contract")
-                return OutputResolution(
+                return self._default_output or OutputResolution(
                     content=build_lorem_markdown(
                         prompt,
                         context,
@@ -130,11 +135,7 @@ class MockAgentInvoker:
         output_dir_path = Path(output_dir)
         for candidate in fixture_candidates(output_dir_path, context):
             if candidate.is_file():
-                return OutputResolution(
-                    content=candidate.read_text(encoding="utf-8"),
-                    source="fixture",
-                    fixture_path=candidate,
-                )
+                return OutputResolution.from_fixture(candidate)
         if self._options.strict_file_mode:
             raise _mock_invocation_failure(
                 "file mode could not resolve fixture; looked in "
@@ -142,7 +143,7 @@ class MockAgentInvoker:
             )
         if is_reviewer_context(context):
             return review_contract_resolution("fallback_review_contract")
-        return OutputResolution(
+        return self._default_output or OutputResolution(
             content=build_lorem_markdown(
                 prompt,
                 context,

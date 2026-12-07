@@ -6,7 +6,7 @@ All notable user-facing changes are recorded here.
 
 ### Added
 
-- Opt-in project memory recalls accepted lessons and proposes new lessons for explicit human review after eligible runs.
+- Project memory uses editable Markdown, saves compatible lessons automatically, and supports offline lexical recall.
 
 ### Changed
 

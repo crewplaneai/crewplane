@@ -8,7 +8,6 @@ from pydantic import (
     ConfigDict,
     Field,
     FiniteFloat,
-    StrictBool,
     ValidationError,
     ValidationInfo,
     field_validator,
@@ -27,6 +26,7 @@ from crewplane.version import SCHEMA_VERSION
 
 from .agent_environment import validate_agent_environment
 from .config_errors import model_error_message, yaml_error_message
+from .memory import settings as _memory_settings
 from .provider_names import normalize_provider_name
 from .token_budget import TokenBudgetSettings
 from .workflow.keywords import (
@@ -37,6 +37,8 @@ from .workflow.keywords import (
 )
 from .workspace.settings import WorkspaceSettings
 from .yaml_loader import load_yaml_unique
+
+MemorySettings = _memory_settings.MemorySettings
 
 ALLOWED_PROMPT_TRANSPORTS: Final = ("stdin", "argv")
 ALLOWED_PROMPT_TRANSPORT_SET: Final = set(ALLOWED_PROMPT_TRANSPORTS)
@@ -263,25 +265,6 @@ class FileAccessSettings(BaseModel):
         return normalized
 
 
-class MemorySettings(BaseModel):
-    """Project-local recall and explicit post-run learning policy."""
-
-    model_config = ConfigDict(extra="forbid")
-
-    learn: StrictBool = True
-    extractor: str | None = None
-    max_records: int = Field(default=5, strict=True, gt=0)
-    max_chars: int = Field(default=8000, strict=True, gt=0)
-    extraction_timeout_seconds: FiniteFloat = Field(default=120.0, strict=True, gt=0)
-
-    @field_validator("extractor", mode="before")
-    @classmethod
-    def _validate_extractor(cls, value: object) -> object:
-        if value is None:
-            return None
-        return normalize_provider_name(value, "memory extractor")
-
-
 class Settings(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
@@ -348,25 +331,33 @@ class Config(BaseModel):
 
 def load_config(path: Path) -> Config:
     """Load a config file from YAML."""
+    return parse_config_text(path.read_text(encoding="utf-8"))
 
+
+def parse_config_text(text: str) -> Config:
+    """Validate project YAML with diagnostics safe to display in the CLI."""
     try:
-        data = load_yaml_unique(path.read_text(encoding="utf-8"))
-        if not isinstance(data, dict):
-            raise ValueError("Config file must contain a YAML object.")
+        data = load_yaml_unique(text)
+    except YAMLError as error:
+        raise ValueError(yaml_error_message(error)) from None
+    return validate_config_data(data)
+
+
+def validate_config_data(data: object) -> Config:
+    if not isinstance(data, dict):
+        raise ValueError("Config file must contain a YAML object.")
+    try:
         return Config.model_validate(data)
     except ValidationError as error:
         raise ValueError(model_error_message(error, Config)) from None
-    except YAMLError as error:
-        raise ValueError(yaml_error_message(error)) from None
 
 
-def require_memory_extractor(config: Config) -> str:
-    """Resolve an explicitly configured extractor when learning is requested."""
-    extractor = config.settings.memory.extractor
+def resolve_memory_extractor(config: Config, compiled_default: str | None) -> str:
+    """Resolve an explicit override or the participating parent plan's executor."""
+    extractor = config.settings.memory.extractor or compiled_default
     if extractor is None:
         raise ValueError(
-            "Memory learning requires settings.memory.extractor to name a configured "
-            "agent; set settings.memory.learn: false for recall-only operation."
+            "The parent plan has no participating executor for memory learning."
         )
     if extractor not in config.agents:
         raise ValueError(f"Memory extractor '{extractor}' is not a configured agent.")

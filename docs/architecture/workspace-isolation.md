@@ -253,10 +253,8 @@ when creating a worktree. This prevents those scripts from changing the
 recorded source before setup or provider execution.
 
 Live materializations are stored outside both the project checkout and its
-`.crewplane/` directory. The default cache root is
-`~/Library/Caches/crewplane` on macOS and
-`${XDG_CACHE_HOME:-~/.cache}/crewplane` on Linux and WSL. Within that root, the
-cache separates mutable `workspaces/`, disposable `snapshots/`, and
+`.crewplane/` directory. Within the cache root, the cache separates mutable
+`workspaces/`, disposable `snapshots/`, and
 `review-workspaces/` by repository and run. Temporary Git indexes use
 owner-private system temporary directories instead of the persistent cache.
 

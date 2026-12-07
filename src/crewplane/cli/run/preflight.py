@@ -17,20 +17,22 @@ from crewplane.architecture.ports import (
     ArtifactStorePort,
 )
 from crewplane.artifacts.manager import OutputManager
-from crewplane.artifacts.memory.selections import validate_memory_selection_receipt
-from crewplane.artifacts.memory.store import MemoryStore
+from crewplane.artifacts.memory.selections import (
+    frozen_memory_selections,
+    memory_execution_plan_size,
+    validate_memory_selection_receipt,
+)
 from crewplane.bootstrap import (
     RuntimeConfigSnapshotBuildResult,
     build_runtime_config_snapshot,
 )
-from crewplane.core.config import Config, require_memory_extractor
-from crewplane.core.memory.models import MemorySnapshot
+from crewplane.cli.memory.preflight import compile_memory_preflight
+from crewplane.core.config import Config
 from crewplane.core.preflight import (
     PREFLIGHT_STATUS_FAILED,
     PreflightCompilationPreview,
     PreflightCompileOptions,
     PreflightExecutionPlan,
-    compile_preflight_preview,
 )
 from crewplane.core.preflight.diagnostics import (
     PreflightDiagnostic,
@@ -247,7 +249,6 @@ async def compile_preview_async(
     workspace_real_execution: bool = False,
     runtime_variables: dict[str, str] | None = None,
 ) -> PreflightCompilationPreview:
-    memory_snapshot, memory_diagnostics = await _load_memory_snapshot(context)
     workspace_check = collect_workspace_source_policy(
         config=context.config,
         workflow=inventory_workflow(context.source),
@@ -265,7 +266,7 @@ async def compile_preview_async(
         context.state_dir,
         snapshot_result.artifact_options,
     )
-    return compile_preflight_preview(
+    return await compile_memory_preflight(
         source=context.source,
         config=context.config,
         runtime_snapshot=snapshot_result.snapshot,
@@ -278,38 +279,18 @@ async def compile_preview_async(
             ),
             terminal_history_reader=terminal_history_reader,
             fingerprint_key_policy=fingerprint_key_policy,
+            memory_cache_writable=workspace_real_execution,
             additional_validation_errors=(
                 invoker_diagnostics.errors + additional_validation_errors
             ),
             additional_diagnostics=(
                 workspace_preflight_diagnostics(workspace_check)
                 + invoker_preflight_warning_diagnostics(invoker_diagnostics.warnings)
-                + memory_diagnostics
             ),
             workspace_source_snapshot=workspace_check.source_snapshot,
-            memory_snapshot=memory_snapshot,
             runtime_variables=dict(runtime_variables or {}),
         ),
     )
-
-
-async def _load_memory_snapshot(
-    context: WorkflowRunContext,
-) -> tuple[MemorySnapshot | None, tuple[PreflightDiagnostic, ...]]:
-    if not any(node.memory for node in inventory_workflow(context.source).nodes):
-        return None, ()
-    try:
-        if context.config.settings.memory.learn:
-            require_memory_extractor(context.config)
-        return await MemoryStore(context.project_root).snapshot(), ()
-    except (OSError, ValueError) as exc:
-        return None, (
-            PreflightDiagnostic(
-                code=PreflightDiagnosticCode.PREFLIGHT_VALIDATION,
-                phase=PreflightDiagnosticPhase.VALIDATION,
-                message=f"Project memory preflight failed: {exc}",
-            ),
-        )
 
 
 def write_preflight_diagnostics(
@@ -398,6 +379,8 @@ def materialize_preflight_success(
         manifest_root=(output.stages_dir / "manifests").as_posix(),
         created_at=created_at,
     )
+    if frozen_memory_selections(plan):
+        memory_execution_plan_size(plan)
     for content_ref, payload in preview.static_file_payloads.items():
         output.write_preflight_static_file(content_ref, payload)
     for content_ref, payload in preview.workspace_file_payloads.items():

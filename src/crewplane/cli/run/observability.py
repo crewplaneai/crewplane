@@ -446,9 +446,9 @@ async def execute_workflow_with_observability(
                 warning_recorder.sink(
                     "live dashboard unavailable; continuing without live dashboard."
                 )
-            selected_suppress_progress_output = _selected_progress_mode(
-                components,
-                has_live_dashboard,
+            selected_suppress_progress_output = (
+                warning_recorder.console.quiet
+                or _selected_progress_mode(components, has_live_dashboard)
             )
             completion = await _execute_observed_workflow(
                 execute_workflow_impl=execute_workflow_impl,

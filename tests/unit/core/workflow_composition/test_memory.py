@@ -14,15 +14,19 @@ from tests.helpers.foreach import (
 )
 
 
+@pytest.mark.parametrize("project_default", [False, True])
 @pytest.mark.parametrize("root_memory", [None, False, True])
 @pytest.mark.parametrize("child_memory", [None, False, True])
 @pytest.mark.parametrize("node_memory", [None, False, True])
 def test_imported_memory_resolves_node_defining_and_enclosing_defaults(
     tmp_path: Path,
+    project_default: bool,
     root_memory: bool | None,
     child_memory: bool | None,
     node_memory: bool | None,
 ) -> None:
+    if project_default:
+        (tmp_path / ".crewplane/memory").mkdir(parents=True)
     node = {"id": "work", "mode": "parallel", "providers": ["alpha"]}
     if node_memory is not None:
         node["memory"] = node_memory
@@ -50,7 +54,7 @@ def test_imported_memory_resolves_node_defining_and_enclosing_defaults(
 
     expected = next(
         value
-        for value in (node_memory, child_memory, root_memory, False)
+        for value in (node_memory, child_memory, root_memory, project_default)
         if value is not None
     )
     assert source.workflow.nodes[0].id == "child.leaf.work"
@@ -58,14 +62,16 @@ def test_imported_memory_resolves_node_defining_and_enclosing_defaults(
     assert source.composed_workflow["nodes"][0]["memory"] is expected
 
 
-@pytest.mark.parametrize("parent_memory", [False, True])
+@pytest.mark.parametrize("parent_memory", [None, False, True])
 @pytest.mark.parametrize("child_memory", [None, False, True])
 def test_foreach_children_keep_memory_inheritance_while_resetting_worktrees(
-    tmp_path: Path, parent_memory: bool, child_memory: bool | None
+    tmp_path: Path, parent_memory: bool | None, child_memory: bool | None
 ) -> None:
     path = copy_foreach_fixture(tmp_path)
     parent, body = workflow_document(path)
-    parent["memory"] = parent_memory
+    (tmp_path / ".crewplane/memory").mkdir(parents=True)
+    if parent_memory is not None:
+        parent["memory"] = parent_memory
     parent["worktrees"] = {"root": {"kind": "worktree"}}
     write_workflow_document(path, parent, body)
     child, body = workflow_document(tmp_path / "child.md")
@@ -76,7 +82,8 @@ def test_foreach_children_keep_memory_inheritance_while_resetting_worktrees(
     source = load_workflow_source_for_preflight(path, tmp_path)
 
     template = source.foreach_templates["chunks"]
-    expected = parent_memory if child_memory is None else child_memory
+    effective_parent = True if parent_memory is None else parent_memory
+    expected = effective_parent if child_memory is None else child_memory
     providers = [node.payload for node in template.nodes if node.payload.providers]
     assert providers
     assert all(node.memory is expected for node in providers)
@@ -87,7 +94,7 @@ def test_foreach_children_keep_memory_inheritance_while_resetting_worktrees(
         if node.payload.mode == "input"
     )
     assert source.workflow.nodes[0].memory is None
-    assert source.workflow.nodes[1].memory is parent_memory
+    assert source.workflow.nodes[1].memory is effective_parent
     assert source.workflow.nodes[2].memory is None
 
 

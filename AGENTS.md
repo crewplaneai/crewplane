@@ -65,6 +65,15 @@ Consult documentation relevant to the task:
 
 When CLI changes affect documented behavior or examples, update the affected documentation or templates in the same change.
 
+### Project memory
+
+Crewplane owns retrieval, model and runtime selection, relevance thresholds, and
+resource limits. Ship tested defaults in the release. Maintainers own calibration,
+quality checks, and performance benchmarks. Enabling memory takes one command,
+`crewplane memory init`, with explicit consent for optional numerical downloads. Recall and
+learning must work with those defaults without asking users to configure models,
+tune thresholds, run benchmarks, or supply release assets. Current Markdown is the authority. Automatically save compatible lessons against the captured baseline and report complete proposals and confirmed locations per run.
+
 ### Workflow schema, parsing, and composition
 
 Important invariants:

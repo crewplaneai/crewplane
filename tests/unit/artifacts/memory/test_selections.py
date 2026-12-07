@@ -1,41 +1,60 @@
 import json
+from dataclasses import replace
 from pathlib import Path
 
 import pytest
 
 from crewplane.artifacts.manager import OutputManager
 from crewplane.artifacts.memory.selections import (
+    MEMORY_PARENT_ARTIFACT_MAX_BYTES,
     memory_selection_receipt,
     validate_historical_memory_selection,
     validate_memory_selection_receipt,
 )
 from crewplane.cli.run.preflight import materialize_preflight_success
 from crewplane.core.memory.candidates import LessonProposal
-from crewplane.core.memory.models import MemorySnapshot
+from crewplane.core.preflight.serialization import pretty_sorted_json_bytes
 from tests.helpers.platforms import symlink_or_skip
 from tests.helpers.project_memory import (
-    accepted_memory,
     compile_memory_workflow,
+    markdown_memory,
     memory_workflow,
 )
 
 
-@pytest.mark.parametrize("matched", [False, True])
+@pytest.mark.parametrize(
+    "body",
+    [
+        None,
+        "Use verified bytes.",
+        "Use [verified bytes][proof].\n\n## Evidence\n\n[proof]: guide.md",
+    ],
+    ids=["unmatched", "plain", "reference-definition"],
+)
 def test_materialization_publishes_receipt_even_without_matching_memory(
-    tmp_path: Path, matched: bool
+    tmp_path: Path, body: str | None
 ) -> None:
     snapshot = (
-        accepted_memory(
-            LessonProposal(title="Protected reads", body="Use verified bytes.")
-        )
-        if matched
-        else MemorySnapshot()
+        markdown_memory(LessonProposal(title="Protected reads", body=body))
+        if body is not None
+        else markdown_memory()
     )
     preview = compile_memory_workflow(
-        tmp_path, memory_workflow("protected reads"), snapshot
+        tmp_path,
+        memory_workflow("protected reads " + "é" * 4094 + '\\"\n🌱'),
+        snapshot,
     )
     output = OutputManager("memory", tmp_path / ".crewplane")
     plan = materialize_preflight_success(output, preview, tmp_path)
+    assert (output.stages_dir / "preflight/execution-plan.json").read_bytes() == (
+        pretty_sorted_json_bytes(plan)
+    )
+    selected = preview.memory_selections[0].selected
+    if body is not None:
+        (section,) = selected
+        assert bool(section.references) == ("[proof]" in body)
+    else:
+        assert not selected
     receipt = output.stages_dir / "preflight/memory-selection.json"
     assert receipt.is_file()
     assert json.loads(receipt.read_text())["selections"][0]["selected"] == [
@@ -45,8 +64,32 @@ def test_materialization_publishes_receipt_even_without_matching_memory(
     validate_historical_memory_selection(plan, output.stages_dir)
 
 
+@pytest.mark.parametrize("enabled", [True, False])
+def test_extraction_plan_size_limit_applies_only_to_memory_runs(
+    tmp_path, monkeypatch, enabled
+):
+    workflow = memory_workflow("recall")
+    workflow.nodes[0].memory = enabled
+    preview = compile_memory_workflow(tmp_path, workflow, markdown_memory())
+    output = OutputManager("memory", tmp_path / ".crewplane")
+    monkeypatch.setattr(
+        "crewplane.artifacts.memory.selections.MEMORY_PARENT_ARTIFACT_MAX_BYTES", 1024
+    )
+    path = output.stages_dir / "preflight/execution-plan.json"
+    if enabled:
+        with pytest.raises(
+            ValueError, match="1024-byte limit for retained execution plans"
+        ):
+            materialize_preflight_success(output, preview, tmp_path)
+        assert not path.exists()
+    else:
+        materialize_preflight_success(output, preview, tmp_path)
+        assert path.stat().st_size > 1024
+
+
 @pytest.mark.parametrize(
-    "damage", ["missing", "signature", "selection", "extra", "symlink", "plan"]
+    "damage",
+    ["missing", "signature", "selection", "extra", "symlink", "plan", "oversized_plan"],
 )
 def test_receipt_and_historical_plan_disagreement_is_explicit(
     tmp_path: Path, damage: str
@@ -54,7 +97,7 @@ def test_receipt_and_historical_plan_disagreement_is_explicit(
     preview = compile_memory_workflow(
         tmp_path,
         memory_workflow("protected reads"),
-        accepted_memory(
+        markdown_memory(
             LessonProposal(title="Protected reads", body="Use verified bytes.")
         ),
     )
@@ -69,10 +112,20 @@ def test_receipt_and_historical_plan_disagreement_is_explicit(
         outside.write_bytes(receipt.read_bytes())
         receipt.unlink()
         symlink_or_skip(receipt, outside)
+    elif damage == "oversized_plan":
+        path = output.stages_dir / "preflight/execution-plan.json"
+        path.write_bytes(
+            path.read_bytes().ljust(MEMORY_PARENT_ARTIFACT_MAX_BYTES + 1, b" ")
+        )
+        with pytest.raises(
+            ValueError, match=f"{MEMORY_PARENT_ARTIFACT_MAX_BYTES}-byte read limit"
+        ):
+            validate_historical_memory_selection(plan, output.stages_dir)
+        return
     elif damage == "plan":
         path = output.stages_dir / "preflight/execution-plan.json"
         data = json.loads(path.read_text())
-        data["memory_selections"][0]["omissions"].append("altered")
+        data["memory_selections"][0]["diagnostic"] = "altered"
         path.write_text(json.dumps(data), encoding="utf-8", newline="\n")
     else:
         if damage == "signature":
@@ -89,7 +142,7 @@ def test_receipt_and_historical_plan_disagreement_is_explicit(
 def test_new_inspection_dates_do_not_prevent_valid_historical_reuse(
     tmp_path: Path,
 ) -> None:
-    snapshot = accepted_memory(
+    snapshot = markdown_memory(
         LessonProposal(title="Protected reads", body="Use verified bytes.")
     )
     first = compile_memory_workflow(
@@ -97,23 +150,7 @@ def test_new_inspection_dates_do_not_prevent_valid_historical_reuse(
     )
     output = OutputManager("memory", tmp_path / ".crewplane")
     plan = materialize_preflight_success(output, first, tmp_path)
-    record = snapshot.records[0]
-    revision = record.revisions[0]
-    changed = snapshot.model_copy(
-        update={
-            "records": (
-                record.model_copy(
-                    update={
-                        "revisions": (
-                            revision.model_copy(
-                                update={"created_at": "2027-01-01T00:00:00Z"}
-                            ),
-                        )
-                    }
-                ),
-            )
-        }
-    )
+    changed = replace(snapshot, diagnostic="The derived index was unavailable.")
     current = compile_memory_workflow(
         tmp_path, memory_workflow("protected reads"), changed
     )
@@ -131,7 +168,7 @@ def test_historical_reuse_rejects_recall_outside_the_frozen_append_boundary(
     preview = compile_memory_workflow(
         tmp_path,
         memory_workflow("protected reads"),
-        accepted_memory(
+        markdown_memory(
             LessonProposal(title="Protected reads", body="Use verified bytes.")
         ),
     )

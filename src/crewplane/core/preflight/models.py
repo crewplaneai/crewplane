@@ -12,7 +12,7 @@ from pydantic import (
 
 from crewplane.architecture.contracts import JsonObject
 from crewplane.core.expansion_state import ExpansionState
-from crewplane.core.memory.retrieval import MemorySelection
+from crewplane.core.memory.selection import MemorySelection
 from crewplane.version import SCHEMA_VERSION
 
 from .compiled_records import (
@@ -109,6 +109,7 @@ class PreflightCompilationPreview(BaseModel):
     workflow_name: str | None = None
     workflow_signature: str | None = None
     execution_order: list[str] = Field(default_factory=list)
+    default_memory_extractor: str | None = None
     foreach_templates: list[CompiledForeach] = Field(default_factory=list)
     nodes: list[PreflightExecutionNode] = Field(default_factory=list)
     render_plans: list[RenderPlan] = Field(default_factory=list)
@@ -158,6 +159,7 @@ class PreflightExecutionPlan(BaseModel):
     workflow_signature: str
     execution_order: list[str]
     expansions: dict[str, ExpansionState] = Field(default_factory=dict)
+    default_memory_extractor: str | None = None
     foreach_templates: list[CompiledForeach] = Field(default_factory=list)
     nodes: list[PreflightExecutionNode]
     render_plans: list[RenderPlan]
@@ -218,6 +220,7 @@ class PreflightExecutionPlan(BaseModel):
             foreach_templates=list(preview.foreach_templates),
             render_plans=list(preview.render_plans),
             memory_selections=list(preview.memory_selections),
+            default_memory_extractor=preview.default_memory_extractor,
             static_resources=list(preview.static_resources),
             workspace_file_locators=list(preview.workspace_file_locators),
             token_catalog=list(preview.token_catalog),

@@ -28,7 +28,6 @@ class ExtractionReceipt(FrozenModel):
     packet_digest: Digest
     provider_status: Literal["not_started", "succeeded", "failed", "timeout"]
     validation_status: Literal["not_attempted", "succeeded", "failed"] = "not_attempted"
-    import_status: Literal["not_attempted", "succeeded", "failed"] = "not_attempted"
     extraction_run_key: str | None = None
     extraction_run_id: str | None = None
     manifest_committed: bool = Field(default=False, strict=True)
@@ -68,7 +67,7 @@ async def extraction_attempt(stages_dir: Path) -> AsyncIterator[ExtractionAttemp
 
 
 def publish_receipt(stages_dir: Path, filename: str, payload: object) -> Path:
-    if filename not in {"evidence.json", "extraction.json", "candidates.json"}:
+    if filename not in {"evidence.json", "extraction.json"}:
         raise ValueError("Unsupported memory receipt name.")
     ensure_contained_directory(stages_dir, "manifests/memory")
     return atomic_write_json(

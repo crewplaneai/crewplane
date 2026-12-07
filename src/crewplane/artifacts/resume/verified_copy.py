@@ -39,9 +39,4 @@ def copy_verified_artifact(
         raise ValueError(labels.changed_message(labels.hydrated_artifact, "size"))
     if target_sha256 != descriptor.sha256:
         raise ValueError(labels.changed_message(labels.hydrated_artifact, "hash"))
-    return ArtifactDescriptor(
-        kind=descriptor.kind,
-        relative_path=descriptor.relative_path,
-        size_bytes=target_size,
-        sha256=descriptor.sha256,
-    )
+    return descriptor.model_copy()

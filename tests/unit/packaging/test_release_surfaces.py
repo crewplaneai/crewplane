@@ -96,6 +96,10 @@ def test_python_distribution_metadata_reserves_crewplane_name() -> None:
 
     wheel_config = pyproject["tool"]["hatch"]["build"]["targets"]["wheel"]
     assert wheel_config["packages"] == [f"src/{IMPORT_PACKAGE}"]
+    assert (
+        f"src/{IMPORT_PACKAGE}/resources/memory/release-profile.json"
+        in wheel_config["include"]
+    )
 
     sdist_config = pyproject["tool"]["hatch"]["build"]["targets"]["sdist"]
     assert sdist_config["only-include"] == [
@@ -110,17 +114,17 @@ def test_python_distribution_metadata_reserves_crewplane_name() -> None:
     dev_dependencies = parse_requirement_map(project["optional-dependencies"]["dev"])
     assert "build" in dev_dependencies
     assert "twine" in dev_dependencies
-    assert "packaging" in dev_dependencies
     assert all(
         has_lower_bound(dep)
         for dep in dev_dependencies.values()
-        if dep.name in {"build", "twine", "packaging"}
+        if dep.name in {"build", "twine"}
     )
 
     dependencies = parse_requirement_map(project["dependencies"])
     assert "typer" in dependencies
     assert "click" in dependencies
     assert "shellingham" in dependencies
+    assert has_lower_bound(dependencies["packaging"])
     assert "rich" in dependencies
     assert all(
         has_lower_bound(dep)
@@ -156,7 +160,42 @@ def test_uv_lock_tracks_editable_crewplane_package() -> None:
     dev_dependencies = {
         dependency["name"] for dependency in package["optional-dependencies"]["dev"]
     }
-    assert {"build", "packaging", "pytest", "ruff", "twine"} <= dev_dependencies
+    assert {"build", "pytest", "ruff", "twine"} <= dev_dependencies
+    assert {"name": "packaging"} in package["dependencies"]
+
+
+def test_memory_extra_is_one_pinned_lightweight_closure() -> None:
+    project = load_pyproject()["project"]
+    numerical = {"onnxruntime", "onnx", "tokenizers", "numpy"}
+    removed = {"torch", "transformers", "safetensors", "sentencepiece"}
+    core = parse_requirement_map(project["dependencies"])
+    memory = parse_requirement_map(project["optional-dependencies"]["memory"])
+    assert set(memory) == numerical
+    assert not (numerical | removed).intersection(core)
+    assert all(
+        len(requirement.specifier) == 1
+        and next(iter(requirement.specifier)).operator == "=="
+        and requirement.marker is None
+        and not requirement.extras
+        for requirement in memory.values()
+    )
+    packages = load_uv_lock()["package"]
+    # Include all platform branches, not merely this interpreter's resolution.
+    assert not removed.intersection(package["name"] for package in packages)
+    by_name = {package["name"]: package for package in packages}
+    pending = list(core) + list(memory)
+    closure = set()
+    while pending:
+        name = pending.pop()
+        if name in closure:
+            continue
+        closure.add(name)
+        for package in packages:
+            if package["name"] == name:
+                pending.extend(item["name"] for item in package.get("dependencies", []))
+    assert not removed.intersection(closure)
+    for name, requirement in memory.items():
+        assert Version(by_name[name]["version"]) in requirement.specifier
 
 
 @pytest.mark.parametrize(

@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import os
+import time
 from collections.abc import Iterator
 from contextlib import AbstractContextManager
 from pathlib import Path
@@ -62,8 +63,12 @@ def copy_regular_file(source: Path, destination: Path) -> None:
 
 
 def read_contained_bytes(
-    root: Path, relative_path: str, max_bytes: int | None = None
+    root: Path,
+    relative_path: str,
+    max_bytes: int | None = None,
+    deadline: float | None = None,
 ) -> bytes:
+    _check_deadline(deadline)
     if not is_safe_relative_path(relative_path):
         raise ValueError("Contained paths must be safe relative POSIX paths.")
     path = root.joinpath(*relative_path.split("/"))
@@ -77,7 +82,12 @@ def read_contained_bytes(
         if initial.st_size > limit:
             raise ValueError(f"File exceeds the {limit}-byte read limit: {path}")
         payload = bytearray()
-        while chunk := os.read(descriptor, min(1024 * 1024, limit - len(payload) + 1)):
+        while True:
+            _check_deadline(deadline)
+            chunk = os.read(descriptor, min(1024 * 1024, limit - len(payload) + 1))
+            _check_deadline(deadline)
+            if not chunk:
+                break
             payload.extend(chunk)
             if len(payload) > limit:
                 raise ValueError(f"File grew beyond its read limit: {path}")
@@ -89,3 +99,8 @@ def read_contained_bytes(
         ):
             raise ValueError(f"File changed during protected read: {path}")
         return bytes(payload)
+
+
+def _check_deadline(deadline: float | None) -> None:
+    if deadline is not None and time.monotonic() >= deadline:
+        raise TimeoutError("Protected file read deadline expired.")

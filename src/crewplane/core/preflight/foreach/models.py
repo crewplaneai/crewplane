@@ -1,7 +1,7 @@
 from pydantic import BaseModel, ConfigDict, Field
 
 from crewplane.core.expansion_state import ExpansionState
-from crewplane.core.memory.retrieval import MemorySelection
+from crewplane.core.memory.selection import MemorySelection
 
 from ..compiled_records import (
     DependencyEdge,

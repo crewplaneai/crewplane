@@ -1,0 +1,85 @@
+import os
+import stat
+import subprocess
+import sys
+
+import pytest
+
+from crewplane.artifacts.atomic import guarded_write_bytes
+from crewplane.artifacts.memory.snapshot import capture_snapshot
+from tests.helpers.platforms import requires_project_memory
+
+pytestmark = requires_project_memory
+
+
+@pytest.mark.parametrize("replace", [False, True])
+def test_publication_guard_observes_flushed_bytes_and_preserves_editor_change(
+    tmp_path, replace
+):
+    target = tmp_path / "MEMORY.md"
+    if replace:
+        target.write_bytes(b"original")
+    fd = os.open(tmp_path, os.O_DIRECTORY)
+
+    def edit():
+        staged = next(tmp_path.glob(".MEMORY.md.*.tmp"))
+        assert staged.read_bytes() == b"staged"
+        target.write_bytes(b"editor")
+        raise ValueError("source changed")
+
+    try:
+        with pytest.raises(ValueError, match="source changed"):
+            guarded_write_bytes(fd, target.name, b"staged", replace, edit)
+    finally:
+        os.close(fd)
+    assert list(tmp_path.iterdir()) == [target]
+    assert target.read_bytes() == b"editor"
+
+
+@pytest.mark.parametrize("mode", [0o640, 0o755])
+def test_guarded_replacement_preserves_permission_bits(tmp_path, mode):
+    target = tmp_path / "MEMORY.md"
+    target.write_bytes(b"original")
+    target.chmod(mode)
+    original = target.stat()
+    fd = os.open(tmp_path, os.O_DIRECTORY)
+
+    def guard():
+        assert os.path.samestat(original, target.stat())
+
+    try:
+        guarded_write_bytes(fd, target.name, b"updated", True, guard)
+    finally:
+        os.close(fd)
+    assert target.read_bytes() == b"updated"
+    assert stat.S_IMODE(target.stat().st_mode) == mode
+
+
+@pytest.mark.race
+def test_interruption_after_first_publication_keeps_canonical_inode_readable(tmp_path):
+    root = tmp_path / ".crewplane/memory"
+    root.mkdir(parents=True)
+    worker = """
+import os
+import sys
+from crewplane.artifacts import atomic_posix
+from crewplane.artifacts.atomic import guarded_write_bytes
+
+def interrupted(*args, **kwargs):
+    os._exit(99)
+
+# This is the vulnerable interval for link/unlink publication. The directory
+# sync is the corresponding first call after an atomic no-replace rename.
+os.unlink = interrupted
+atomic_posix._sync = interrupted
+fd = os.open(sys.argv[1], os.O_DIRECTORY)
+guarded_write_bytes(fd, "MEMORY.md", b"## Saved\\n\\nKeep complete content.\\n", False, lambda: None)
+"""
+    completed = subprocess.run(
+        [sys.executable, "-c", worker, str(root)], timeout=10, check=False
+    )
+    assert completed.returncode == 99
+    target = root / "MEMORY.md"
+    assert target.stat().st_nlink == 1
+    assert list(root.iterdir()) == [target]
+    assert capture_snapshot(tmp_path).files[0].data == target.read_bytes()

@@ -95,6 +95,10 @@ class PersistentRunLogger:
         return self._lifecycle == PersistentLoggerLifecycle.RUNNING
 
     @property
+    def summary_path(self) -> Path:
+        return self._summary_path
+
+    @property
     def last_summary(self) -> RunSummary | None:
         with self._lock:
             return self._last_summary
@@ -155,6 +159,7 @@ class PersistentRunLogger:
             fallback_workflow_name=self._workflow_name,
             fallback_run_id=self._run_id,
             summary_facts=summary_facts,
+            summary_path=self._summary_path,
             token_aggregates=token_aggregates,
             node_requests=tuple(
                 request

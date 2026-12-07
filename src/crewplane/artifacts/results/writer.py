@@ -3,6 +3,7 @@ from __future__ import annotations
 from collections.abc import Callable
 from pathlib import Path
 
+from crewplane.architecture.contracts.artifacts import QuoteSpans
 from crewplane.architecture.ports.artifacts import (
     StageFinalizeResult,
     StageTaskSpec,
@@ -116,7 +117,7 @@ class ResultWriter:
             generated_file_workspace_roots or {},
             generated_file_detection_enabled,
         )
-        write_stage_result_file(
+        output_spans = write_stage_result_file(
             result_file,
             stage_name,
             aggregation.result_sections,
@@ -125,7 +126,7 @@ class ResultWriter:
             self._generated_file_workspace_root(generated_file_detection_enabled),
             self._generated_file_detector_for(generated_file_detection_enabled),
         )
-        resolved_findings_file = self._write_findings_file(
+        resolved_findings_file, findings_spans = self._write_findings_file(
             findings_file,
             aggregation.findings_sections,
             required=findings_enabled,
@@ -134,6 +135,8 @@ class ResultWriter:
             stage_name=stage_name,
             result_file=result_file,
             findings_file=resolved_findings_file,
+            output_quote_spans=output_spans,
+            findings_quote_spans=findings_spans,
             included_outputs=tuple(aggregation.included_outputs),
             skipped_empty_outputs=tuple(aggregation.skipped_empty_outputs),
             warnings=(
@@ -191,16 +194,12 @@ class ResultWriter:
         findings_file: Path | None,
         findings_sections: list[tuple[str, str]],
         required: bool = False,
-    ) -> Path | None:
-        if findings_file is None:
-            return None
-        if not findings_sections and not required:
-            return None
-        atomic_write_text(
-            findings_file,
-            build_findings_document(findings_sections),
-        )
-        return findings_file
+    ) -> tuple[Path | None, QuoteSpans | None]:
+        if findings_file is None or (not findings_sections and not required):
+            return None, None
+        document, spans = build_findings_document(findings_sections)
+        atomic_write_text(findings_file, document)
+        return findings_file, spans
 
     def _warnings_for_skipped_outputs(
         self,

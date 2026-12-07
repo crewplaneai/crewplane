@@ -73,6 +73,7 @@ def _raw_workflow_source_record(
 def load_tasks_with_sources(
     path: Path,
     project_root: Path | None = None,
+    project_memory: bool = False,
 ) -> WorkflowLoadResult:
     """Load a workflow file and retain the composed source provenance records."""
 
@@ -82,6 +83,7 @@ def load_tasks_with_sources(
         composed: ComposedWorkflowDocument = compose_workflow_markdown(
             path=path,
             project_root=project_root,
+            project_memory=project_memory,
         )
         data = composed.workflow_payload
         referenced_workflows = composed.source_records

@@ -3,19 +3,29 @@ from __future__ import annotations
 import pytest
 from pydantic import ValidationError
 
-from crewplane.core.memory.candidates import CandidateDocument, LessonProposal
-from crewplane.core.memory.lifecycle import Decision, accept_batch, import_candidates
-from crewplane.core.memory.models import (
-    EvidenceReceipt,
+from crewplane.core.memory.models import EvidenceReceipt
+from crewplane.version import SCHEMA_VERSION
+from tests.experiments.memory.record_reference.candidates import (
+    CandidateDocument,
+    LessonProposal,
+)
+from tests.experiments.memory.record_reference.fixtures import (
+    accepted_snapshot,
+    lesson_document,
+)
+from tests.experiments.memory.record_reference.lifecycle import (
+    Decision,
+    accept_batch,
+    import_candidates,
+)
+from tests.experiments.memory.record_reference.models import (
     MemoryRecord,
     MemoryRevision,
     MemorySnapshot,
     ProposalProvenance,
 )
-from crewplane.core.memory.query import QueryContribution, build_query
-from crewplane.core.memory.retrieval import select_memory
-from crewplane.version import SCHEMA_VERSION
-from tests.helpers.memory import accepted_snapshot, evidence_receipt, lesson_document
+from tests.helpers.hybrid_memory import role_for, select_fixture
+from tests.helpers.memory import evidence_receipt
 
 
 def test_observation_capture_and_acceptance_dates_do_not_change_recall_identity():
@@ -41,9 +51,9 @@ def test_observation_capture_and_acceptance_dates_do_not_change_recall_identity(
         snapshot,
         (
             Decision(
-                ids[0].record_id,
-                ids[0].revision_id,
-                ids[0].candidate_digest,
+                ids.candidates[0].record_id,
+                ids.candidates[0].revision_id,
+                ids.candidates[0].candidate_digest,
                 None,
                 "accept",
             ),
@@ -56,11 +66,8 @@ def test_observation_capture_and_acceptance_dates_do_not_change_recall_identity(
     revision["evidence"][0]["observed_at"] = "later"
     revision["evidence"][0]["captured_at"] = "later"
     changed = MemorySnapshot.model_validate(payload)
-    query = build_query(
-        (QueryContribution(kind="literal", source="task", text="tests"),)
-    )
-    first = select_memory(snapshot, "node", "executor", query)
-    second = select_memory(changed, "node", "executor", query)
+    first = select_fixture(role_for(snapshot, "tests"))
+    second = select_fixture(role_for(changed, "tests"))
     assert first.semantic_payload() == second.semantic_payload()
     assert "Agent reports are claims." in first.rendered
     assert "agent_output" in first.rendered
@@ -146,7 +153,7 @@ def test_invalid_evidence_and_stale_batch_do_not_mutate_input_snapshot():
         ProposalProvenance(author="human", source_identity="manual"),
         {},
     )
-    first, second = ids
+    first, second = ids.candidates
     decisions = (
         Decision(
             first.record_id, first.revision_id, first.candidate_digest, None, "accept"

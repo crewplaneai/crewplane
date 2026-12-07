@@ -4,12 +4,21 @@ from __future__ import annotations
 
 import sys
 
-from crewplane.artifacts.memory.store import enforce_bounds
-from crewplane.core.memory.candidates import LessonProposal
-from crewplane.core.memory.models import MemorySnapshot
 from crewplane.core.memory.query import MAX_QUERY_CHARS, QueryContribution, build_query
-from crewplane.core.memory.retrieval import select_memory
-from tests.helpers.memory import accepted_snapshot
+from tests.experiments.memory.record_reference.bounds import enforce_bounds
+from tests.experiments.memory.record_reference.candidates import LessonProposal
+from tests.experiments.memory.record_reference.fixtures import accepted_snapshot
+from tests.experiments.memory.record_reference.lexical import (
+    RetrievalCorpus,
+    build_lexical_index,
+    lexical_candidates,
+)
+from tests.experiments.memory.record_reference.models import MemorySnapshot
+from tests.experiments.memory.record_reference.retrieval import (
+    RoleRetrieval,
+    empty_selection,
+)
+from tests.experiments.memory.record_reference.sources import build_inventory
 
 
 def check_query(prefix: str) -> None:
@@ -23,7 +32,14 @@ def check_query(prefix: str) -> None:
         assert query.examined_chars == min(
             MAX_QUERY_CHARS, len(task.text) + len(content)
         )
-        selection = select_memory(MemorySnapshot(), "work", "executor", query)
+        selection = empty_selection(
+            RoleRetrieval(
+                RetrievalCorpus(MemorySnapshot()),
+                "work",
+                "executor",
+                query,
+            )
+        )
         assert not selection.selected and not selection.rendered
     assert query.contributions[-1].text.endswith(".")
     assert any("character limit" in item.reason for item in query.exclusions)
@@ -39,11 +55,8 @@ def check_accepted(prefix: str) -> None:
     )
     enforce_bounds(snapshot)
     task = QueryContribution(kind="literal", source="task", text="Inspect")
-    selection = select_memory(
-        snapshot, "work", "executor", build_query((task,)), max_records=1
-    )
-    assert not selection.selected and not selection.rendered
-    assert "No accepted records match" in selection.omissions[0]
+    index = build_lexical_index(build_inventory(snapshot))
+    assert lexical_candidates(index, build_query((task,)).terms) == ()
 
 
 if __name__ == "__main__":

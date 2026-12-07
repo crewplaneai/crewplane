@@ -412,8 +412,8 @@ liveness check on the selected local model. Dry-run skips this check.
 
 ## Optional Project Memory
 
-Workflows can opt into recalling accepted lessons and proposing new ones. See
-[Project memory](project-memory.md) for setup, review, and security limitations.
+Workflows can recall project Markdown and save compatible new lessons. See
+[Project memory](project-memory.md) for setup, learning reports, and provider exposure.
 
 ## Advanced: Artifact Backend
 

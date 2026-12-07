@@ -1,5 +1,7 @@
 from __future__ import annotations
 
+from pathlib import Path
+
 __all__ = ["MockInvokerAdapter"]
 
 from crewplane.architecture.contracts import (
@@ -16,6 +18,8 @@ from .mock_invoker.selectors import selector_to_json
 
 class MockInvokerAdapter:
     """Create deterministic mock invokers for local orchestration runs."""
+
+    default_fixture: Path | None = None
 
     @staticmethod
     def canonicalize_options(
@@ -44,15 +48,27 @@ class MockInvokerAdapter:
             ).as_dict(),
         )
 
-    @staticmethod
+    @classmethod
     def create_invoker(
+        cls,
         config: Config,
         options: JsonObject | None = None,
     ) -> AgentInvoker:
         """Build a mock invoker from the configured integration options."""
 
         _validate_config(config)
-        return MockAgentInvoker(options=parse_options(options, canonical=True))
+        return MockAgentInvoker(
+            options=parse_options(options, canonical=True),
+            default_fixture=cls.default_fixture,
+        )
+
+
+class MemoryExtractionMockAdapter(MockInvokerAdapter):
+    """Use the packaged empty lesson fixture when the extraction child generates output."""
+
+    default_fixture = (
+        Path(__file__).resolve().parents[2] / "resources/memory/mock/extract.md"
+    )
 
 
 def _validate_config(config: Config) -> None:

@@ -74,6 +74,28 @@ def find_same_context_runs(
     return tuple(sorted(records, key=_started_at, reverse=True))
 
 
+def exact_run(state_dir: Path, artifact_key: str) -> RunHistoryRecord:
+    """Resolve one recorded artifact key independently of current workflow inputs."""
+    key = validate_run_key_name(artifact_key)
+    stages = state_dir / EXECUTION_STAGES_DIR_NAME
+    run_dir = _contained_run_path(stages, key)
+    path = _safe_candidate_manifest(stages, run_dir)
+    manifest = _read_run_manifest(path) if path is not None else None
+    if (
+        manifest is None
+        or path is None
+        or manifest.status not in {"succeeded", "failed"}
+    ):
+        raise ValueError("No completed run with this exact artifact key.")
+    record = _history_record_for_manifest(
+        manifest, path, run_dir, stages, state_dir / EXECUTION_RESULTS_DIR_NAME
+    )
+    if record is None:
+        raise ValueError("Manifest identity differs from the requested run.")
+    _ensure_no_symlink_metadata_components(state_dir, record.results_dir)
+    return record
+
+
 def _history_root_exists(stages_root: Path) -> bool:
     try:
         root_stat = stages_root.lstat()

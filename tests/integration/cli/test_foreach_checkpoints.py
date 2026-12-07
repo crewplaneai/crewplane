@@ -1,5 +1,6 @@
 import json
 from datetime import datetime, timedelta
+from itertools import product
 from pathlib import Path
 from unittest.mock import Mock
 
@@ -10,6 +11,7 @@ from typer.testing import CliRunner
 from crewplane.artifacts import OutputManager
 from crewplane.artifacts.atomic import atomic_write_json
 from crewplane.artifacts.expansions import reconstruct_expansions
+from crewplane.artifacts.memory.selections import MEMORY_PARENT_ARTIFACT_MAX_BYTES
 from crewplane.artifacts.naming import (
     node_state_relative_path,
     review_checkpoint_relative_path,
@@ -21,6 +23,8 @@ from crewplane.cli.app import app
 from crewplane.cli.run.resume import artifact_valid_history_plan
 from crewplane.core.execution_state import RunManifest
 from crewplane.core.memory.candidates import LessonProposal
+from crewplane.core.preflight.foreach.expansion import expansion_directory
+from crewplane.core.preflight.foreach.models import ExpansionBatch
 from crewplane.core.preflight.models import PreflightExecutionPlan
 from crewplane.core.review_checkpoint import (
     ClosedReviewCheckpoint,
@@ -33,11 +37,17 @@ from tests.helpers.foreach import (
     workflow_document,
     write_workflow_document,
 )
-from tests.helpers.memory import accepted_snapshot, initialize_memory
+from tests.helpers.hybrid_memory import install_cli_fixture
+from tests.helpers.memory import initialize_memory
 from tests.helpers.mock_resume import write_executor_fixture, write_mock_config
 from tests.helpers.platforms import requires_resume_support
 
 ORIGINAL_PUBLISH = OutputManager.write_review_checkpoint
+REMAINING_ROLES = {
+    "executors": ["executor", "reviewer"],
+    "reviewers": ["reviewer"],
+    "finalize": [],
+}
 
 
 def history_record(run_dir: Path) -> RunHistoryRecord:
@@ -199,22 +209,14 @@ def test_findings_producer_review_resume_retains_collection_constraint(
 
 
 @requires_resume_support
-@pytest.mark.parametrize("memory_enabled", [False, True])
-@pytest.mark.parametrize("shift_child_lines", [False, True])
-@pytest.mark.parametrize("literal", [False, True])
 @pytest.mark.parametrize(
-    "phase,expected_roles",
-    [
-        ("executors", ["executor", "reviewer"]),
-        ("reviewers", ["reviewer"]),
-        ("finalize", []),
-    ],
+    "memory_enabled,shift_child_lines,literal,phase",
+    list(product((False, True), (False, True), (False, True), REMAINING_ROLES)),
 )
 def test_generated_review_checkpoint_resumes_only_unfinished_phases(
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
     phase: str,
-    expected_roles: list[str],
     shift_child_lines: bool,
     literal: bool,
     memory_enabled: bool,
@@ -222,16 +224,20 @@ def test_generated_review_checkpoint_resumes_only_unfinished_phases(
     root = tmp_path / "project"
     config, workflow = review_project(root, tmp_path / "fixtures", phase == "executors")
     if memory_enabled:
+        install_cli_fixture(monkeypatch)
         payload, body = workflow_document(workflow)
         payload["memory"] = True
         write_workflow_document(workflow, payload, body)
         settings = yaml.safe_load(config.read_bytes())
-        settings["settings"]["memory"] = {"learn": False}
+        settings["settings"]["memory"] = {
+            "learn": False,
+        }
         config.write_text(yaml.safe_dump(settings), encoding="utf-8", newline="\n")
         initialize_memory(
             root,
-            accepted_snapshot(
-                LessonProposal(title="Review chunks", body="Check each chunk.")
+            LessonProposal(
+                title="Review chunks",
+                body="Check each chunk using the concise style.",
             ),
         )
     if literal:
@@ -295,7 +301,7 @@ def test_generated_review_checkpoint_resumes_only_unfinished_phases(
         for event in events
         if event["event_type"] == "invocation_started"
         and event["node_id"] == "chunks.i1.part.analyze"
-    ] == expected_roles
+    ] == REMAINING_ROLES[phase]
     assert not any(
         event["event_type"] == "invocation_started"
         and event["node_id"] == "chunks.i0.part.analyze"
@@ -308,16 +314,49 @@ def test_generated_review_checkpoint_resumes_only_unfinished_phases(
             )
             for run in runs
         ]
-        assert plans[0].foreach_templates[0].memory_selections
-        assert (
-            plans[0].foreach_templates[0].memory_selections
-            == plans[1].foreach_templates[0].memory_selections
-        )
+        for plan in plans:
+            selections = plan.foreach_templates[0].memory_selections
+            assert any(selection.selected for selection in selections)
+        assert [
+            selection.semantic_payload()
+            for selection in plans[0].foreach_templates[0].memory_selections
+        ] == [
+            selection.semantic_payload()
+            for selection in plans[1].foreach_templates[0].memory_selections
+        ]
         reconstructed = reconstruct_expansions(plans[1], runs[1]).plan
         assert any(
             selection.node_id == "chunks.i1.part.analyze"
             for selection in reconstructed.memory_selections
         )
+        dump_batch = ExpansionBatch.model_dump
+
+        def dump_without_full_selections(batch, **kwargs):
+            payload = dump_batch(batch, **kwargs)
+            assert "memory_selections" not in payload
+            return payload
+
+        with monkeypatch.context() as reconstruction:
+            reconstruction.setattr(
+                ExpansionBatch, "model_dump", dump_without_full_selections
+            )
+            assert "chunks" in reconstruct_expansions(plans[1], runs[0]).batches
+        plan_path = runs[0] / "preflight/execution-plan.json"
+        original_plan = plan_path.read_bytes()
+        plan_path.write_bytes(
+            original_plan.ljust(MEMORY_PARENT_ARTIFACT_MAX_BYTES + 1, b" ")
+        )
+        assert "chunks" in reconstruct_expansions(plans[1], runs[0]).invalid_groups
+        plan_path.write_bytes(original_plan)
+        path = runs[0] / expansion_directory("chunks") / "expansion.json"
+        recorded = json.loads(path.read_bytes())
+        selection = next(
+            item for item in recorded["memory_selections"] if item["selected"]
+        )
+        selection["diagnostic"] += "altered observation"
+        atomic_write_json(path, recorded)
+        for plan in plans:
+            assert "chunks" in reconstruct_expansions(plan, runs[0]).invalid_groups
 
 
 @requires_resume_support

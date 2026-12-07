@@ -174,7 +174,9 @@ Options:
 
 `output_mode` is one of `lorem`, `echo`, and `file`. `fail_when[]` selectors
 support `node_id`, `task_id`, `provider`, `role`, `audit_round_num`, and
-`round_num`.
+`round_num`. In `lorem` mode, the built-in project memory extraction task returns
+an empty lesson list. Use a file fixture for the `extract` node to exercise a
+proposed lesson.
 
 ## UI
 

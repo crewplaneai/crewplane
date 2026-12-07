@@ -1,12 +1,16 @@
 from __future__ import annotations
 
 import hashlib
+import io
 import os
 import sys
+import tarfile
 from collections.abc import Mapping, Sequence
 from contextlib import nullcontext
 from dataclasses import dataclass
 from pathlib import Path
+from unittest.mock import Mock
+from zipfile import ZipFile
 
 import pytest
 
@@ -189,8 +193,12 @@ def test_package_check_runs_build_and_twine_for_matching_formula_sha(
         encoding="utf-8",
     )
     monkeypatch.setattr(build, "fail_if_generated_metadata_stale", no_op)
+    verify_profile = Mock()
+    monkeypatch.setattr(build, "verify_memory_release_profile", verify_profile)
 
     build.package_check(tmp_path, runner)
+
+    verify_profile.assert_called_once_with(context)
 
     assert runner.commands == [
         python_build_command(),
@@ -203,6 +211,53 @@ def test_package_check_runs_build_and_twine_for_matching_formula_sha(
             str(tmp_path / "dist" / context.wheel_filename),
         ),
     ]
+
+
+@pytest.mark.parametrize(
+    "source_bytes,wheel_bytes,sdist_bytes,expected_error",
+    [
+        (b"profile", b"profile", b"profile", None),
+        (None, None, None, "missing from the checkout"),
+        (b"profile", None, b"profile", "archive is missing"),
+        (b"profile", b"profile", None, "archive is missing"),
+        (b"profile", b"changed", b"profile", "must match the checkout"),
+        (b"profile", b"profile", b"changed", "must match the checkout"),
+    ],
+)
+def test_release_client_requires_matching_profile_in_both_archives(
+    tmp_path: Path,
+    source_bytes: bytes | None,
+    wheel_bytes: bytes | None,
+    sdist_bytes: bytes | None,
+    expected_error: str | None,
+) -> None:
+    write_minimal_repo(tmp_path)
+    context = state.read_release_context(tmp_path)
+    resource = "crewplane/resources/memory/release-profile.json"
+    if source_bytes is not None:
+        source = tmp_path / "src" / resource
+        source.parent.mkdir(parents=True)
+        source.write_bytes(source_bytes)
+
+    dist = tmp_path / "dist"
+    dist.mkdir()
+    with ZipFile(dist / context.wheel_filename, "w") as wheel:
+        if wheel_bytes is not None:
+            wheel.writestr(resource, wheel_bytes)
+    with tarfile.open(dist / context.sdist_filename, "w:gz") as sdist:
+        if sdist_bytes is not None:
+            sdist_root = context.sdist_filename.removesuffix(".tar.gz")
+            member = tarfile.TarInfo(f"{sdist_root}/src/{resource}")
+            member.size = len(sdist_bytes)
+            sdist.addfile(member, io.BytesIO(sdist_bytes))
+
+    expectation = (
+        pytest.raises(state.ReleaseError, match=expected_error)
+        if expected_error
+        else nullcontext()
+    )
+    with expectation:
+        build.verify_memory_release_profile(context)
 
 
 def test_pip_smoke_creates_venv_installs_offline_and_hands_off_cli(

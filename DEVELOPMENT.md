@@ -286,10 +286,11 @@ Then validate from the clean, synchronized checkout:
 make release-check
 ```
 
-Both commands must pass before publication. Preparation stops if the target
-version already exists on PyPI or npm. Some install checks may be skipped when
-optional local tools such as `pipx` or Homebrew are unavailable; review the skip
-messages before continuing.
+Both commands must pass before publication. Release validation checks that the
+wheel and source distribution contain the same memory release profile as the
+checkout. Preparation stops if the target version already exists on PyPI or npm.
+Some install checks may be skipped when optional local tools such as `pipx` or
+Homebrew are unavailable; review the skip messages before continuing.
 
 ### 2. Publish packages and the Git tag
 
@@ -515,3 +516,38 @@ on Linux and macOS.
 their sources so Homebrew can install them in its managed environment. Install
 checks use these local wheels; release publication verifies and uploads the
 plugin distributions before the core distribution.
+
+## Project memory validation
+
+A standard installation initializes Markdown and retrieves it offline using
+lexical recall.
+`crewplane memory init --yes` optionally provisions the verified numerical
+runtime outside the checkout for maintainer evaluation. Deterministic tests use
+the dev extra and fixture bundles. For numerical development only, run
+`uv sync --locked --extra dev --extra memory`. Keep reference-model and conversion tools in a separate
+environment. The installed client supplies the scorer code. Its isolated
+interpreter loads dependencies from the release's hash-pinned wheels.
+
+### Updating the memory release profile
+
+1. When changing the models or numerical policy, check the encoder and reranker
+   revisions, size, SHA-256 and download URLs against publisher records.
+   Exercise the candidate relevance cutoff on relevant paraphrases and unrelated
+   queries. Keep calibration and benchmark inputs in maintainer validation.
+2. Refresh the dependency wheel locks for each supported platform and Python
+   minor. Verify wheel tags, transitive requirements, sizes and digests with a
+   clean installation. Check the stated download and disk requirements.
+3. Commit the verified inventory, cutoff and wheel locks in
+   `src/crewplane/resources/memory/release-profile.json`. Build the offline bundle
+   from its manifest, listed model and tokenizer files, and the selected runtime's
+   wheelhouse. Follow [release preparation and validation](#1-prepare-and-validate)
+   to check that the wheel and source distribution contain the same profile.
+
+### Production acceptance
+
+Repeat the relevant checks when changes to memory behavior, release assets, or
+validation environments invalidate earlier acceptance evidence.
+
+On fresh standard installations for Linux, macOS and WSL, run `crewplane memory init` offline and edit `.crewplane/memory/MEMORY.md`. Run `memory search` and inspect an opted-in mock workflow’s frozen prompt. Check that `validate` and `run --dry-run` leave the checkout byte-for-byte unchanged. Exercise optional installation separately using `--yes` or a verified offline bundle and an empty cache outside the checkout. Record platform, Python, wheel and model identities.
+
+Verify a successful save and a conflicting edit. Inspect the complete reports in the stage log summary and result receipt. Reopen the original artifact key with `memory report --run`. Check cache deletion, cold rebuild and changed-file refresh. Measure warm vector reuse during numerical evaluation. Rerun the preserved pre-change overlap scorer on the same workload as production retrieval under predeclared held-out quality, latency and memory gates. Record paired coding/review outcomes and unverified environments with the [evaluation results](tests/experiments/memory/README.md).

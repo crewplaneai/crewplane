@@ -6,19 +6,15 @@ from rich.console import Console
 from crewplane.bootstrap import build_runtime_config_snapshot
 from crewplane.core.config import Config
 from crewplane.core.memory.candidates import LessonProposal
-from crewplane.core.memory.lifecycle import new_revision
-from crewplane.core.memory.models import (
-    Acceptance,
-    MemoryRecord,
-    MemorySnapshot,
-    ProposalProvenance,
-    digest_payload,
-)
+from crewplane.core.memory.lexical import LexicalCorpus
+from crewplane.core.memory.models import digest_payload
+from crewplane.core.memory.retrieval import fuse_candidates, select_sections
+from crewplane.core.memory.sections import PreparedMemory, section_markdown
 from crewplane.core.preflight import (
     PreflightCompileOptions,
     PreflightWorkflowSource,
-    compile_preflight_preview,
 )
+from crewplane.core.preflight.compiler import capture_preflight, finalize_preflight
 from crewplane.core.preflight.models import (
     PreflightCompilationPreview,
     PreflightExecutionPlan,
@@ -27,35 +23,33 @@ from crewplane.core.workflow.models import WorkflowPlan
 from crewplane.version import SCHEMA_VERSION
 
 
-def accepted_memory(*lessons: LessonProposal) -> MemorySnapshot:
-    records = []
+def markdown_memory(*lessons: LessonProposal) -> PreparedMemory:
+    sections = []
     for index, lesson in enumerate(lessons):
-        revision = new_revision(
-            lesson,
-            ProposalProvenance(author="human", source_identity="manual"),
-            (),
-            digest_payload(lesson.model_dump(mode="json")),
-        ).model_copy(
-            update={"revision_id": f"r-{index}", "created_at": "2026-10-01T00:00:00Z"}
+        parts = [
+            f"## {lesson.title}",
+            lesson.body,
+            *lesson.qualifications,
+            *lesson.tags,
+        ]
+        sections.extend(
+            section_markdown(f"lesson-{index}.md", "\n\n".join(parts).encode())
         )
-        accepted = revision.model_copy(
-            update={
-                "disposition": "accepted",
-                "acceptance": Acceptance(
-                    accepted_at="2026-10-01T00:00:00Z",
-                    candidate_digest=revision.candidate_digest,
-                    expected_accepted_revision=None,
-                ),
-            }
-        )
-        records.append(
-            MemoryRecord(
-                record_id=f"m-{index}",
-                revisions=(accepted,),
-                accepted_revision=accepted.revision_id,
-            )
-        )
-    return MemorySnapshot(records=tuple(records))
+    return PreparedMemory(
+        digest_payload([s.identity for s in sections]), tuple(sections)
+    )
+
+
+def markdown_role(text: str, *lessons: LessonProposal):
+    from crewplane.core.memory.query import QueryContribution, build_query
+    from crewplane.core.memory.retrieval import RoleRetrieval
+
+    return RoleRetrieval(
+        markdown_memory(*lessons),
+        "node",
+        "executor",
+        build_query((QueryContribution(kind="literal", source="test", text=text),)),
+    )
 
 
 def memory_config() -> Config:
@@ -75,7 +69,7 @@ def memory_config() -> Config:
 def compile_memory_workflow(
     root: Path,
     workflow: WorkflowPlan | PreflightWorkflowSource,
-    memory: MemorySnapshot | None,
+    memory: PreparedMemory | None,
     config: Config | None = None,
     variables: dict[str, str] | None = None,
 ) -> PreflightCompilationPreview:
@@ -86,7 +80,7 @@ def compile_memory_workflow(
         if isinstance(workflow, PreflightWorkflowSource)
         else PreflightWorkflowSource.from_workflow(workflow)
     )
-    return compile_preflight_preview(
+    captured = capture_preflight(
         source,
         config,
         runtime,
@@ -98,6 +92,24 @@ def compile_memory_workflow(
             environment={"TOKEN": "secret-context"},
         ),
     )
+
+    if isinstance(captured, PreflightCompilationPreview):
+        return captured
+    selections = []
+    corpus = LexicalCorpus(memory.sections if memory else ())
+    for role in captured.memory_roles:
+        ranks = (
+            fuse_candidates(role, corpus.rank(role.query), ()) if role.eligible else ()
+        )
+        selections.append(
+            select_sections(
+                role,
+                ranks,
+                tuple(r.section_id for r in ranks),
+                "lexical" if role.eligible else "none",
+            )
+        )
+    return finalize_preflight(captured, tuple(selections))
 
 
 def memory_plan(

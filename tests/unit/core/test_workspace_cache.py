@@ -5,11 +5,34 @@ import pytest
 from crewplane.core.workspace.cache import (
     paths_overlap,
     workspace_cache_forbidden_roots,
+    workspace_cache_root,
     workspace_cache_root_failure,
 )
 from tests.helpers.platforms import requires_workspace_support
 
 pytestmark = requires_workspace_support
+
+
+@pytest.mark.parametrize(
+    ("xdg_cache_home", "expected_base"),
+    [
+        (None, "~/.cache"),
+        ("", "~/.cache"),
+        ("relative/cache", "~/.cache"),
+        ("/custom/cache", "/custom/cache"),
+    ],
+    ids=["unset", "empty", "relative", "absolute"],
+)
+def test_linux_workspace_cache_root(
+    monkeypatch: pytest.MonkeyPatch, xdg_cache_home: str | None, expected_base: str
+) -> None:
+    monkeypatch.setattr("platform.system", lambda: "Linux")
+    if xdg_cache_home is None:
+        monkeypatch.delenv("XDG_CACHE_HOME", raising=False)
+    else:
+        monkeypatch.setenv("XDG_CACHE_HOME", xdg_cache_home)
+
+    assert workspace_cache_root(None) == Path(expected_base).expanduser() / "crewplane"
 
 
 @pytest.mark.parametrize(

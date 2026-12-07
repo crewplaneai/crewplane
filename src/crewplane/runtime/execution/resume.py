@@ -4,6 +4,7 @@ from datetime import datetime
 from pathlib import Path
 
 from crewplane.architecture.contracts import EventType, LogLevel
+from crewplane.architecture.contracts.artifacts import QuoteSpans
 from crewplane.architecture.ports import ArtifactStorePort
 from crewplane.architecture.ports.artifacts import StageFinalizeResult
 from crewplane.artifacts.workspace.node_state import (
@@ -48,7 +49,7 @@ def write_successful_node_state(
             node_id=node.id,
             expansion=node.expansion,
             completed_at=datetime.now().isoformat(),
-            artifacts=_descriptors_for_result(output, finalize_result),
+            artifacts=_descriptors_for_result(output, finalize_result, node.memory),
             generated_files=_generated_file_descriptors(output, finalize_result),
             workspace=build_node_workspace_descriptor(node, plan, output),
             resume_origin=resume_origin,
@@ -74,13 +75,24 @@ def emit_resumed_node_events(
 def _descriptors_for_result(
     output: ArtifactStorePort,
     finalize_result: StageFinalizeResult,
+    memory: bool,
 ) -> list[ArtifactDescriptor]:
     descriptors = [
-        _descriptor("output", output.results_dir, finalize_result.result_file)
+        _descriptor(
+            "output",
+            output.results_dir,
+            finalize_result.result_file,
+            finalize_result.output_quote_spans if memory else None,
+        )
     ]
     if finalize_result.findings_file is not None:
         descriptors.append(
-            _descriptor("findings", output.results_dir, finalize_result.findings_file)
+            _descriptor(
+                "findings",
+                output.results_dir,
+                finalize_result.findings_file,
+                finalize_result.findings_quote_spans if memory else None,
+            )
         )
     return descriptors
 
@@ -95,7 +107,9 @@ def _generated_file_descriptors(
     ]
 
 
-def _descriptor(kind: ArtifactKind, root: Path, path: Path) -> ArtifactDescriptor:
+def _descriptor(
+    kind: ArtifactKind, root: Path, path: Path, quote_spans: QuoteSpans | None = None
+) -> ArtifactDescriptor:
     relative_path = path.relative_to(root).as_posix()
     size_bytes, sha256 = file_size_and_sha256(path)
     return ArtifactDescriptor(
@@ -103,4 +117,5 @@ def _descriptor(kind: ArtifactKind, root: Path, path: Path) -> ArtifactDescripto
         relative_path=relative_path,
         sha256=sha256,
         size_bytes=size_bytes,
+        quote_spans=quote_spans,
     )

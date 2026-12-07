@@ -1,4 +1,5 @@
 from pathlib import Path
+from unittest.mock import Mock
 
 import pytest
 
@@ -103,7 +104,9 @@ def test_capture_initialization_reclaims_descriptor_and_path(
     from crewplane.runtime.agent.process import stream_capture
 
     descriptor, path = tempfile.mkstemp(dir=tmp_path)
-    monkeypatch.setattr(stream_capture.tempfile, "mkstemp", lambda: (descriptor, path))
+    monkeypatch.setattr(
+        stream_capture.tempfile, "mkstemp", Mock(return_value=(descriptor, path))
+    )
 
     def fail(*args):
         del args

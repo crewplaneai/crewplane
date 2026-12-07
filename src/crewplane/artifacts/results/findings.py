@@ -5,10 +5,12 @@ from dataclasses import dataclass
 from enum import StrEnum
 from pathlib import Path
 
+from crewplane.architecture.contracts.artifacts import QuoteSpans
 from crewplane.architecture.ports.artifacts import StageTaskSpec
 from crewplane.core.workflow.keywords import ProviderRole
 
 from ..failure_artifacts import is_synthetic_invocation_failure
+from .stage_document import render_report_sections
 
 FINDINGS_BLOCK_PATTERN: re.Pattern[str] = re.compile(
     r"<!--\s*findings\s*-->\s*(.*?)\s*<!--\s*/findings\s*-->",
@@ -78,14 +80,12 @@ def extract_findings_content(raw_output: str, output_file: Path) -> str:
     )
 
 
-def build_findings_document(findings_sections: list[tuple[str, str]]) -> str:
+def build_findings_document(
+    findings_sections: list[tuple[str, str]],
+) -> tuple[str, QuoteSpans | None]:
     if len(findings_sections) == 1:
-        return findings_sections[0][1]
-
-    sections: list[str] = []
-    for section_title, findings_content in findings_sections:
-        sections.append(f"## {section_title}\n\n{findings_content}\n\n---\n\n")
-    return "".join(sections)
+        return findings_sections[0][1], None
+    return render_report_sections(findings_sections)
 
 
 def build_failure_findings_content(task_id: str) -> str:

@@ -29,14 +29,12 @@ def build_writer(result_file: Path, findings_file: Path) -> ResultWriter:
 def test_single_provider_result_uses_output_heading(tmp_path: Path) -> None:
     stage_dir = tmp_path / "stage"
     stage_dir.mkdir()
-    (stage_dir / "alpha_executor_0_round1.md").write_text(
-        "single provider output",
-        encoding="utf-8",
-    )
+    report = "## Output\n\nRésumé of single provider output\n\n---\n\n## beta (executor)\n\nExample."
+    (stage_dir / "alpha_executor_0_round1.md").write_bytes(report.encode())
     result_file = tmp_path / "result.md"
     writer = build_writer(result_file, tmp_path / "findings.md")
 
-    writer.finalize_stage(
+    result = writer.finalize_stage(
         "build",
         stage_dir,
         task_specs=(
@@ -49,10 +47,12 @@ def test_single_provider_result_uses_output_heading(tmp_path: Path) -> None:
     )
 
     result_text = result_file.read_text(encoding="utf-8")
-    assert "## Output" in result_text
+    assert f"## Output\n\n{report}\n\n---\n\n" in result_text
     assert "single provider output" in result_text
     assert "## alpha_executor_0" not in result_text
     assert "## alpha (executor)" not in result_text
+    (span,) = result.output_quote_spans
+    assert result_text[slice(*span)] == report
 
 
 def test_multi_provider_result_and_findings_use_display_headings(
@@ -105,7 +105,7 @@ def test_multi_provider_result_and_findings_use_display_headings(
     ]
     write_status(stage_dir, status)
 
-    writer.finalize_stage(
+    result = writer.finalize_stage(
         "review",
         stage_dir,
         findings_enabled=True,
@@ -140,3 +140,7 @@ def test_multi_provider_result_and_findings_use_display_headings(
     assert "## beta (executor)" in findings_text
     assert "## alpha_executor_0" not in findings_text
     assert "## beta_executor_1" not in findings_text
+    assert [findings_text[start:end] for start, end in result.findings_quote_spans] == [
+        "alpha (executor)\n\n- alpha finding",
+        "beta (executor)\n\n- beta finding",
+    ]

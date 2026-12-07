@@ -94,6 +94,7 @@ def compile_preview_for_context(
         source=context.source,
         console=console,
         no_live=no_live,
+        workspace_real_execution=False,
         fingerprint_key_policy="read_only",
         project_root=context.paths.project_root,
         state_dir=context.paths.state_dir,
