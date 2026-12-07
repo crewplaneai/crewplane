@@ -9,6 +9,7 @@ import pytest
 from packaging.requirements import Requirement
 from packaging.version import Version
 
+from scripts.release import state
 from tests.helpers.processes import run_process
 from tests.unit.packaging.release_surfaces_support import (
     AUTHORED_VERSION,
@@ -376,6 +377,21 @@ def test_homebrew_formula_uses_normalized_python_artifact_and_virtualenv() -> No
     assert formula.index('depends_on "maturin" => :build') < formula.index(
         'resource "pydantic-core" do'
     )
+
+
+def test_homebrew_pyyaml_build_uses_pinned_universal_wheels() -> None:
+    context = state.read_release_context(ROOT)
+    build_tools = {"cython", "setuptools"}
+    assert build_tools <= state.declared_homebrew_build_resources(context)
+
+    resources = state.read_formula_state(context).resource_specs
+    for name in build_tools:
+        url, _ = resources[name]
+        assert url.endswith("-py3-none-any.whl")
+
+    formula = read_text("packaging", "homebrew", "Formula", "crewplane.rb")
+    assert 'venv.pip_install resource("pyyaml"), build_isolation: false' in formula
+    assert 'installed_resources = build_resources + ["pyyaml"]' in formula
 
 
 def test_gitignore_contains_release_build_manifest_patterns() -> None:
