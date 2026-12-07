@@ -1,7 +1,10 @@
 name: pr-labeler
 
 on:
-  pull_request_target:
+  # Fork PRs skip labeling because their token is read-only.
+  # If a merge conflict or [skip ci] skips the opened or reopened run,
+  # apply `status: needs-triage` manually. Later pushes only sync area labels.
+  pull_request:
     types: [opened, synchronize, reopened, ready_for_review]
 
 permissions:
@@ -9,16 +12,29 @@ permissions:
   pull-requests: write
 
 concurrency:
-  group: pr-labeler-${{ github.event.pull_request.number || github.ref }}
-  cancel-in-progress: true
+  group: pr-labeler-${{ github.event.pull_request.number }}
+  queue: max
 
 jobs:
   label:
     name: label
-    if: github.event.pull_request.user.login != 'dependabot[bot]'
+    if: >-
+      github.event.pull_request.head.repo.full_name == github.repository &&
+      github.event.pull_request.user.login != 'dependabot[bot]'
     runs-on: ubuntu-latest
     timeout-minutes: 5
     steps:
+      - name: Add triage label
+        if: github.event.action == 'opened' || github.event.action == 'reopened'
+        uses: actions/github-script@3a2844b7e9c422d3c10d287c895573f7108da1b3 # v9.0.0
+        with:
+          script: |
+            await github.rest.issues.addLabels({
+              ...context.repo,
+              issue_number: context.payload.pull_request.number,
+              labels: ["status: needs-triage"]
+            });
+
       - uses: actions/labeler@bf12e9b00b37c5c0ca2b87b79b2daf7891dbda13 # v7.0.0
         with:
           repo-token: "${{ secrets.GITHUB_TOKEN }}"

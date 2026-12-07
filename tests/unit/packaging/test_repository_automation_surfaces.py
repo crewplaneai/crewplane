@@ -1,9 +1,14 @@
 import json
 import re
+import shutil
+import subprocess
 import tomllib
 
+import pytest
 import yaml
 
+from tests.helpers.processes import PROCESS_TIMEOUT_SECONDS
+from tests.unit.packaging.ci_workflow_support import load_workflow
 from tests.unit.packaging.release_surfaces_support import (
     load_pyproject,
     read_text,
@@ -87,14 +92,9 @@ def test_label_automation_uses_declared_labels() -> None:
         "any-glob-to-any-file"
     ]
     assert "packaging/**" in packaging_globs
-    triage = read_text(".github", "workflows", "issue-triage.yml")
-    assert 'item.user?.login === "dependabot[bot]"' not in triage
-    assert 'item.user?.type === "Bot"' not in triage
-    assert "github.event_name != 'pull_request_target'" in triage
-    assert "github.event.pull_request.user.login != 'dependabot[bot]'" in triage
-
-    pr_labeler = read_text(".github", "workflows", "pr-labeler.yml")
-    assert "github.event.pull_request.user.login != 'dependabot[bot]'" in pr_labeler
+    assert load_workflow("issue-triage.yml")["on"] == {
+        "issues": {"types": ["opened", "reopened"]}
+    }
 
     dependabot = yaml.safe_load(read_text(".github", "dependabot.yml"))
     for update in dependabot["updates"]:
@@ -103,6 +103,50 @@ def test_label_automation_uses_declared_labels() -> None:
     sync = read_text(".github", "workflows", "sync-labels.yml")
     assert 'branches: ["master"]' in sync
     assert "inputs.prune || 'false'" in sync
+
+
+def test_pr_labeling_runs_only_for_same_repository_pull_requests() -> None:
+    labeler = load_workflow("pr-labeler.yml")
+    assert labeler["on"] == {
+        "pull_request": {
+            "types": ["opened", "synchronize", "reopened", "ready_for_review"]
+        }
+    }
+    assert labeler["permissions"]["pull-requests"] == "write"
+    job = labeler["jobs"]["label"]
+    assert (
+        "github.event.pull_request.head.repo.full_name == github.repository"
+        in job["if"]
+    )
+    assert "github.event.pull_request.user.login != 'dependabot[bot]'" in job["if"]
+    labels = next(
+        step
+        for step in job["steps"]
+        if step.get("uses", "").startswith("actions/labeler@")
+    )
+    assert labels["with"]["sync-labels"] == "true"
+
+
+def test_pr_triage_labels_the_opened_or_reopened_pull_request() -> None:
+    steps = load_workflow("pr-labeler.yml")["jobs"]["label"]["steps"]
+    triage = next(
+        step
+        for step in steps
+        if step.get("uses", "").startswith("actions/github-script@")
+    )
+    assert triage["if"] == (
+        "github.event.action == 'opened' || github.event.action == 'reopened'"
+    )
+    node = shutil.which("node")
+    if node is None:
+        pytest.skip("Node.js is required to execute the PR triage script")
+
+    harness = repo_path("tests", "fixtures", "packaging", "assert_pr_triage.mjs")
+    subprocess.run(
+        [node, harness, triage["with"]["script"]],
+        check=True,
+        timeout=PROCESS_TIMEOUT_SECONDS,
+    )
 
 
 def test_manual_label_sync_fails_outside_master() -> None:

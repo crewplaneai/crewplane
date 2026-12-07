@@ -163,14 +163,15 @@ Current CI policy:
   updater generates `packaging/uv-bootstrap-version.txt` from this manifest for
   workflows; do not edit the generated file directly. This keeps scheduled
   updates from rewriting workflow definitions.
-- uv bootstrap metadata is synchronized automatically after Dependabot PR checks
-  complete, including failed checks. Weekly and manual runs remain available
-  for recovery. Dependabot creates the PR.
+- CI checks uv bootstrap metadata before starting lint and the test matrices.
+  If Dependabot bumps the workflow pin first, the updater synchronizes the
+  metadata after CI completes and dispatches CI on the corrected commit.
+  Weekly and manual updater runs remain available for recovery.
 
 Operational notes:
 
-- `pull_request_target` label workflows do not check out or execute pull-request
-  code.
+- `pr-labeler` labels pull requests from branches in this repository.
+  Dependabot sets its own labels.
 - Label definitions synchronize on `master` when `.github/labels.json` changes;
   manual dispatch can intentionally prune labels that are no longer declared.
 - Before running `.github/workflows/testpypi.yml`, create the `testpypi` GitHub

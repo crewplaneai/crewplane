@@ -21,6 +21,7 @@ def test_job_budgets_include_phase_and_overhead() -> None:
     assert validation_policy.load_policy().job_minutes() == {
         "linux": 40,
         "linux_test": 36,
+        "uv_bootstrap": 6,
         "darwin": 45,
         "win32": 55,
         "package": 20,
@@ -41,6 +42,7 @@ def test_budget_change_updates_every_dependent_job_and_rounds_up(
     jobs = validation_policy.load_policy(path).job_minutes()
     assert jobs["linux"] == 41
     assert jobs["linux_test"] == 37
+    assert jobs["uv_bootstrap"] == 6
     assert jobs["testpypi"] == 56
     assert jobs["package"] == 20
     assert jobs["win32"] == 55
@@ -121,6 +123,7 @@ def test_export_uses_checkout_policy_from_another_working_directory(
 @pytest.mark.parametrize(
     ("workflow", "job", "budget"),
     [
+        ("ci.yml", "uv-bootstrap", "uv_bootstrap"),
         ("ci.yml", "test", "linux"),
         ("ci.yml", "windows", "win32"),
         ("ci.yml", "package", "package"),
