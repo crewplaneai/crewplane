@@ -11,9 +11,10 @@ from collections.abc import AsyncIterator
 from contextlib import asynccontextmanager
 from dataclasses import dataclass, replace
 from functools import partial
+from importlib import metadata
 from pathlib import Path
 from tempfile import TemporaryDirectory, gettempdir
-from typing import Literal
+from typing import Literal, get_args
 
 from pydantic import Field
 
@@ -47,13 +48,27 @@ from crewplane.core.memory.models import Digest, FrozenModel, digest_payload
 from crewplane.core.memory.policy import remaining_compilation_time
 from crewplane.core.workspace.cache import paths_overlap, workspace_cache_root
 
+_InstallationCheck = Literal["bytes", "runtime", "graphs", "inference"]
+_COMPLETE_CHECKS = get_args(_InstallationCheck)
+_GENERATION_NAME_PATTERN = r"^[a-f0-9]{32}$"
+_RECEIPT_BYTE_LIMIT = 1024 * 1024
+_GENERATIONS_DIRECTORY = "generations"
+_INSTALLER_LOCK = "installer.lock"
+_PENDING_GENERATION = "pending-generation"
+
 
 class InstallationReceipt(FrozenModel):
+    """Bind a runtime and profile to a generation, pending or published.
+
+    Staging starts with no checks. Publication records all checks before the
+    marker becomes the ready receipt.
+    """
+
     schema_version: Literal[1] = 1
     profile_digest: Digest
-    generation: str = Field(pattern=r"^[a-f0-9]{32}$")
+    generation: str = Field(pattern=_GENERATION_NAME_PATTERN)
     runtime: RuntimeLock
-    checks: tuple[Literal["bytes", "runtime", "graphs", "inference"], ...]
+    checks: tuple[_InstallationCheck, ...]
 
 
 def installation_directory(profile: ReleaseProfile, cache_root: Path) -> Path:
@@ -64,11 +79,14 @@ def installation_directory(profile: ReleaseProfile, cache_root: Path) -> Path:
 
 
 def installation_receipt_name(runtime: RuntimeLock) -> str:
+    """Name the published receipt by the digest of the full runtime lock."""
     return f"ready-{digest_payload(runtime.model_dump(mode='json'))}.json"
 
 
 @dataclass(frozen=True)
 class InstallationStatus:
+    """Describe passive inspection; only readiness carries assets and paths."""
+
     state: Literal["ready", "missing", "corrupt", "incompatible"]
     detail: str
     prepared: PreparedAssets | None = None
@@ -77,6 +95,11 @@ class InstallationStatus:
 
 
 def resolve_cache_root(project_root: Path) -> Path:
+    """Locate the memory cache without creating it.
+
+    Reject unsupported locking platforms, relative roots, symlinks or existing
+    nondirectories in the path, and overlap with the project in either direction.
+    """
     root = workspace_cache_root(None) / "memory"
     if not root.is_absolute():
         raise ValueError("Memory cache root must be absolute.")
@@ -104,7 +127,12 @@ def inspect_installation(
     deadline: float | None = None,
     verify_contents: bool = True,
 ) -> InstallationStatus:
-    """Read no optional modules and change nothing, including on corrupt receipts."""
+    """Inspect without mutations or optional imports; propagate deadline expiry.
+
+    Even with ``verify_contents=False``, verify the runtime, ready receipt,
+    manifest, and asset inventory. That mode does not hash numerical asset
+    files or validate their model configuration; lookup does so during copying.
+    """
     try:
         runtime = profile.runtime_for_current_platform()
     except ValueError as error:
@@ -115,39 +143,8 @@ def inspect_installation(
     try:
         profile_root = installation_directory(profile, cache_root)
         _validate_root(profile_root)
-        with open_regular_file(profile_root / "installer.lock"):
-            receipt = InstallationReceipt.model_validate_json(
-                read_contained_bytes(
-                    profile_root,
-                    installation_receipt_name(runtime),
-                    1024 * 1024,
-                    deadline,
-                )
-            )
-        if (
-            receipt.profile_digest != profile.digest
-            or receipt.runtime != runtime
-            or set(receipt.checks) != {"bytes", "runtime", "graphs", "inference"}
-        ):
-            raise ValueError(
-                "Installation receipt does not bind the complete trusted profile verification."
-            )
-        generation = profile_root / "generations" / receipt.generation
-        _validate_root(generation)
-        interpreter = verify_managed_runtime(generation, runtime, deadline)
-        prepared = prepare_assets(
-            generation / "manifest.json", deadline, verify_contents
-        )
-        if prepared.manifest != profile.manifest:
-            raise ValueError(
-                "Installed manifest differs from the trusted release profile."
-            )
-        return InstallationStatus(
-            "ready",
-            "Verified managed runtime and numerical assets.",
-            replace(prepared, interpreter=interpreter),
-            interpreter,
-            generation,
+        return _inspect_ready_generation(
+            profile, profile_root, runtime, deadline, verify_contents
         )
     except TimeoutError:
         raise
@@ -162,10 +159,55 @@ def inspect_installation(
         )
 
 
-def _crewplane_version() -> str:
-    from importlib.metadata import version
+def _inspect_ready_generation(
+    profile: ReleaseProfile,
+    root: Path,
+    runtime: RuntimeLock,
+    deadline: float | None,
+    verify_contents: bool,
+) -> InstallationStatus:
+    receipt = _read_ready_receipt(profile, root, runtime, deadline)
+    generation = root / _GENERATIONS_DIRECTORY / receipt.generation
+    _validate_root(generation)
+    interpreter = verify_managed_runtime(generation, runtime, deadline)
+    prepared = prepare_assets(generation / "manifest.json", deadline, verify_contents)
+    if prepared.manifest != profile.manifest:
+        raise ValueError("Installed manifest differs from the trusted release profile.")
+    return InstallationStatus(
+        "ready",
+        "Verified managed runtime and numerical assets.",
+        replace(prepared, interpreter=interpreter),
+        interpreter,
+        generation,
+    )
 
-    return version("crewplane")
+
+def _read_ready_receipt(
+    profile: ReleaseProfile, root: Path, runtime: RuntimeLock, deadline: float | None
+) -> InstallationReceipt:
+    with open_regular_file(root / _INSTALLER_LOCK):
+        receipt = _read_receipt(root / installation_receipt_name(runtime), deadline)
+    if (
+        receipt.profile_digest != profile.digest
+        or receipt.runtime != runtime
+        or set(receipt.checks) != set(_COMPLETE_CHECKS)
+    ):
+        raise ValueError(
+            "Installation receipt does not bind the complete trusted profile verification."
+        )
+    return receipt
+
+
+def _read_receipt_bytes(path: Path, deadline: float | None = None) -> bytes:
+    return read_contained_bytes(path.parent, path.name, _RECEIPT_BYTE_LIMIT, deadline)
+
+
+def _read_receipt(path: Path, deadline: float | None = None) -> InstallationReceipt:
+    return InstallationReceipt.model_validate_json(_read_receipt_bytes(path, deadline))
+
+
+def _crewplane_version() -> str:
+    return metadata.version("crewplane")
 
 
 @asynccontextmanager
@@ -183,29 +225,32 @@ async def use_prepared_assets(
         raise ValueError(
             f"{error} Run crewplane memory init after correcting the cache location."
         ) from error
-    lock = profile_root / "installer.lock"
+    lock = profile_root / _INSTALLER_LOCK
     inspect = partial(
         inspect_installation, profile, cache, deadline, verify_contents=False
     )
     if not lock.exists(follow_symlinks=False):
-        status = await complete_memory_io(inspect)
-        if status.prepared is None:
-            raise ValueError(status.detail)
+        _require_prepared(await complete_memory_io(inspect))
     async with memory_lock(
         lock, exclusive=False, timeout_seconds=remaining_compilation_time(deadline)
     ):
         status = await complete_memory_io(inspect)
         remaining_compilation_time(deadline)
-        if status.prepared is None:
-            raise ValueError(status.detail)
+        prepared = _require_prepared(status)
         with TemporaryDirectory(
             prefix="crewplane-memory-assets-", dir=Path(gettempdir()).resolve()
         ) as directory:
             snapshot = Path(directory) / "assets"
             await copy_memory_assets(
-                partial(copy_prepared_assets, status.prepared, snapshot, deadline)
+                partial(copy_prepared_assets, prepared, snapshot, deadline)
             )
-            yield replace(status.prepared, root=snapshot)
+            yield replace(prepared, root=snapshot)
+
+
+def _require_prepared(status: InstallationStatus) -> PreparedAssets:
+    if status.prepared is None:
+        raise ValueError(status.detail)
+    return status.prepared
 
 
 @asynccontextmanager
@@ -219,63 +264,80 @@ async def installation_transaction(
     remaining_setup_time(deadline)
     _validate_root(cache_root)
     runtime = profile.runtime_for_current_platform()
-    cache_root.mkdir(parents=True, exist_ok=True)
-    profile_root = installation_directory(profile, cache_root)
-    _validate_root(profile_root)
-    profile_root.mkdir(exist_ok=True)
-    try:
-        descriptor = os.open(
-            profile_root / "installer.lock", os.O_CREAT | os.O_EXCL | os.O_WRONLY, 0o600
-        )
-    except FileExistsError:
-        pass
-    else:
-        os.close(descriptor)
+    profile_root = _initialize_installation_root(profile, cache_root)
     timeout_seconds = min(timeout_seconds, remaining_setup_time(deadline))
     async with memory_lock(
-        profile_root / "installer.lock", timeout_seconds=timeout_seconds
+        profile_root / _INSTALLER_LOCK, timeout_seconds=timeout_seconds
     ):
         _recover_pending_generation(profile_root, profile)
-        existing = shutil.disk_usage(cache_root)
-        if (
-            inspect_installation(profile, cache_root, deadline=deadline).state
-            != "ready"
-            and existing.free < profile.disk_requirement
-        ):
-            raise OSError(
-                "Insufficient disk space for a verified memory installation and retained profile."
-            )
-        generations = profile_root / "generations"
-        _validate_root(generations)
-        generations.mkdir(exist_ok=True)
-        generation = generations / uuid.uuid4().hex
-        if generation.exists(follow_symlinks=False):
-            raise FileExistsError(
-                f"Installation generation already exists: {generation}"
-            )
-        marker = profile_root / "pending-generation"
-        draft = InstallationReceipt(
-            profile_digest=profile.digest,
-            generation=generation.name,
-            runtime=runtime,
-            checks=(),
+        await complete_memory_io(
+            partial(_require_staging_space, profile, cache_root, deadline)
         )
-        atomic_write_text(marker, draft.model_dump_json(), ensure_parent=False)
-        try:
-            generation.mkdir(mode=0o700)
-        except OSError:
-            marker.unlink()
-            raise
+        generation = _stage_generation(profile, profile_root, runtime)
         try:
             yield generation
         finally:
             _recover_pending_generation(profile_root, profile)
 
 
-def _recover_pending_generation(profile_root: Path, profile: ReleaseProfile) -> None:
-    marker = profile_root / "pending-generation"
+def _initialize_installation_root(profile: ReleaseProfile, cache_root: Path) -> Path:
+    cache_root.mkdir(parents=True, exist_ok=True)
+    profile_root = installation_directory(profile, cache_root)
+    _validate_root(profile_root)
+    profile_root.mkdir(exist_ok=True)
     try:
-        pending = read_contained_bytes(profile_root, marker.name, 1024 * 1024)
+        descriptor = os.open(
+            profile_root / _INSTALLER_LOCK, os.O_CREAT | os.O_EXCL | os.O_WRONLY, 0o600
+        )
+    except FileExistsError:
+        pass
+    else:
+        os.close(descriptor)
+    return profile_root
+
+
+def _require_staging_space(
+    profile: ReleaseProfile, cache_root: Path, deadline: float | None
+) -> None:
+    existing = shutil.disk_usage(cache_root)
+    if (
+        inspect_installation(profile, cache_root, deadline=deadline).state != "ready"
+        and existing.free < profile.disk_requirement
+    ):
+        raise OSError(
+            "Insufficient disk space for a verified memory installation and retained profile."
+        )
+
+
+def _stage_generation(
+    profile: ReleaseProfile, profile_root: Path, runtime: RuntimeLock
+) -> Path:
+    generations = profile_root / _GENERATIONS_DIRECTORY
+    _validate_root(generations)
+    generations.mkdir(exist_ok=True)
+    generation = generations / uuid.uuid4().hex
+    if generation.exists(follow_symlinks=False):
+        raise FileExistsError(f"Installation generation already exists: {generation}")
+    marker = profile_root / _PENDING_GENERATION
+    draft = InstallationReceipt(
+        profile_digest=profile.digest,
+        generation=generation.name,
+        runtime=runtime,
+        checks=(),
+    )
+    atomic_write_text(marker, draft.model_dump_json(), ensure_parent=False)
+    try:
+        generation.mkdir(mode=0o700)
+    except OSError:
+        marker.unlink()
+        raise
+    return generation
+
+
+def _recover_pending_generation(profile_root: Path, profile: ReleaseProfile) -> None:
+    marker = profile_root / _PENDING_GENERATION
+    try:
+        pending = _read_receipt_bytes(marker)
     except FileNotFoundError:
         return
     try:
@@ -285,7 +347,7 @@ def _recover_pending_generation(profile_root: Path, profile: ReleaseProfile) -> 
     if draft.profile_digest != profile.digest or draft.runtime not in profile.runtimes:
         raise ValueError("Pending memory installation belongs to a different profile.")
     name = draft.generation
-    generation = profile_root / "generations" / name
+    generation = profile_root / _GENERATIONS_DIRECTORY / name
     _validate_root(generation)
     if generation.exists() and not any(
         _may_be_published(profile_root / installation_receipt_name(runtime), name)
@@ -297,32 +359,28 @@ def _recover_pending_generation(profile_root: Path, profile: ReleaseProfile) -> 
 
 def _may_be_published(receipt_path: Path, name: str) -> bool:
     try:
-        receipt = InstallationReceipt.model_validate_json(
-            read_contained_bytes(receipt_path.parent, receipt_path.name, 1024 * 1024)
-        )
+        receipt = _read_receipt(receipt_path)
     except (OSError, ValueError):
         return False
     return receipt.generation == name
 
 
 def _unused_generations(profile: ReleaseProfile, root: Path) -> set[Path]:
-    generations = root / "generations"
+    generations = root / _GENERATIONS_DIRECTORY
     _validate_root(generations)
     unused = {
         path
         for path in generations.iterdir()
-        if re.fullmatch(r"[a-f0-9]{32}", path.name)
+        if re.fullmatch(_GENERATION_NAME_PATTERN, path.name)
         and path.is_dir(follow_symlinks=False)
     }
     if len(unused) < 2:
         return set()
     current = installation_receipt_name(profile.runtime_for_current_platform())
     receipts = [installation_receipt_name(runtime) for runtime in profile.runtimes]
-    for name in (*receipts, "pending-generation"):
+    for name in (*receipts, _PENDING_GENERATION):
         try:
-            receipt = InstallationReceipt.model_validate_json(
-                read_contained_bytes(root, name, 1024 * 1024)
-            )
+            receipt = _read_receipt(root / name)
         except FileNotFoundError:
             if name == current:
                 return set()
@@ -342,7 +400,7 @@ async def reclaim_unused_generations(
     if not _unused_generations(profile, root):
         return
     async with memory_lock(
-        root / "installer.lock", timeout_seconds=remaining_setup_time(deadline)
+        root / _INSTALLER_LOCK, timeout_seconds=remaining_setup_time(deadline)
     ):
         unused = _unused_generations(profile, root)
         # A previous init may have stopped between replacing and syncing its receipt.
@@ -359,35 +417,42 @@ def publish_installation(
     deadline: float | None = None,
 ) -> None:
     """Publish only after the caller completed supervised graph and inference checks."""
-    expected = installation_directory(profile, cache_root) / "generations"
-    if generation.parent != expected or not re.fullmatch(
-        r"[a-f0-9]{32}", generation.name
+    root = installation_directory(profile, cache_root)
+    if generation.parent != root / _GENERATIONS_DIRECTORY or not re.fullmatch(
+        _GENERATION_NAME_PATTERN, generation.name
     ):
         raise ValueError("Publication generation is outside the owned profile.")
     if runtime != profile.runtime_for_current_platform():
         raise ValueError("Publication runtime is incompatible with this release.")
-    marker = expected.parent / "pending-generation"
-    draft = InstallationReceipt.model_validate_json(
-        read_contained_bytes(expected.parent, marker.name, 1024 * 1024, deadline)
-    )
-    if (
-        draft.generation != generation.name
-        or draft.runtime != runtime
-        or draft.profile_digest != profile.digest
-    ):
-        raise ValueError("Publication does not match the pending memory installation.")
+    marker = root / _PENDING_GENERATION
+    draft = _read_publication_draft(marker, generation, profile, runtime, deadline)
     verify_managed_runtime(generation, runtime, deadline)
     prepared = prepare_assets(generation / "manifest.json", deadline)
     if prepared.manifest != profile.manifest:
         raise ValueError(
             "Publication numerical manifest differs from the release profile."
         )
-    receipt = draft.model_copy(
-        update={"checks": ("bytes", "runtime", "graphs", "inference")}
-    )
+    receipt = draft.model_copy(update={"checks": _COMPLETE_CHECKS})
     atomic_write_json(marker, receipt.model_dump(mode="json"), ensure_parent=False)
     # Renaming the marker publishes the receipt and ends staging in the same operation.
-    receipt_path = expected.parent / installation_receipt_name(runtime)
+    receipt_path = root / installation_receipt_name(runtime)
     remaining_setup_time(deadline)
     marker.replace(receipt_path)
-    sync_directory(expected.parent)
+    sync_directory(root)
+
+
+def _read_publication_draft(
+    marker: Path,
+    generation: Path,
+    profile: ReleaseProfile,
+    runtime: RuntimeLock,
+    deadline: float | None,
+) -> InstallationReceipt:
+    draft = _read_receipt(marker, deadline)
+    if (
+        draft.generation != generation.name
+        or draft.runtime != runtime
+        or draft.profile_digest != profile.digest
+    ):
+        raise ValueError("Publication does not match the pending memory installation.")
+    return draft

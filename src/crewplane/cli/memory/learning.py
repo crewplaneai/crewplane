@@ -38,8 +38,11 @@ from crewplane.core.memory.sections import (
     section_markdown,
 )
 
-from .extraction import execute_extraction
+from .extraction import ExtractionResult, execute_extraction
 from .learning_report import emit, finalize_delivery, prepare_delivery
+
+_RELEVANT_LESSON_CHAR_LIMIT = 8000
+_TOPIC_CATALOG_CHAR_LIMIT = 4096
 
 
 def _baseline_context(
@@ -54,7 +57,7 @@ def _baseline_context(
     ranks = LexicalCorpus(sections).rank(query)
     lookup = {s.identity: s for s in sections}
     relevant = []
-    remaining = 8000
+    remaining = _RELEVANT_LESSON_CHAR_LIMIT
     for key in ranks:
         section = lookup[key]
         text = section.path + "\n" + section.content
@@ -63,7 +66,7 @@ def _baseline_context(
             remaining -= len(text) + 2
     catalog = "\n".join(
         dict.fromkeys(f"{s.path} — {' / '.join(s.headings)}" for s in sections)
-    )[:4096]
+    )[:_TOPIC_CATALOG_CHAR_LIMIT]
     return (
         "Topic catalog\n"
         + catalog
@@ -137,6 +140,21 @@ async def _extract(
     result = await execute_extraction(
         config, parent, packet, attempt, extractor, context
     )
+    return _interpret_extraction_result(
+        result, outcome, results, baseline, packet, sections, target
+    ), baseline
+
+
+def _interpret_extraction_result(
+    result: ExtractionResult,
+    outcome: LearningOutcome,
+    results: Path,
+    baseline: SourceSnapshot,
+    packet: EvidencePacket,
+    sections: tuple[MarkdownSection, ...],
+    target: Path,
+) -> LearningOutcome:
+    """Attach extraction provenance and classify the returned candidates."""
     outcome = outcome.model_copy(
         update={
             "baseline_id": baseline.snapshot_id,
@@ -165,7 +183,7 @@ async def _extract(
                     "extraction_reason": "Extraction completed",
                     "proposals": proposals,
                 }
-            ), baseline
+            )
     else:
         reason = result.reason
     reasons = {
@@ -179,7 +197,7 @@ async def _extract(
             "extraction_reason_code": reason,
             "extraction_reason": reasons[reason],
         }
-    ), baseline
+    )
 
 
 def _disabled_extraction(outcome: LearningOutcome) -> LearningOutcome:
@@ -197,6 +215,13 @@ async def learn_from_run(
     console: Console,
     config_path: Path | None = None,
 ) -> LearningOutcome | None:
+    """Attempt post-run learning without changing the recorded parent result.
+
+    Returns:
+        The learning outcome, including skipped or failed extraction and the
+        report delivery statuses. A returned outcome does not guarantee
+        delivery. None means this invocation did not finalize a report.
+    """
     if parent.kind == "dedupe":
         return None
     plan, stages, results = parent.plan, parent.stages_dir, parent.results_dir
@@ -269,31 +294,49 @@ async def learn_from_run(
                 }
             )
             baseline = None
-        outcome = await complete_memory_io(
-            partial(prepare_delivery, stages, results, outcome, console)
+        return await _publish_learning_outcome(
+            parent.project_root,
+            stages,
+            results,
+            outcome,
+            baseline,
+            console,
+            learning_enabled,
         )
-        if (
-            outcome.receipt_delivery != "prepared"
-            or outcome.summary_delivery != "prepared"
-        ):
-            outcome = finish_pending(outcome, "unsaved", "report_persistence_failed")
-        elif baseline is not None:
-            outcome = await save_lessons(baseline, outcome, results, learning_enabled)
-        if any(p.disposition == "saved" for p in outcome.proposals):
-            from crewplane.artifacts.memory.organizer import organize_lessons
 
-            outcome = await organize_lessons(
-                parent.project_root, results, outcome, learning_enabled
-            )
-        elif baseline is not None:
-            outcome = await complete_memory_io(
-                partial(
-                    verify_duplicate_locations, baseline.project_root, outcome, baseline
-                )
-            )
-        return await complete_memory_io(
-            partial(finalize_delivery, stages, results, outcome, console)
+
+async def _publish_learning_outcome(
+    project_root: Path,
+    stages: Path,
+    results: Path,
+    outcome: LearningOutcome,
+    baseline: SourceSnapshot | None,
+    console: Console,
+    learning_enabled: Callable[[], bool] | None,
+) -> LearningOutcome:
+    """Prepare, apply, and finalize proposals while the caller holds the attempt lock."""
+    outcome = await complete_memory_io(
+        partial(prepare_delivery, stages, results, outcome, console)
+    )
+    if outcome.receipt_delivery != "prepared" or outcome.summary_delivery != "prepared":
+        outcome = finish_pending(outcome, "unsaved", "report_persistence_failed")
+    elif baseline is not None:
+        outcome = await save_lessons(baseline, outcome, results, learning_enabled)
+    if any(p.disposition == "saved" for p in outcome.proposals):
+        from crewplane.artifacts.memory.organizer import organize_lessons
+
+        outcome = await organize_lessons(
+            project_root, results, outcome, learning_enabled
         )
+    elif baseline is not None:
+        outcome = await complete_memory_io(
+            partial(
+                verify_duplicate_locations, baseline.project_root, outcome, baseline
+            )
+        )
+    return await complete_memory_io(
+        partial(finalize_delivery, stages, results, outcome, console)
+    )
 
 
 def _learning_enabled(config_path: Path) -> bool:

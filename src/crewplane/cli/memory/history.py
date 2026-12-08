@@ -121,6 +121,12 @@ def _read_receipt(record: RunHistoryRecord, console: Console) -> LearningOutcome
 async def historical_report(
     project: Path, record: RunHistoryRecord, console: Console
 ) -> None:
+    """Display a retained run's learning report, repairing its copies if needed.
+
+    Read-only fast paths skip the attempt lock. Repairs do not rerun learning
+    or write project lessons. A timeout while acquiring or using the lock is
+    reported to the console; invalid report identities can raise.
+    """
     emit(
         console,
         f"Historical learning report for {record.run_dir.name}. 0 newly emitted proposals.",
@@ -150,39 +156,62 @@ async def historical_report(
             if outcome is None or outcome.report_status != "prepared":
                 _show_outcome(record, outcome, console)
                 return
-            _validate_outcome(record, outcome)
-            summary = _inspect_summary(record, outcome, console)
-            revision = _summary_revision(summary[1], outcome) if summary else 0
-            if summary and revision:
-                recovered = recover_summary_outcome(summary[1], outcome)
-                if recovered is not None:
-                    restored = _restore_receipt(record, recovered, console, revision)
-                    if restored.receipt_delivery == "finalized":
-                        _show_repaired_receipt(restored, console)
-                    else:
-                        path, section = summary
-                        emit(
-                            console,
-                            f"The summary retains the newer learning outcome: {path}\n{section}",
-                        )
-                    return
-            if summary is None:
-                recovered = _restore_receipt(
-                    record, _recover(project, record, outcome), console
-                )
-                emit(console, render_learning(recovered))
-            else:
-                finalize_delivery(
-                    record.run_dir,
-                    record.results_dir,
-                    _recover(project, record, outcome),
-                    console,
-                )
+            _repair_prepared_report(project, record, outcome, console)
     except TimeoutError:
         emit(
             console,
             "The original learning attempt is active. Reopen this report after it finishes.",
         )
+
+
+def _repair_prepared_report(
+    project: Path, record: RunHistoryRecord, outcome: LearningOutcome, console: Console
+) -> None:
+    _validate_outcome(record, outcome)
+    summary = _inspect_summary(record, outcome, console)
+    if summary is not None and _restore_receipt_from_summary(
+        record, outcome, summary, console
+    ):
+        return
+    if summary is None:
+        restored = _restore_receipt(record, _recover(project, record, outcome), console)
+        emit(console, render_learning(restored))
+    else:
+        finalize_delivery(
+            record.run_dir,
+            record.results_dir,
+            _recover(project, record, outcome),
+            console,
+        )
+
+
+def _restore_receipt_from_summary(
+    record: RunHistoryRecord,
+    outcome: LearningOutcome,
+    summary: tuple[Path, str],
+    console: Console,
+) -> bool:
+    """Return whether a verified summary supplied the displayed outcome.
+
+    True includes a failed receipt write: the summary was displayed, so
+    the caller must not fall back to journal recovery.
+    """
+    path, section = summary
+    revision = _summary_revision(section, outcome)
+    if not revision:
+        return False
+    recovered = recover_summary_outcome(section, outcome)
+    if recovered is None:
+        return False
+    restored = _restore_receipt(record, recovered, console, revision)
+    if restored.receipt_delivery == "finalized":
+        _show_repaired_receipt(restored, console)
+    else:
+        emit(
+            console,
+            f"The summary retains the newer learning outcome: {path}\n{section}",
+        )
+    return True
 
 
 def _relocated_outcome(
@@ -216,6 +245,17 @@ def _original_report_state(
     return None
 
 
+def _relocate_manual_destination(
+    target: Path, original_memory: Path, current_memory: Path
+) -> Path | None:
+    if (
+        target.parent == original_memory
+        and target.name.casefold() == MEMORY_FILE.casefold()
+    ):
+        return current_memory / target.name
+    return None
+
+
 def _relocate_display_paths(
     outcome: LearningOutcome, receipt: Path, summary: Path
 ) -> LearningOutcome:
@@ -226,12 +266,14 @@ def _relocate_display_paths(
             "receipt_path": str(receipt),
             "summary_path": str(summary),
             "proposals": tuple(
-                proposal.model_copy(
-                    update={"intended_path": str(relocated_memory / target.name)}
-                )
+                proposal.model_copy(update={"intended_path": str(destination)})
                 if proposal.disposition in {"unsaved", "save_unconfirmed"}
-                and (target := Path(proposal.intended_path)).parent == original_memory
-                and target.name.casefold() == MEMORY_FILE.casefold()
+                and (
+                    destination := _relocate_manual_destination(
+                        Path(proposal.intended_path), original_memory, relocated_memory
+                    )
+                )
+                is not None
                 else proposal
                 for proposal in outcome.proposals
             ),
@@ -323,14 +365,16 @@ def _relocate_summary_instructions(
     current_memory = receipt.parents[2].parent / MEMORY_ROOT
 
     def relocate(match: re.Match[str]) -> str:
-        if (path := match["destination"]) is not None:
-            target = Path(path)
-            if (
-                target.parent == original_memory
-                and target.name.casefold() == MEMORY_FILE.casefold()
-            ):
-                return match[0].replace(path, str(current_memory / target.name))
-        return match[0]
+        if (path := match["destination"]) is None:
+            return match[0]
+        destination = _relocate_manual_destination(
+            Path(path), original_memory, current_memory
+        )
+        return (
+            match[0]
+            if destination is None
+            else match[0].replace(path, str(destination))
+        )
 
     # Consume fenced proposal Markdown as a unit to preserve the complete payload.
     return re.sub(
@@ -353,36 +397,12 @@ def _show_outcome(
         if outcome is not None:
             emit(console, render_learning(outcome))
         return
-    summary, section = inspected
     if outcome is None:
-        if section:
-            identity = read_attempt(record.run_dir)
-            _match_plan(
-                record,
-                identity.run_id,
-                identity.artifact_key,
-                identity.workflow_signature,
-            )
-            marker = f"<!-- attempt {identity.attempt_id} "
-            header = section.removeprefix(LEARNING_START).partition("\n")[0]
-            valid_headers = {
-                marker + status + " -->"
-                for status in ("prepared", "finalized", "partial", "failed")
-            }
-            if header not in valid_headers or not section.endswith(LEARNING_END):
-                raise ValueError(
-                    "Learning summary does not match the original attempt."
-                )
-            section = _relocate_summary_instructions(record, summary, section)
-        emit(
-            console,
-            f"Summary is the only surviving learning copy: {summary}\n{section}"
-            if section
-            else "No learning report is retained for this run.",
-        )
+        _show_summary_only(record, inspected, console)
         return
     if _show_newer_summary(inspected, outcome, console):
         return
+    summary, section = inspected
     rendered = render_learning(outcome)
     if section != rendered:
         try:
@@ -398,6 +418,29 @@ def _show_outcome(
                 f"Historical learning section could not be repaired at {summary}.",
             )
     emit(console, rendered)
+
+
+def _show_summary_only(
+    record: RunHistoryRecord, inspected: tuple[Path, str], console: Console
+) -> None:
+    summary, section = inspected
+    if not section:
+        emit(console, "No learning report is retained for this run.")
+        return
+    identity = read_attempt(record.run_dir)
+    _match_plan(
+        record, identity.run_id, identity.artifact_key, identity.workflow_signature
+    )
+    marker = f"<!-- attempt {identity.attempt_id} "
+    header = section.removeprefix(LEARNING_START).partition("\n")[0]
+    valid_headers = {
+        marker + status + " -->"
+        for status in ("prepared", "finalized", "partial", "failed")
+    }
+    if header not in valid_headers or not section.endswith(LEARNING_END):
+        raise ValueError("Learning summary does not match the original attempt.")
+    section = _relocate_summary_instructions(record, summary, section)
+    emit(console, f"Summary is the only surviving learning copy: {summary}\n{section}")
 
 
 def _show_newer_summary(

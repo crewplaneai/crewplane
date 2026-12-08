@@ -95,9 +95,18 @@ _BARE_RESTATEMENT = re.compile(
 _CHECK_COMMAND = re.compile(r"\b(?:run|perform|complete|execute)(?:\s+the)?$")
 
 
-def _attached_enumeration_complete(
+def _numbered_members(group: re.Match[str], line: int) -> dict[str, int]:
+    return dict.fromkeys(re.findall(_CHECK_MEMBER, group[0]), line)
+
+
+def _count_word(match: re.Match[str]) -> str:
+    return (match.groupdict().get("count") or match["before"] or "").casefold()
+
+
+def _collect_attached_members(
     prose: str, end: int, next_request: int, numbers: dict[str, int], line: int
 ) -> bool:
+    """Append accepted members and report whether the enumeration is complete."""
     if _ATTACHED_ENUMERATION_END.match(prose, end, next_request):
         return True
     order = _ENUMERATION_ORDER.match(prose, end, next_request)
@@ -111,21 +120,82 @@ def _attached_enumeration_complete(
     for group in _NUMBERED_CHECKS.finditer(prose, qualification.end(), limit):
         if order is None or _RANGE_CONTINUATION.match(prose, group.end(), limit):
             return False
-        numbers.update(dict.fromkeys(re.findall(_CHECK_MEMBER, group[0]), line))
+        numbers.update(_numbered_members(group, line))
     return True
 
 
+def _parse_attachment(
+    prose: str,
+    match: re.Match[str],
+    groups: dict[int, re.Match[str]],
+    request_starts: list[int],
+    line: int,
+) -> tuple[dict[str, int], re.Match[str] | None, bool]:
+    after = match.end()
+    attached = _ATTACHED_CHECKS.match(prose, after)
+    names = groups.get(match.start("noun"))
+    unfinished = False
+    attached_end = None
+    if names is None and attached is not None:
+        names = groups.get(attached.end())
+        attached_end = names.end() if names is not None else attached.end()
+    elif names is None and (names := _PARENTHESIZED_CHECKS.match(prose, after)):
+        unfinished = _CHECK_ENUMERATION_END.match(prose, names.end()) is None
+    numbers = _numbered_members(names, line) if names is not None else {}
+    if attached_end is not None:
+        # A qualification stops at the next request in the same paragraph.
+        next_request = request_starts[
+            bisect_right(request_starts, attached_end, hi=len(request_starts) - 1)
+        ]
+        unfinished = not _collect_attached_members(
+            prose, attached_end, next_request, numbers, line
+        )
+    return numbers, attached, unfinished
+
+
+@dataclass(frozen=True)
+class _CountedMatch:
+    match: re.Match[str]
+    count: int
+    platform: bool
+
+
+def _mark_count_restatement(
+    prose: str,
+    earlier: _CountedMatch | None,
+    current: _CountedMatch,
+    reference: CheckReference,
+    line: int,
+) -> None:
+    if earlier is None or earlier.match.start("noun") == current.match.start("noun"):
+        return
+    match = current.match
+    intervening = prose[earlier.match.end() : match.start()]
+    reference.ambiguous |= not (
+        _count_word(match) == "both"
+        and current.count == earlier.count
+        and current.platform == earlier.platform
+        and _SENTENCE_TRANSITION.fullmatch(intervening)
+        and not _SEPARATE_REQUEST.search(intervening)
+        and not _QUANTIFIED_CHECK.search(intervening)
+        and _BARE_RESTATEMENT.match(prose, match.end())
+        and not reference.numbers
+    )
+    if not reference.ambiguous and _CHECK_MENTION.search(intervening):
+        # The intervening check may have its own list elsewhere in scope.
+        reference.intact_scope_lines.add(line)
+
+
 def following_check_reference(prose: str, line: int) -> CheckReference | None:
+    """Collect forward checks, or return None when the prose identifies none."""
     if not FORWARD_REFERENCE.search(prose):
         return None
     reference = CheckReference()
     groups = {group.start(): group for group in _NUMBERED_CHECKS.finditer(prose)}
     for group in groups.values():
         if _NUMBERED_SUFFIX.match(prose, group.end()):
-            reference.numbers.update(
-                dict.fromkeys(re.findall(_CHECK_MEMBER, group[0]), line)
-            )
-    preceding_count: tuple[re.Match[str], int, bool] | None = None
+            reference.numbers.update(_numbered_members(group, line))
+    preceding_count: _CountedMatch | None = None
     requests = sorted(
         chain(_FOLLOWING_CHECK.finditer(prose), _CHECK_SUFFIX.finditer(prose)),
         key=lambda match: (match.start("noun"), match.end()),
@@ -133,30 +203,10 @@ def following_check_reference(prose: str, line: int) -> CheckReference | None:
     request_starts = [match.start("noun") for match in requests]
     request_starts.append(len(prose))
     for match in requests:
-        after = match.end()
-        attached = _ATTACHED_CHECKS.match(prose, after)
-        names = groups.get(match.start("noun"))
-        unfinished = False
-        attached_end = None
-        if names is None:
-            if attached is not None:
-                names = groups.get(attached.end())
-                attached_end = names.end() if names is not None else attached.end()
-            elif names := _PARENTHESIZED_CHECKS.match(prose, after):
-                unfinished = _CHECK_ENUMERATION_END.match(prose, names.end()) is None
-        numbers = (
-            dict.fromkeys(re.findall(_CHECK_MEMBER, names[0]), line) if names else {}
+        numbers, attached, unfinished = _parse_attachment(
+            prose, match, groups, request_starts, line
         )
-        if attached_end is not None:
-            # A qualification stops at the next request in the same paragraph.
-            next_request = request_starts[
-                bisect_right(request_starts, attached_end, hi=len(requests))
-            ]
-            unfinished = not _attached_enumeration_complete(
-                prose, attached_end, next_request, numbers, line
-            )
-        words = match.groupdict()
-        count_word = (words.get("count") or words["before"] or "").casefold()
+        count_word = _count_word(match)
         count = (
             int(count_word)
             if count_word.isdecimal()
@@ -176,45 +226,32 @@ def following_check_reference(prose: str, line: int) -> CheckReference | None:
         )
         count = count or (0 if numbers or open_ended else 1)
         platform = bool(_PLATFORM_CHECK.search(match[0]))
-        if count:
-            if preceding_count is not None:
-                earlier, earlier_count, earlier_platform = preceding_count
-                if earlier.start("noun") != match.start("noun"):
-                    intervening = prose[earlier.end() : match.start()]
-                    unfinished |= not (
-                        count_word == "both"
-                        and count == earlier_count
-                        and platform == earlier_platform
-                        and _SENTENCE_TRANSITION.fullmatch(intervening)
-                        and not _SEPARATE_REQUEST.search(intervening)
-                        and not _QUANTIFIED_CHECK.search(intervening)
-                        and _BARE_RESTATEMENT.match(prose, after)
-                        and not numbers
-                    )
-                    if not unfinished and _CHECK_MENTION.search(intervening):
-                        # The intervening check may have its own list elsewhere in scope.
-                        reference.intact_scope_lines.add(line)
-            preceding_count = (match, count, platform)
-        reference.extend(
-            CheckReference(
-                numbers=numbers,
-                counts={line: count} if count else {},
-                open_ended=open_ended,
-                platform=platform,
-                open_after=line,
-                ambiguous=unfinished,
-            )
+        fragment = CheckReference(
+            numbers=numbers,
+            counts={line: count} if count else {},
+            open_ended=open_ended,
+            platform=platform,
+            open_after=line,
+            ambiguous=unfinished,
         )
+        if count:
+            current = _CountedMatch(match, count, platform)
+            _mark_count_restatement(prose, preceding_count, current, fragment, line)
+            preceding_count = current
+        reference.extend(fragment)
     return reference or None
 
 
 @dataclass(frozen=True)
 class CountedScope:
+    """Subject text and back-reference status for one counted introduction."""
+
     prefix: str
     suffix: str
     refers_back: bool
 
     def agrees_with(self, earlier: CountedScope) -> bool:
+        """Match the earlier subject, allowing a bare back-reference to omit it."""
         if self.refers_back and not self.suffix:
             return True
         return self.suffix == earlier.suffix and (
@@ -243,7 +280,5 @@ def counted_request_scope(prose: str) -> CountedScope | None:
     prefix = _CHECK_COMMAND.sub("", prefix).strip()
     suffix = " ".join(prose[end:].casefold().rstrip(".:!").split())
     suffix = _OBLIGATION.sub("", f" {suffix}").strip()
-    both = (
-        match.groupdict().get("count") or match["before"] or ""
-    ).casefold() == "both"
+    both = _count_word(match) == "both"
     return CountedScope(prefix, suffix, both and not prefix)

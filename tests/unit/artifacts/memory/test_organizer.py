@@ -1,12 +1,15 @@
 import asyncio
 import shutil
+from dataclasses import replace
+from threading import Event
 from unittest.mock import Mock
 
 import pytest
 
 from crewplane.artifacts.memory import organizer, publication_recovery, writer
+from crewplane.artifacts.memory.locking import memory_lock
 from crewplane.artifacts.memory.organizer_links import rewrite_links
-from crewplane.artifacts.memory.organizer_plan import choose_move
+from crewplane.artifacts.memory.organizer_plan import Move, choose_move, plan_move
 from crewplane.artifacts.memory.publication_journal import read_journal
 from crewplane.artifacts.memory.reports import read_outcome, save_outcome
 from crewplane.artifacts.memory.snapshot import capture_snapshot
@@ -44,7 +47,12 @@ def test_saved_topic_hint_applies_only_to_the_matching_lesson(tmp_path):
         capture_snapshot(tmp_path), tmp_path, "Expiration", "Thumbnails"
     )
     (proposal,) = outcome.proposals
-    saved = proposal.model_copy(update={"disposition": "saved"})
+    saved = proposal.model_copy(
+        update={
+            "disposition": "saved",
+            "markdown": proposal.markdown.replace("Topic: Thumbnails", "Topic: Other"),
+        }
+    )
     root.write_bytes(
         b"# Project memory\n\n## Expiration\n\nExpire idle logins after twelve hours.\n\n"
         + saved.markdown.encode()
@@ -62,6 +70,152 @@ def test_saved_topic_hint_applies_only_to_the_matching_lesson(tmp_path):
 
     assert move.destination == destination.name
     assert [section.markdown for section in move.sections] == [saved.markdown]
+
+
+def test_move_ignores_project_memory_title_as_parent_topic_regardless_of_case(tmp_path):
+    root = initialize_directory(tmp_path)
+    root.write_bytes(b"# pRoJeCt MeMoRy\n\n## Independent lesson\n\nKeep this here.\n")
+    root.with_name("project-memory.md").write_bytes(b"# Existing topic\n")
+    snapshot = capture_snapshot(tmp_path)
+    inventory = {f.path: section_markdown(f.path, f.data) for f in snapshot.files}
+
+    move = choose_move(
+        snapshot, learning_outcome(snapshot, tmp_path), inventory, root.name
+    )
+
+    assert move is None
+
+
+def test_move_skips_ambiguous_destination_and_keeps_equal_groups_in_source_order(
+    tmp_path,
+):
+    root = initialize_directory(tmp_path)
+    root.write_bytes(
+        b"# Project memory\n\n## Blocked\n\n### Ambiguous lesson\n\nCheck both.\n\n"
+        b"## Parent\n\n### First lesson\n\nTopic: Zeta\n\nCheck first.\n\n"
+        b"### Second lesson\n\nTopic: Alpha\n\nCheck second.\n"
+    )
+    for path, heading in (
+        ("blocked.md", "Blocked"),
+        ("alternate.md", "Blocked"),
+        ("parent.md", "Parent"),
+        ("zeta.md", "Zeta"),
+        ("alpha.md", "Alpha"),
+    ):
+        root.with_name(path).write_bytes(
+            f"# {heading}\n\nExisting procedure.\n".encode()
+        )
+    snapshot = capture_snapshot(tmp_path)
+    inventory = {f.path: section_markdown(f.path, f.data) for f in snapshot.files}
+
+    move = choose_move(
+        snapshot, learning_outcome(snapshot, tmp_path), inventory, root.name
+    )
+
+    assert move is not None
+    assert move.destination == "zeta.md"
+    assert [section.headings[-1] for section in move.sections] == ["First lesson"]
+
+
+@pytest.mark.parametrize(
+    ("source", "characters", "sections", "group_size", "moves"),
+    [
+        ("MEMORY.md", 12_000, 4, 4, False),
+        ("MEMORY.md", 12_001, 4, 4, True),
+        ("MEMORY.md", 1_000, 19, 4, False),
+        ("MEMORY.md", 1_000, 20, 4, True),
+        ("MEMORY.md", 12_001, 3, 3, False),
+        ("notes.md", 28_000, 4, 4, False),
+        ("notes.md", 28_001, 4, 4, True),
+    ],
+)
+def test_new_topic_uses_character_section_and_group_thresholds(
+    tmp_path, source, characters, sections, group_size, moves
+):
+    root = initialize_directory(tmp_path)
+    lessons = "\n\n".join(
+        f"## Lesson {index}\n\nRemember this."
+        + ("\n\nTopic: Queues" if index < group_size else "")
+        for index in range(sections)
+    )
+    text = f"{lessons}\n\n"
+    root.with_name(source).write_bytes((text + "é" * (characters - len(text))).encode())
+    snapshot = capture_snapshot(tmp_path)
+    inventory = {f.path: section_markdown(f.path, f.data) for f in snapshot.files}
+
+    move = choose_move(
+        snapshot, learning_outcome(snapshot, tmp_path), inventory, root.name
+    )
+
+    assert (move is not None) is moves
+    if move is not None:
+        assert (move.source, move.destination) == (source, "queues.md")
+        assert len(move.sections) == group_size
+
+
+@pytest.mark.parametrize("repair_destination", [False, True])
+def test_plan_only_reuses_destination_parse_when_final_bytes_match(
+    tmp_path, repair_destination
+):
+    root, guide, inbound, _, saved, _ = setup_move(tmp_path)
+    if repair_destination:
+        guide.write_bytes(
+            guide.read_bytes() + b"\nSee [stop](../MEMORY.md#graceful-stop).\n"
+        )
+    snapshot = capture_snapshot(tmp_path)
+    inventory = {f.path: section_markdown(f.path, f.data) for f in snapshot.files}
+    original_inventory = inventory.copy()
+    move = choose_move(snapshot, saved, inventory, root.name)
+    assert move is not None
+    parsed = {}
+
+    replacements, find_moved = plan_move(snapshot, move, inventory, parsed, root.name)
+
+    assert inventory == original_inventory
+    assert list(replacements) == [file.path for file in snapshot.files]
+    assert find_moved(root.name, "graceful-stop") == move.destination
+    assert b"### Graceful stop" not in replacements[move.source]
+    assert b"### Graceful stop" in replacements[move.destination]
+    assert b"topics/renamed.md?view=" in replacements[inbound.name]
+    if repair_destination:
+        assert b"[stop](renamed.md#graceful-stop)" in replacements[move.destination]
+        assert parsed == {}
+    else:
+        assert parsed == {
+            move.destination: section_markdown(
+                move.destination, replacements[move.destination]
+            )
+        }
+    assert capture_snapshot(tmp_path) == snapshot
+
+
+def test_plan_validates_destination_before_removal_and_does_not_publish_failed_parse(
+    tmp_path,
+):
+    root, _, _, _, saved, _ = setup_move(tmp_path)
+    snapshot = capture_snapshot(tmp_path)
+    inventory = {f.path: section_markdown(f.path, f.data) for f in snapshot.files}
+    move = choose_move(snapshot, saved, inventory, root.name)
+    assert move is not None
+    unremovable = replace(
+        move, sections=tuple(s.model_copy(update={"line": 1}) for s in move.sections)
+    )
+    parsed = {}
+
+    with pytest.raises(
+        ValueError, match="Copying lessons would change existing destination sections"
+    ):
+        plan_move(
+            snapshot,
+            unremovable,
+            {**inventory, move.destination: ()},
+            parsed,
+            root.name,
+        )
+    with pytest.raises(ValueError, match="Section boundaries cannot be preserved"):
+        plan_move(snapshot, unremovable, inventory, parsed, root.name)
+    assert parsed == {}
+    assert capture_snapshot(tmp_path) == snapshot
 
 
 def test_move_cannot_detach_platform_restriction_from_existing_topic(tmp_path):
@@ -138,6 +292,13 @@ def test_move_preserves_inherited_scope_code_and_links_and_recovers_actual_locat
     original = organizer.publish_operation
 
     def publish(fd, snapshot, operation, payload, learning_enabled):
+        checkpoints = read_journal(results).operations
+        stages = ["append", "copy", "links", "remove"]
+        assert [op.stage for op in checkpoints] == stages
+        next_index = stages.index(operation.stage)
+        assert [op.observed for op in checkpoints] == [
+            index < next_index for index in range(len(stages))
+        ]
         if fail_before_removal and operation.stage == "remove":
             raise PermissionError("blocked removal")
         original(fd, snapshot, operation, payload, learning_enabled)
@@ -169,6 +330,86 @@ def test_move_preserves_inherited_scope_code_and_links_and_recovers_actual_locat
         pending, tmp_path, read_journal(results)
     )
     assert set(recovered.proposals[0].actual_paths) == expected
+
+
+def test_unreadable_recovery_journal_leaves_partial_move_unverified(
+    tmp_path, monkeypatch
+):
+    path, guide, _, results, saved, _ = setup_move(tmp_path, include_duplicate=True)
+    publish = organizer.publish_operation
+
+    def stop_before_removal(fd, snapshot, operation, payload, learning_enabled):
+        if operation.stage == "remove":
+            raise PermissionError("blocked removal")
+        publish(fd, snapshot, operation, payload, learning_enabled)
+
+    def read_before_interruption(result_dir):
+        journal = read_journal(result_dir)
+        if any(op.observed for op in journal.operations[1:]):
+            raise OSError("recovery journal unavailable")
+        return journal
+
+    monkeypatch.setattr(organizer, "publish_operation", stop_before_removal)
+    monkeypatch.setattr(organizer, "read_journal", read_before_interruption)
+
+    report = asyncio.run(organizer.organize_lessons(tmp_path, results, saved))
+
+    assert report.organization_status == "failed"
+    appended, duplicate = report.proposals
+    assert appended.disposition == "saved"
+    assert appended.current_location_unconfirmed
+    assert not appended.actual_paths
+    assert duplicate.disposition == "duplicate"
+    assert not duplicate.actual_paths
+    assert appended.markdown.encode() in path.read_bytes()
+    assert appended.markdown.encode() in guide.read_bytes()
+    assert [op.observed for op in read_journal(results).operations] == [
+        True,
+        True,
+        True,
+        False,
+    ]
+
+
+@pytest.mark.race
+def test_organizer_cancellation_drains_publication_under_writer_lock(
+    tmp_path, monkeypatch
+):
+    path, guide, _, results, saved, _ = setup_move(tmp_path)
+    entered, release = Event(), Event()
+    publish = organizer.publish_operation
+
+    def block_before_copy(fd, snapshot, operation, payload, learning_enabled):
+        if operation.stage == "copy":
+            entered.set()
+            assert release.wait(10)
+        publish(fd, snapshot, operation, payload, learning_enabled)
+
+    monkeypatch.setattr(organizer, "publish_operation", block_before_copy)
+
+    async def scenario():
+        task = asyncio.create_task(organizer.organize_lessons(tmp_path, results, saved))
+        try:
+            assert await asyncio.to_thread(entered.wait, 10)
+            after_cancel = asyncio.Event()
+            task.cancel()
+            asyncio.get_running_loop().call_soon(after_cancel.set)
+            await after_cancel.wait()
+            with pytest.raises(TimeoutError):
+                async with memory_lock(
+                    path.with_name(".writer.lock"), timeout_seconds=0
+                ):
+                    pytest.fail("Writer lock was released during publication.")
+        finally:
+            release.set()
+            with pytest.raises(asyncio.CancelledError):
+                await asyncio.wait_for(task, 10)
+
+    asyncio.run(scenario())
+
+    assert all(op.observed for op in read_journal(results).operations)
+    assert saved.proposals[0].markdown.encode() not in path.read_bytes()
+    assert saved.proposals[0].markdown.encode() in guide.read_bytes()
 
 
 def test_explicit_anchors_keep_incoming_links_and_their_targets_in_place(tmp_path):
@@ -862,6 +1103,45 @@ def test_repeated_heading_keeps_incoming_link_and_lesson_in_place(tmp_path, coll
     report = asyncio.run(organizer.organize_lessons(tmp_path, results, saved))
     assert report.organization_status == "failed"
     assert before == {p: p.read_bytes() for p in before}
+
+
+@pytest.mark.parametrize(
+    "covering_section",
+    [False, True],
+    ids=["section-inside-proposal", "proposal-inside-section"],
+)
+def test_move_rejects_proper_overlap_before_planning(
+    tmp_path, monkeypatch, covering_section
+):
+    path, guide, inbound, results, saved, _ = setup_move(tmp_path)
+    (proposal,) = saved.proposals
+    before = {file: file.read_bytes() for file in (path, guide, inbound)}
+    section = next(
+        section
+        for section in section_markdown(path.name, before[path])
+        if section.markdown == proposal.markdown
+    )
+    overlap = (
+        f"{section.markdown}\n\nAdditional note."
+        if covering_section
+        else section.markdown.split("\n\n", 1)[1]
+    )
+    move = Move(
+        path.name,
+        guide.relative_to(path.parent).as_posix(),
+        (section.model_copy(update={"markdown": overlap}),),
+    )
+    monkeypatch.setattr(organizer, "choose_move", Mock(return_value=move))
+    monkeypatch.setattr(
+        organizer, "plan_move", Mock(side_effect=AssertionError("Unexpected planning"))
+    )
+
+    report = asyncio.run(organizer.organize_lessons(tmp_path, results, saved))
+
+    assert report.organization_status == "failed"
+    assert report.proposals[0].actual_paths == (str(path),)
+    assert [op.stage for op in read_journal(results).operations] == ["append"]
+    assert {file: file.read_bytes() for file in before} == before
 
 
 def test_proposal_with_multiple_peer_headings_stays_complete(tmp_path):

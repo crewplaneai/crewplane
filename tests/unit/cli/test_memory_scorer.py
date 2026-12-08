@@ -1,21 +1,27 @@
+import base64
 import importlib.metadata
 import json
+import struct
+from functools import partial
 from types import SimpleNamespace
 from unittest.mock import Mock
+from weakref import ref
 
 import pytest
 
 from crewplane.artifacts.memory.scoring_assets import prepare_assets
 from crewplane.cli.memory import scorer
+from crewplane.core.memory.models import digest_payload
 from crewplane.core.memory.scoring import (
     DenseRequest,
     RerankPair,
     RerankRequest,
     ScoringText,
+    SectionVector,
 )
 from packaging import requirements
 from tests.helpers.hybrid_memory import IDENTITY, dense_result, rerank_result
-from tests.helpers.memory_onnx import Model, install_runtime
+from tests.helpers.memory_onnx import Array, Model, install_runtime
 from tests.helpers.memory_scoring_assets import (
     install_onnx_fixture,
     write_scoring_assets,
@@ -102,6 +108,29 @@ def test_dense_worker_batches_and_binds_local_only_inputs(monkeypatch, tmp_path)
         scorer.dense(request, tmp_path, 1, 10)
 
 
+def test_dense_releases_batch_scratch_before_next_inference(monkeypatch, tmp_path):
+    model = Model()
+    run_model = model.run
+    seen = []
+
+    def track_batches(output_names, tokens):
+        if seen:
+            assert all(reference() is None for reference in seen[-1])
+        outputs = run_model(output_names, tokens)
+        model.calls.clear()  # Do not let the test double retain the inputs.
+        seen.append((ref(tokens["input_ids"]), ref(outputs[0])))
+        return outputs
+
+    monkeypatch.setattr(model, "run", track_batches)
+    install_runtime(monkeypatch, model)
+
+    request = encoder_request()
+    scorer.dense(request, tmp_path, 1, 8 * 1024**3).validate_request(request)
+
+    assert len(seen) == 3
+    assert all(reference() is None for reference in seen[-1])
+
+
 @pytest.mark.parametrize(
     "dimensions,value",
     [(3, 1.0), (1024, float("nan")), (1024, float("inf")), (1024, 0.0)],
@@ -126,6 +155,31 @@ def test_reranker_counts_complete_pairs_and_preserves_omissions(monkeypatch, tmp
         str(tmp_path / "reranker" / "tokenizer.json")
     )
     assert ort.InferenceSession.call_count == 1
+
+
+def test_reranker_pairs_distinct_logits_in_request_order(monkeypatch, tmp_path):
+    first, second = pair_request().pairs
+    request = RerankRequest(
+        identity=IDENTITY,
+        pairs=(second.model_copy(update={"passage": "short"}), first),
+    )
+    model = Model()
+
+    def distinct_logits(output_names, tokens):
+        assert output_names == ["logits"]
+        assert tokens["input_ids"].shape[0] == 2
+        return [Array([[-2.5], [1.25]])]
+
+    monkeypatch.setattr(model, "run", distinct_logits)
+    install_runtime(monkeypatch, model)
+
+    result = scorer.rerank(request, tmp_path, 8, 8 * 1024**3)
+
+    result.validate_request(request)
+    assert [(item.pair_id, item.score) for item in result.scores] == [
+        ("1", -2.5),
+        ("0", 1.25),
+    ]
 
 
 @pytest.mark.parametrize("columns,score", [(2, 0.0), (1, float("nan"))])
@@ -313,6 +367,42 @@ def test_dense_normalizes_cls_and_caps_stable_ties(monkeypatch, tmp_path):
         f"w{index:02}" for index in range(64)
     ]
     assert all(item.score == 1.0 for item in result.rankings[0].candidates)
+
+
+def test_dense_appends_reused_rows_without_changing_rank_tie_order(
+    monkeypatch, tmp_path
+):
+    install_runtime(monkeypatch)
+    numpy = scorer.importlib.import_module("numpy")
+    monkeypatch.setattr(
+        numpy,
+        "frombuffer",
+        lambda raw, dtype: struct.unpack(f"{dtype[0]}1024f", raw),
+        raising=False,
+    )
+    monkeypatch.setattr(numpy, "stack", Array, raising=False)
+    monkeypatch.setattr(numpy, "concatenate", partial(numpy.concatenate, axis=0))
+    reused = SectionVector(
+        input_id="0" * 64,
+        model=digest_payload(IDENTITY.model_dump()),
+        data=base64.b64encode(struct.pack("<1024f", 1, *([0] * 1023))).decode("ascii"),
+    )
+    request = DenseRequest(
+        identity=IDENTITY,
+        windows=(ScoringText(input_id="fresh", text="passage"),),
+        facets=(ScoringText(input_id="f", text="query"),),
+        reuse=(reused,),
+    )
+
+    result = scorer.dense(request, tmp_path, 8, 8 * 1024**3)
+
+    result.validate_request(request)
+    assert result.prepared_windows == ("fresh", reused.input_id)
+    assert result.encoded == ()
+    assert [(item.window_id, item.score) for item in result.rankings[0].candidates] == [
+        (reused.input_id, 1.0),
+        ("fresh", 1.0),
+    ]
 
 
 @pytest.mark.parametrize("package", ["onnxruntime", "numpy", "tokenizers", "onnx"])

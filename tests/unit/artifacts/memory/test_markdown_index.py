@@ -93,6 +93,65 @@ def test_corrupt_or_missing_index_uses_current_markdown(tmp_path, rebuild):
 
 
 @requires_project_memory
+@pytest.mark.race
+@pytest.mark.parametrize("change", ["index-replaced", "sidecar-created"])
+def test_repair_leaves_changed_destination_alone(tmp_path, monkeypatch, change):
+    sqlite_fts5_or_skip()
+    path = initialize_directory(tmp_path)
+    path.write_bytes(b"## Retries\n\nUse current deadlines.")
+    snapshot = capture_snapshot(tmp_path)
+    cache = index.cache_path(tmp_path, True)
+    cache.write_bytes(b"corrupt database")
+    displaced = cache.with_name("displaced")
+    sidecar = cache.with_name(cache.name + "-journal")
+    parse = index.section_markdown
+
+    def change_destination(path, data, budget):
+        if change == "index-replaced" and not displaced.exists():
+            cache.rename(displaced)
+            cache.write_bytes(b"replacement")
+        elif change == "sidecar-created" and not sidecar.exists():
+            sidecar.write_bytes(b"concurrent journal")
+        return parse(path, data, budget)
+
+    monkeypatch.setattr(index, "section_markdown", change_destination)
+    view = index.prepare_memory(snapshot, True)
+
+    assert view.engine == "memory"
+    assert view.diagnostic == "The index changed during repair."
+    assert view.sections[0].headings == ("Retries",)
+    if change == "index-replaced":
+        assert cache.read_bytes() == b"replacement"
+        assert set(cache.parent.iterdir()) == {cache, displaced}
+    else:
+        assert cache.read_bytes() == b"corrupt database"
+        assert sidecar.read_bytes() == b"concurrent journal"
+        assert set(cache.parent.iterdir()) == {cache, sidecar}
+
+
+@requires_project_memory
+def test_cached_and_fresh_sections_share_budget_during_refresh(tmp_path, monkeypatch):
+    sqlite_fts5_or_skip()
+    path = initialize_directory(tmp_path)
+    path.write_bytes(b"# Scope\n\nOnly on Linux.\n\n## Lesson one\n\nKeep this.\n")
+    old_snapshot = capture_snapshot(tmp_path)
+    initial = index.prepare_memory(old_snapshot, True)
+    cache = index.cache_path(tmp_path, False)
+    before = cache.read_bytes()
+    path.with_name("topic.md").write_bytes(b"## Lesson two\n\nKeep this too.\n")
+    new_snapshot = capture_snapshot(tmp_path)
+    monkeypatch.setattr(index, "SectionBudget", lambda: SectionBudget(500))
+
+    assert index.prepare_memory(old_snapshot, False) == initial
+    with pytest.raises(ValueError, match="Expanded Markdown sections"):
+        index.prepare_memory(new_snapshot, True)
+
+    assert cache.read_bytes() == before
+    assert set(cache.parent.iterdir()) == {cache}
+    assert index.prepare_memory(old_snapshot, False) == initial
+
+
+@requires_project_memory
 @pytest.mark.parametrize("precreated", [False, True])
 def test_index_keeps_private_markdown_owner_only_under_a_shared_umask(
     tmp_path, precreated
@@ -143,6 +202,37 @@ def test_fts_keeps_the_exact_identifier_among_punctuation_variants(tmp_path):
 
     assert view.engine == "fts5"
     assert view.by_id[ranks["task"][0]].headings == ("Python worker",)
+
+
+@requires_project_memory
+def test_empty_rankings_keep_matching_view_but_stale_view_uses_frozen_markdown(
+    tmp_path,
+):
+    sqlite_fts5_or_skip()
+    path = initialize_directory(tmp_path)
+    path.write_bytes(b"## Deadline\n\nUse monotonic checks.")
+    old = index.prepare_memory(capture_snapshot(tmp_path), True)
+    query = build_query(
+        (QueryContribution(kind="literal", source="task", text="monotonic"),)
+    )
+
+    assert index.keyword_rankings(tmp_path, old, {}) == (old, {})
+    with pytest.raises(TimeoutError, match="Whole memory compilation deadline"):
+        index.keyword_rankings(tmp_path, old, {"task": query}, deadline=0.0)
+
+    path.write_bytes(b"## Backoff\n\nUse jitter.")
+    current = index.prepare_memory(capture_snapshot(tmp_path), True)
+    assert index.keyword_rankings(tmp_path, current, {"task": query}) == (
+        current,
+        {"task": ()},
+    )
+    effective, ranks = index.keyword_rankings(tmp_path, old, {"task": query})
+    assert effective.engine == "memory"
+    assert effective.snapshot_id == old.snapshot_id
+    assert effective.diagnostic == (
+        "Prepared SQLite generation changed. Using frozen Markdown."
+    )
+    assert ranks == {"task": (old.sections[0].identity,)}
 
 
 @requires_project_memory

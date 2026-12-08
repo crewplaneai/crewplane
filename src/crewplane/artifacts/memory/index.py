@@ -6,10 +6,10 @@ import hashlib
 import os
 import stat
 import tempfile
-from collections.abc import Iterator
 from contextlib import closing, contextmanager
 from dataclasses import replace
 from pathlib import Path
+from typing import TYPE_CHECKING, NamedTuple
 
 from pydantic import TypeAdapter, ValidationError
 
@@ -39,6 +39,11 @@ from crewplane.core.memory.sections import (
 
 from .snapshot import SourceSnapshot
 
+if TYPE_CHECKING:
+    from collections.abc import Iterator
+
+    from .snapshot import SourceFile
+
 try:
     import sqlite3
 except ImportError:
@@ -51,7 +56,25 @@ _SECTIONS = TypeAdapter(tuple[MarkdownSection, ...])
 _SCHEMA = 6
 
 
+class _CachedFile(NamedTuple):
+    digest: object
+    encoded_sections: object
+    checksum: object
+
+
+class _GenerationStatus(NamedTuple):
+    config: str
+    matches_snapshot: bool
+    reusable_file_rows: bool
+
+
+def _sqlite_sidecars(path: Path) -> Iterator[Path]:
+    for suffix in ("-wal", "-shm", "-journal"):
+        yield path.with_name(path.name + suffix)
+
+
 def cache_path(root: Path, writable: bool) -> Path:
+    """Validate the index location, creating its parent only in writable mode."""
     path = root / INDEX_PATH
     parent = Path(INDEX_PATH).parent.as_posix()
     directory = (
@@ -61,13 +84,7 @@ def cache_path(root: Path, writable: bool) -> Path:
     )
     if directory is None:
         raise ValueError("Memory index directory is unsafe.")
-    for candidate in (
-        path,
-        *(
-            path.with_name(path.name + suffix)
-            for suffix in ("-wal", "-shm", "-journal")
-        ),
-    ):
+    for candidate in (path, *_sqlite_sidecars(path)):
         try:
             info = candidate.lstat()
         except FileNotFoundError:
@@ -117,45 +134,19 @@ def _initialize(db: sqlite3.Connection) -> None:
 def prepare_memory(
     snapshot: SourceSnapshot, writable: bool, deadline: float | None = None
 ) -> PreparedMemory:
+    """Prepare captured Markdown with SQLite when its generation is usable.
+
+    Writable calls can refresh or repair the cache. Read-only calls never
+    rebuild it. An unusable cache falls back to in-memory Markdown; time and
+    section budget exhaustion still propagate.
+    """
     if not SQLITE_AVAILABLE:
         return _in_memory(
             snapshot, "SQLite unavailable. Using current Markdown in memory.", deadline
         )
     try:
         path = cache_path(snapshot.project_root, writable)
-        try:
-            before = path.lstat()
-        except FileNotFoundError:
-            before = None
-        try:
-            return _prepare(snapshot, path, writable, deadline)
-        except (sqlite3.DatabaseError, ValidationError) as error:
-            if (
-                not writable
-                or before is None
-                or getattr(error, "sqlite_errorcode", None)
-                in {sqlite3.SQLITE_BUSY, sqlite3.SQLITE_LOCKED}
-            ):
-                raise
-            # Build the replacement privately. A contending generation remains usable.
-            fd, name = tempfile.mkstemp(
-                dir=path.parent, prefix=INDEX_REPAIR_PREFIX, suffix=INDEX_REPAIR_SUFFIX
-            )
-            os.close(fd)
-            rebuilt = Path(name)
-            try:
-                result = _prepare(snapshot, rebuilt, True, deadline)
-                if not os.path.samestat(before, path.lstat()) or any(
-                    path.with_name(path.name + suffix).exists()
-                    for suffix in ("-wal", "-shm", "-journal")
-                ):
-                    return _in_memory(
-                        snapshot, "The index changed during repair.", deadline
-                    )
-                os.replace(rebuilt, path)
-                return result
-            finally:
-                rebuilt.unlink(missing_ok=True)
+        return _prepare_or_repair(snapshot, path, writable, deadline)
     except (TimeoutError, SectionBudgetExceeded):
         raise
     except (OSError, sqlite3.Error, ValueError, ValidationError):
@@ -164,6 +155,47 @@ def prepare_memory(
             "The derived index is unavailable. Using current Markdown in memory.",
             deadline,
         )
+
+
+def _prepare_or_repair(
+    snapshot: SourceSnapshot, path: Path, writable: bool, deadline: float | None
+) -> PreparedMemory:
+    try:
+        before = path.lstat()
+    except FileNotFoundError:
+        before = None
+    try:
+        return _prepare(snapshot, path, writable, deadline)
+    except (sqlite3.DatabaseError, ValidationError) as error:
+        if (
+            not writable
+            or before is None
+            or getattr(error, "sqlite_errorcode", None)
+            in {sqlite3.SQLITE_BUSY, sqlite3.SQLITE_LOCKED}
+        ):
+            raise
+        return _repair_index(snapshot, path, before, deadline)
+
+
+def _repair_index(
+    snapshot: SourceSnapshot, path: Path, before: os.stat_result, deadline: float | None
+) -> PreparedMemory:
+    # Build the replacement privately. A contending generation remains usable.
+    fd, name = tempfile.mkstemp(
+        dir=path.parent, prefix=INDEX_REPAIR_PREFIX, suffix=INDEX_REPAIR_SUFFIX
+    )
+    os.close(fd)
+    rebuilt = Path(name)
+    try:
+        result = _prepare(snapshot, rebuilt, True, deadline)
+        if not os.path.samestat(before, path.lstat()) or any(
+            sidecar.exists() for sidecar in _sqlite_sidecars(path)
+        ):
+            return _in_memory(snapshot, "The index changed during repair.", deadline)
+        os.replace(rebuilt, path)
+        return result
+    finally:
+        rebuilt.unlink(missing_ok=True)
 
 
 def _keyword_digest(db: sqlite3.Connection) -> str:
@@ -186,102 +218,20 @@ def _prepare(
             _initialize(db)
         else:
             db.execute("BEGIN")
-        generation = db.execute(
-            "SELECT id, config, schema, keywords_sha256 FROM generation"
-        ).fetchone()
-        if writable and generation and generation[2] != _SCHEMA:
-            raise sqlite3.DatabaseError("The memory index schema requires a rebuild.")
-        config = digest_payload(
-            (
-                str(snapshot.project_root),
-                snapshot.directory,
-                snapshot.parser,
-                snapshot.configuration,
-            )
-        )
-        match = generation is not None and generation[:3] == (
-            snapshot.snapshot_id,
-            config,
-            _SCHEMA,
-        )
-        if match and generation[3] != _keyword_digest(db):
-            raise sqlite3.DatabaseError(
-                "Memory keyword contents disagree with the committed generation."
-            )
-        if not writable and not match:
+        generation = _validate_generation(db, snapshot, writable)
+        if not writable and not generation.matches_snapshot:
             return _in_memory(snapshot, "The derived index is stale.", deadline)
-        rows = (
-            {}
-            if not generation or generation[1:3] != (config, _SCHEMA)
-            else {
-                row[0]: row[1:]
-                for row in db.execute("SELECT path,digest,sections,checksum FROM files")
-            }
-        )
-        if match and {path: row[0] for path, row in rows.items()} != dict(
-            snapshot.manifest
-        ):
+        cached_files = _cached_file_rows(db) if generation.reusable_file_rows else {}
+        if generation.matches_snapshot and {
+            key: row.digest for key, row in cached_files.items()
+        } != dict(snapshot.manifest):
             raise sqlite3.DatabaseError(
                 "Memory file rows disagree with the current snapshot."
             )
-        sections: list[MarkdownSection] = []
-        budget = SectionBudget()
-        if writable and not match:
-            db.execute("DELETE FROM files")
-            db.execute("DELETE FROM keywords")
-        for source in within_compilation_deadline(snapshot.files, deadline):
-            row = rows.get(source.path)
-            if row and row[0] == source.sha256:
-                if (
-                    not isinstance(row[1], bytes)
-                    or row[2] != hashlib.sha256(row[1]).hexdigest()
-                ):
-                    raise sqlite3.DatabaseError("Invalid cached Markdown checksum.")
-                parsed = _SECTIONS.validate_json(row[1])
-                for section in parsed:
-                    budget.charge_section(section)
-                if any(
-                    s.path != source.path or s.source_hash != source.sha256
-                    for s in parsed
-                ):
-                    raise sqlite3.DatabaseError(
-                        "Cached section belongs to different Markdown."
-                    )
-            else:
-                parsed = section_markdown(source.path, source.data, budget)
-            sections.extend(parsed)
-            if writable and not match:
-                encoded = _SECTIONS.dump_json(parsed)
-                db.execute(
-                    "INSERT INTO files VALUES(?,?,?,?)",
-                    (
-                        source.path,
-                        source.sha256,
-                        encoded,
-                        hashlib.sha256(encoded).hexdigest(),
-                    ),
-                )
-        if writable and not match:
-            db.executemany(
-                "INSERT INTO keywords VALUES(?,?,?,?)",
-                (_keywords(s) for s in within_compilation_deadline(sections, deadline)),
-            )
-            db.execute("DELETE FROM inputs")
-            db.executemany(
-                "INSERT OR IGNORE INTO inputs VALUES(?)",
-                (
-                    (digest_payload(s.encoder_text),)
-                    for s in within_compilation_deadline(sections, deadline)
-                ),
-            )
-            db.execute(
-                "DELETE FROM vectors WHERE input NOT IN (SELECT input FROM inputs)"
-            )
-            db.execute("DELETE FROM generation")
-            db.execute(
-                "INSERT INTO generation VALUES(?,?,?,?)",
-                (snapshot.snapshot_id, config, _SCHEMA, _keyword_digest(db)),
-            )
+        refresh = writable and not generation.matches_snapshot
+        sections = _prepare_sections(db, snapshot, cached_files, refresh, deadline)
+        if refresh:
+            _publish_generation(db, snapshot, generation.config, sections, deadline)
         return PreparedMemory(
             snapshot.snapshot_id,
             tuple(sections),
@@ -290,15 +240,139 @@ def _prepare(
         )
 
 
+def _validate_generation(
+    db: sqlite3.Connection, snapshot: SourceSnapshot, writable: bool
+) -> _GenerationStatus:
+    row = db.execute(
+        "SELECT id, config, schema, keywords_sha256 FROM generation"
+    ).fetchone()
+    generation_id, cached_config, schema, keywords_sha256 = (
+        row if row is not None else (None, None, None, None)
+    )
+    if writable and row is not None and schema != _SCHEMA:
+        raise sqlite3.DatabaseError("The memory index schema requires a rebuild.")
+    config = digest_payload(
+        (
+            str(snapshot.project_root),
+            snapshot.directory,
+            snapshot.parser,
+            snapshot.configuration,
+        )
+    )
+    matches_id = row is not None and generation_id == snapshot.snapshot_id
+    reusable = (cached_config, schema) == (config, _SCHEMA)
+    matches_snapshot = matches_id and reusable
+    if matches_snapshot and keywords_sha256 != _keyword_digest(db):
+        raise sqlite3.DatabaseError(
+            "Memory keyword contents disagree with the committed generation."
+        )
+    return _GenerationStatus(
+        config,
+        matches_snapshot=matches_snapshot,
+        reusable_file_rows=reusable,
+    )
+
+
+def _cached_file_rows(db: sqlite3.Connection) -> dict[str, _CachedFile]:
+    return {
+        path: _CachedFile(digest, encoded_sections, checksum)
+        for path, digest, encoded_sections, checksum in db.execute(
+            "SELECT path,digest,sections,checksum FROM files"
+        )
+    }
+
+
+def _prepare_sections(
+    db: sqlite3.Connection,
+    snapshot: SourceSnapshot,
+    cached_files: dict[str, _CachedFile],
+    refresh: bool,
+    deadline: float | None,
+) -> list[MarkdownSection]:
+    sections: list[MarkdownSection] = []
+    budget = SectionBudget()
+    if refresh:
+        db.execute("DELETE FROM files")
+        db.execute("DELETE FROM keywords")
+    for source in within_compilation_deadline(snapshot.files, deadline):
+        parsed = _read_source_sections(source, cached_files.get(source.path), budget)
+        sections.extend(parsed)
+        if refresh:
+            _store_file_sections(db, source, parsed)
+    return sections
+
+
+def _read_source_sections(
+    source: SourceFile, cached: _CachedFile | None, budget: SectionBudget
+) -> tuple[MarkdownSection, ...]:
+    if cached is None or cached.digest != source.sha256:
+        return section_markdown(source.path, source.data, budget)
+    encoded = cached.encoded_sections
+    if (
+        not isinstance(encoded, bytes)
+        or cached.checksum != hashlib.sha256(encoded).hexdigest()
+    ):
+        raise sqlite3.DatabaseError("Invalid cached Markdown checksum.")
+    parsed = _SECTIONS.validate_json(encoded)
+    for section in parsed:
+        budget.charge_section(section)
+    if any(s.path != source.path or s.source_hash != source.sha256 for s in parsed):
+        raise sqlite3.DatabaseError("Cached section belongs to different Markdown.")
+    return parsed
+
+
+def _store_file_sections(
+    db: sqlite3.Connection, source: SourceFile, parsed: tuple[MarkdownSection, ...]
+) -> None:
+    encoded = _SECTIONS.dump_json(parsed)
+    db.execute(
+        "INSERT INTO files VALUES(?,?,?,?)",
+        (source.path, source.sha256, encoded, hashlib.sha256(encoded).hexdigest()),
+    )
+
+
+def _publish_generation(
+    db: sqlite3.Connection,
+    snapshot: SourceSnapshot,
+    config: str,
+    sections: list[MarkdownSection],
+    deadline: float | None,
+) -> None:
+    db.executemany(
+        "INSERT INTO keywords VALUES(?,?,?,?)",
+        (_keywords(s) for s in within_compilation_deadline(sections, deadline)),
+    )
+    db.execute("DELETE FROM inputs")
+    db.executemany(
+        "INSERT OR IGNORE INTO inputs VALUES(?)",
+        (
+            (digest_payload(s.encoder_text),)
+            for s in within_compilation_deadline(sections, deadline)
+        ),
+    )
+    db.execute("DELETE FROM vectors WHERE input NOT IN (SELECT input FROM inputs)")
+    db.execute("DELETE FROM generation")
+    db.execute(
+        "INSERT INTO generation VALUES(?,?,?,?)",
+        (snapshot.snapshot_id, config, _SCHEMA, _keyword_digest(db)),
+    )
+
+
+def _matches_snapshot(db: sqlite3.Connection, snapshot_id: str) -> bool:
+    row: tuple[object, ...] | None = db.execute("SELECT id FROM generation").fetchone()
+    return row == (snapshot_id,)
+
+
 def reusable_vectors(
     project: Path, snapshot_id: str, model: str
 ) -> dict[str, SectionVector]:
+    """Read vectors for this model and snapshot, or return an empty cache miss."""
     if not SQLITE_AVAILABLE:
         return {}
     try:
         with _database(cache_path(project, False), False) as db:
             db.execute("BEGIN")
-            if db.execute("SELECT id FROM generation").fetchone() != (snapshot_id,):
+            if not _matches_snapshot(db, snapshot_id):
                 return {}
             return {
                 key: SectionVector(input_id=key, model=model, data=value)
@@ -314,12 +388,17 @@ def reusable_vectors(
 def store_vectors(
     project: Path, snapshot_id: str, vectors: tuple[SectionVector, ...]
 ) -> bool:
+    """Store vectors for inputs in the matching generation.
+
+    False means the write was deferred because the cache was unavailable or
+    its generation changed. True does not imply every input was present.
+    """
     if not SQLITE_AVAILABLE:
         return False
     try:
         with _database(cache_path(project, True), True) as db:
             db.execute("BEGIN IMMEDIATE")
-            if db.execute("SELECT id FROM generation").fetchone() != (snapshot_id,):
+            if not _matches_snapshot(db, snapshot_id):
                 return False
             db.executemany(
                 "INSERT OR REPLACE INTO vectors SELECT ?,?,? WHERE EXISTS (SELECT 1 FROM inputs WHERE input=?)",
@@ -360,27 +439,15 @@ def keyword_rankings(
     queries: dict[str, MemoryQuery],
     deadline: float | None = None,
 ) -> tuple[PreparedMemory, dict[str, tuple[str, ...]]]:
+    """Rank queries against the prepared snapshot and return its effective view.
+
+    If the SQLite generation disappeared, changed, or cannot be read, use the
+    same frozen Markdown sections with the in-memory engine instead.
+    """
     if view.engine == "fts5":
-        try:
-            with _database(cache_path(project, False), False) as db:
-                db.execute("BEGIN")
-                if db.execute("SELECT id FROM generation").fetchone() == (
-                    view.snapshot_id,
-                ):
-                    return view, {
-                        key: tuple(
-                            section
-                            for section in _fts_rank(db, query)
-                            if section in view.by_id
-                        )
-                        for key, query in within_compilation_deadline(
-                            queries.items(), deadline
-                        )
-                    }
-        except TimeoutError:
-            raise
-        except (OSError, sqlite3.Error, ValueError):
-            pass
+        ranks = _rank_current_generation(project, view, queries, deadline)
+        if ranks is not None:
+            return view, ranks
         view = replace(
             view,
             engine="memory",
@@ -393,16 +460,40 @@ def keyword_rankings(
     }
 
 
-def _fts_rank(db: sqlite3.Connection, query: MemoryQuery) -> tuple[str, ...]:
+def _rank_current_generation(
+    project: Path,
+    view: PreparedMemory,
+    queries: dict[str, MemoryQuery],
+    deadline: float | None,
+) -> dict[str, tuple[str, ...]] | None:
+    try:
+        with _database(cache_path(project, False), False) as db:
+            db.execute("BEGIN")
+            if not _matches_snapshot(db, view.snapshot_id):
+                return None
+            return {
+                key: _rank_view_keywords(db, view, query)
+                for key, query in within_compilation_deadline(queries.items(), deadline)
+            }
+    except TimeoutError:
+        raise
+    except (OSError, sqlite3.Error, ValueError):
+        return None
+
+
+def _rank_view_keywords(
+    db: sqlite3.Connection, view: PreparedMemory, query: MemoryQuery
+) -> tuple[str, ...]:
     if not query.terms:
         return ()
     expression = " OR ".join(
         '"' + term.replace('"', '""') + '"' for term in query.terms
     )
-    return tuple(
+    ranked = tuple(
         row[0]
         for row in db.execute(
             "SELECT id FROM keywords WHERE keywords MATCH ? ORDER BY bm25(keywords,0,4,2,0.5), id LIMIT 30",
             (expression,),
         )
     )
+    return tuple(section_id for section_id in ranked if section_id in view.by_id)

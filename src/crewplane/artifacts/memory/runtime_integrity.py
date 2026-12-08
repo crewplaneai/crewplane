@@ -11,6 +11,7 @@ import time
 import zipfile
 from pathlib import Path, PurePosixPath
 from site import getsitepackages
+from typing import IO
 
 from crewplane.architecture.safe_file_paths import path_is_absent
 from crewplane.architecture.safe_file_reads import read_contained_bytes
@@ -27,14 +28,40 @@ GENERATED_METADATA = {
 }
 
 
+_MAX_INTERPRETER_BYTES = 128 * 1024**2
+_MAX_RUNTIME_CONFIG_BYTES = 16 * 1024
+_MAX_WHEEL_BYTES = 512 * 1024**2
+_MAX_UNPACKED_WHEEL_BYTES = 1024**3
+_MAX_WHEEL_MEMBER_BYTES = 512 * 1024**2
+_MAX_INSTALLED_FILE_BYTES = 512 * 1024**2
+_HASH_CHUNK_BYTES = 1024 * 1024
+
+
 def trusted_base_python() -> Path:
+    """Resolve the base executable, falling back to the running executable."""
     return Path(getattr(sys, "_base_executable", sys.executable)).resolve()
 
 
 def verify_managed_runtime(
     generation: Path, runtime: RuntimeLock, deadline: float | None = None
 ) -> Path:
+    """Validate a managed runtime without writing to its generation.
+
+    Return the managed interpreter path. When supplied, `deadline` is an
+    absolute monotonic timestamp.
+    """
     root = generation / "runtime"
+    interpreter, trusted_python = _verify_interpreter(root, runtime, deadline)
+    _verify_runtime_config(root, trusted_python, deadline)
+    site = _verified_site_packages(root, runtime)
+    expected, metadata_dirs = _expected_package_files(generation, runtime, deadline)
+    _verify_installed_package_files(site, expected, metadata_dirs, deadline)
+    return interpreter
+
+
+def _verify_interpreter(
+    root: Path, runtime: RuntimeLock, deadline: float | None
+) -> tuple[Path, Path]:
     interpreter = root / "bin" / "python"
     for name in ("python._pth", "pyvenv.cfg"):
         if not path_is_absent(interpreter.with_name(name)):
@@ -44,19 +71,29 @@ def verify_managed_runtime(
     trusted_python = trusted_base_python()
     expected_binary = _digest(
         read_contained_bytes(
-            trusted_python.parent, trusted_python.name, 128 * 1024**2, deadline
+            trusted_python.parent, trusted_python.name, _MAX_INTERPRETER_BYTES, deadline
         ),
         deadline,
     )
     for name in ("python", "python3", f"python{runtime.python_version}"):
-        payload = read_contained_bytes(root, f"bin/{name}", 128 * 1024**2, deadline)
+        payload = read_contained_bytes(
+            root, f"bin/{name}", _MAX_INTERPRETER_BYTES, deadline
+        )
         if _digest(payload, deadline) != expected_binary:
             raise ValueError(
                 "Managed interpreter differs from the current trusted Python."
             )
     if not os.access(interpreter, os.X_OK):
         raise ValueError("Managed interpreter is not executable.")
-    config = read_contained_bytes(root, "pyvenv.cfg", 16 * 1024, deadline).decode()
+    return interpreter, trusted_python
+
+
+def _verify_runtime_config(
+    root: Path, trusted_python: Path, deadline: float | None
+) -> None:
+    config = read_contained_bytes(
+        root, "pyvenv.cfg", _MAX_RUNTIME_CONFIG_BYTES, deadline
+    ).decode()
     values: dict[str, str] = {}
     for line in io.StringIO(config, newline=None):
         key, separator, value = line.partition("=")
@@ -72,6 +109,9 @@ def verify_managed_runtime(
         raise ValueError(
             "Managed runtime Python home differs from the trusted interpreter."
         )
+
+
+def _verified_site_packages(root: Path, runtime: RuntimeLock) -> Path:
     python_library = f"python{runtime.python_version}"
     site = contained_directory(root, f"lib/{python_library}/site-packages")
     if site is None:
@@ -85,50 +125,79 @@ def verify_managed_runtime(
     for entry in (root / "lib").iterdir():
         if entry.name != python_library:
             raise ValueError(f"Unlisted managed runtime library entry: {entry.name}")
+    return site
+
+
+def _expected_package_files(
+    generation: Path, runtime: RuntimeLock, deadline: float | None
+) -> tuple[dict[str, bytes], set[str]]:
     expected: dict[str, bytes] = {}
     metadata_dirs: set[str] = set()
     for package in runtime.packages:
         verify_file(generation, package, deadline)
         payload = read_contained_bytes(
-            generation, package.path, 512 * 1024**2, deadline
+            generation, package.path, _MAX_WHEEL_BYTES, deadline
         )
         if _digest(payload, deadline).hex() != package.sha256:
             raise ValueError("Pinned wheel changed before inspection.")
         with zipfile.ZipFile(io.BytesIO(payload)) as wheel:
-            if sum(member.file_size for member in wheel.infolist()) > 1024**3:
-                raise ValueError("Pinned wheel exceeds the bounded unpacked size.")
-            for member in wheel.infolist():
-                _check_deadline(deadline)
-                if member.is_dir():
-                    continue
-                member_path = PurePosixPath(member.filename)
-                if (
-                    member_path.is_absolute()
-                    or ".." in member_path.parts
-                    or "\\" in member.filename
-                    or str(member_path) != member.filename
-                ):
-                    raise ValueError("Pinned wheel contains an unsafe member.")
-                if any(part.endswith(".data") for part in member_path.parts):
-                    raise ValueError(
-                        "Runtime wheel requires unsupported relocated data."
-                    )
-                if member_path.parts[0].endswith(".dist-info"):
-                    metadata_dirs.add(member_path.parts[0])
-                    if member_path.name == "RECORD":
-                        continue
-                if member.filename in expected:
-                    raise ValueError(
-                        "Runtime wheels overwrite the same installed file."
-                    )
-                if member.file_size > 512 * 1024**2:
-                    raise ValueError("Pinned wheel member exceeds its bounded size.")
-                with wheel.open(member) as content:
-                    digest = hashlib.sha256()
-                    while chunk := content.read(1024 * 1024):
-                        _check_deadline(deadline)
-                        digest.update(chunk)
-                    expected[member.filename] = digest.digest()
+            _record_wheel_inventory(wheel, expected, metadata_dirs, deadline)
+    return expected, metadata_dirs
+
+
+def _record_wheel_inventory(
+    wheel: zipfile.ZipFile,
+    expected: dict[str, bytes],
+    metadata_dirs: set[str],
+    deadline: float | None,
+) -> None:
+    if sum(member.file_size for member in wheel.infolist()) > _MAX_UNPACKED_WHEEL_BYTES:
+        raise ValueError("Pinned wheel exceeds the bounded unpacked size.")
+    for member in wheel.infolist():
+        _check_deadline(deadline)
+        if member.is_dir():
+            continue
+        member_path = _validated_wheel_member_path(member.filename)
+        if member_path.parts[0].endswith(".dist-info"):
+            metadata_dirs.add(member_path.parts[0])
+            if member_path.name == "RECORD":
+                continue
+        if member.filename in expected:
+            raise ValueError("Runtime wheels overwrite the same installed file.")
+        if member.file_size > _MAX_WHEEL_MEMBER_BYTES:
+            raise ValueError("Pinned wheel member exceeds its bounded size.")
+        with wheel.open(member) as content:
+            expected[member.filename] = _digest_wheel_member(content, deadline)
+
+
+def _validated_wheel_member_path(filename: str) -> PurePosixPath:
+    member_path = PurePosixPath(filename)
+    if (
+        member_path.is_absolute()
+        or ".." in member_path.parts
+        or "\\" in filename
+        or str(member_path) != filename
+    ):
+        raise ValueError("Pinned wheel contains an unsafe member.")
+    if any(part.endswith(".data") for part in member_path.parts):
+        raise ValueError("Runtime wheel requires unsupported relocated data.")
+    return member_path
+
+
+def _digest_wheel_member(content: IO[bytes], deadline: float | None) -> bytes:
+    digest = hashlib.sha256()
+    while chunk := content.read(_HASH_CHUNK_BYTES):
+        _check_deadline(deadline)
+        digest.update(chunk)
+    return digest.digest()
+
+
+def _verify_installed_package_files(
+    site: Path,
+    expected: dict[str, bytes],
+    metadata_dirs: set[str],
+    deadline: float | None,
+) -> None:
     observed = set()
     for path in site.rglob("*"):
         _check_deadline(deadline)
@@ -137,7 +206,9 @@ def verify_managed_runtime(
         if path.is_dir():
             continue
         relative = path.relative_to(site).as_posix()
-        payload = read_contained_bytes(site, relative, 512 * 1024**2, deadline)
+        payload = read_contained_bytes(
+            site, relative, _MAX_INSTALLED_FILE_BYTES, deadline
+        )
         if relative in expected:
             if _digest(payload, deadline) != expected[relative]:
                 raise ValueError(f"Managed runtime package bytes changed: {relative}")
@@ -152,15 +223,14 @@ def verify_managed_runtime(
             raise ValueError(f"Invalid generated installation metadata: {relative}")
     if observed != set(expected):
         raise ValueError("Managed runtime is missing pinned package files.")
-    return interpreter
 
 
 def _digest(payload: bytes, deadline: float | None) -> bytes:
     digest = hashlib.sha256()
     view = memoryview(payload)
-    for offset in range(0, len(view), 1024 * 1024):
+    for offset in range(0, len(view), _HASH_CHUNK_BYTES):
         _check_deadline(deadline)
-        digest.update(view[offset : offset + 1024 * 1024])
+        digest.update(view[offset : offset + _HASH_CHUNK_BYTES])
     _check_deadline(deadline)
     return digest.digest()
 

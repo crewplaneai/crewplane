@@ -322,6 +322,29 @@ def test_missing_inspection_creates_nothing(tmp_path):
     assert not cache.exists()
 
 
+def test_missing_prepared_assets_preserve_inspection_detail(tmp_path, monkeypatch):
+    profile = write_release_bundle(tmp_path / "source", matching_interpreter=True)
+    cache = tmp_path / "absent"
+    monkeypatch.setattr(
+        asset_installation, "resolve_release_profile", Mock(return_value=profile)
+    )
+    monkeypatch.setattr(
+        asset_installation, "resolve_cache_root", Mock(return_value=cache)
+    )
+    expected = inspect_installation(profile, cache)
+
+    async def recall():
+        async with asset_installation.use_prepared_assets(
+            tmp_path / "project", time.monotonic() + 30
+        ):
+            pytest.fail("Missing assets were accepted")
+
+    with pytest.raises(ValueError) as error:
+        asyncio.run(recall())
+    assert str(error.value) == expected.detail
+    assert not cache.exists()
+
+
 def test_platform_cache_rejects_overlapping_and_symlink_roots(tmp_path, monkeypatch):
     project = tmp_path / "project"
     project.mkdir()
@@ -361,6 +384,24 @@ def test_pending_generation_without_receipt_cannot_authorize_cleanup(
     assert target.is_dir()
     assert marker.read_bytes() == pending
     assert inspect_installation(profile, cache).state == "ready"
+
+
+def test_pending_receipt_size_failure_is_not_reported_as_invalid_json(installed):
+    profile, cache = installed
+    root = installation_directory(profile, cache)
+    marker = root / "pending-generation"
+    pending = b" " * (1024 * 1024 + 1)
+    marker.write_bytes(pending)
+    generations = set((root / "generations").iterdir())
+
+    async def retry():
+        async with installation_transaction(profile, cache):
+            pytest.fail("Oversized pending receipt was accepted")
+
+    with pytest.raises(ValueError, match="1048576-byte read limit"):
+        asyncio.run(retry())
+    assert marker.read_bytes() == pending
+    assert set((root / "generations").iterdir()) == generations
 
 
 def test_spoofed_receipt_cannot_escape_generation(installed):

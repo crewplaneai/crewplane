@@ -1,5 +1,6 @@
 """Doctor inspects local bytes without numerical imports or persistent writes."""
 
+import asyncio
 import builtins
 import socket
 from unittest.mock import Mock
@@ -20,12 +21,21 @@ from tests.integration.cli.repeat_force_run_support import filesystem_snapshot
 pytestmark = requires_project_memory
 
 
-def test_doctor_reports_markdown_without_agent_config(tmp_path, monkeypatch):
+def test_plain_init_and_doctor_work_without_agent_config_or_executor(
+    tmp_path, monkeypatch
+):
     root = tmp_path / "project"
     root.mkdir()
     monkeypatch.chdir(root)
+    monkeypatch.setattr(
+        asyncio.BaseEventLoop,
+        "run_in_executor",
+        Mock(side_effect=RuntimeError("Event-loop executor unavailable")),
+    )
     runner = CliRunner()
-    initialize_memory(root)
+    initialized = runner.invoke(app, ["memory", "init"])
+    assert initialized.exit_code == 0, initialized.exception
+    assert (root / ".crewplane/memory/MEMORY.md").is_file()
     assert not (root / ".crewplane/config.yml").exists()
     before = filesystem_snapshot(tmp_path)
     result = runner.invoke(app, ["memory", "doctor"])

@@ -19,7 +19,11 @@ from crewplane.runtime.agent.process.drain import (
     ProcessDrainError,
     ProcessDrainEvidence,
 )
-from tests.helpers.memory_runtime import extraction_timeout_on_invocation, setup_parent
+from tests.helpers.memory_runtime import (
+    extraction_timeout_on_invocation,
+    setup_parent,
+    write_extraction,
+)
 from tests.helpers.platforms import requires_project_memory
 
 pytestmark = requires_project_memory
@@ -147,6 +151,33 @@ def test_unconfirmed_extraction_lock_release_remains_fatal(
     monkeypatch.setattr(extraction, "save_extraction", save)
     with pytest.raises(extraction.ExtractionCleanupError):
         asyncio.run(run_extractor(config, parent))
+
+
+@pytest.mark.parametrize("validation_status", ["succeeded", "failed"])
+def test_validation_receipt_write_error_propagates(
+    tmp_path: Path, monkeypatch, validation_status
+):
+    config, parent, packet, fixtures, _console = setup_parent(tmp_path)
+    if validation_status == "succeeded":
+        write_extraction(fixtures, packet)
+    else:
+        (fixtures / "extract.md").write_bytes(b"Not a candidate document.")
+    original = extraction.save_extraction
+    storage_error = OSError("validation receipt unavailable")
+
+    def save(attempt, receipt):
+        if receipt.validation_status == validation_status:
+            raise storage_error
+        original(attempt, receipt)
+
+    monkeypatch.setattr(extraction, "save_extraction", save)
+    with pytest.raises(OSError) as captured:
+        asyncio.run(run_extractor(config, parent))
+    assert captured.value is storage_error
+    receipt = read_extraction(parent.stages_dir)
+    assert receipt.provider_status == "succeeded"
+    assert receipt.completion_eligible
+    assert receipt.validation_status == "not_attempted"
 
 
 def test_unconfirmed_process_cleanup_is_not_an_ordinary_learning_failure(

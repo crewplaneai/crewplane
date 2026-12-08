@@ -49,14 +49,16 @@ def test_lexical_compilation_stops_before_the_next_role_at_deadline(
     monkeypatch.setattr(preflight, "prepare_project", Mock(return_value=snapshot))
 
     clock = _memory_compilation_clock(monkeypatch)
-    target, name = (index, "_fts_rank") if engine == "fts5" else (LexicalCorpus, "rank")
+    target, name = (
+        (index, "_rank_view_keywords") if engine == "fts5" else (LexicalCorpus, "rank")
+    )
     rank = getattr(target, name)
     queries_started = 0
 
-    def finish_query(owner, query):
+    def finish_query(*args, **kwargs):
         nonlocal queries_started
         queries_started += 1
-        result = rank(owner, query)
+        result = rank(*args, **kwargs)
         clock.return_value = preflight.SCORING_TIMEOUT_SECONDS
         return result
 

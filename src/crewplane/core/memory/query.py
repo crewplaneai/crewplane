@@ -1,89 +1,37 @@
+"""Build bounded memory queries from authored and captured context."""
+
 from __future__ import annotations
 
 import re
-import unicodedata
-from bisect import bisect_left, bisect_right
-from collections import Counter
-from collections.abc import Collection, Iterator
+from bisect import bisect_right
+from collections.abc import Iterator
 from itertools import accumulate
-from operator import itemgetter
 from typing import Literal, NamedTuple
 
 from pydantic import Field
 
+from . import query_edges as _query_edges
+from . import query_lexical as _query_lexical
 from .models import FrozenModel, digest_payload
 from .policy import MAX_FACETS, MAX_QUERY_CHARS, within_compilation_deadline
 from .query_allocation import admitted_terms, character_limits
 
 QUERY_REVISION = 6
 LEXICAL_TERM_LIMIT_REASON = "query lexical term limit"
-STOP_WORDS = frozenset(
-    [
-        "a",
-        "an",
-        "and",
-        "are",
-        "as",
-        "at",
-        "be",
-        "been",
-        "but",
-        "by",
-        "can",
-        "do",
-        "for",
-        "from",
-        "has",
-        "have",
-        "if",
-        "in",
-        "into",
-        "is",
-        "it",
-        "its",
-        "of",
-        "on",
-        "or",
-        "our",
-        "should",
-        "that",
-        "the",
-        "their",
-        "then",
-        "this",
-        "to",
-        "use",
-        "was",
-        "we",
-        "were",
-        "will",
-        "with",
-        "you",
-        "your",
-    ]
-)
-_TOKEN = re.compile(
-    r"(?:(?:\.\.?[/\\])+|[/\\])?\.?[\w]+(?:[./:\\-]+[\w]+)*"
-    r"|(?P<prefix_only>(?:\.\.?[/\\])+)",
-    re.UNICODE,
-)
-_TOKEN_WORD = re.compile(r"\w")
-_TOKEN_JOINER_CHARS = "./:\\-"
-_TOKEN_JOINERS = re.compile(f"[{re.escape(_TOKEN_JOINER_CHARS)}]*")
-_CAMEL_BOUNDARY = re.compile(r"(?<=[a-z\d])(?=[A-Z])")
-_COMPONENT = re.compile(r"[^\W_]+")
 
-
-class _MarkEdge(NamedTuple):
-    marks: str
-    closed: bool
-
-
-type TokenEdge = Literal["word", "boundary", "joiners"] | _MarkEdge | None
+TokenEdge = _query_edges.TokenEdge
+STOP_WORDS = _query_lexical.STOP_WORDS
+normalize = _query_lexical.normalize
+tokens = _query_lexical.tokens
+normalized_token_ranges = _query_lexical.normalized_token_ranges
+join_token_edges = _query_edges.join_token_edges
+extend_token_edge = _query_edges.extend_token_edge
+token_edge = _query_edges.token_edge
+trailing_token_context = _query_edges.trailing_token_context
 
 
 class QueryContribution(FrozenModel):
-    """A source range with an optional authored join to the preceding range."""
+    """Decoded source text with an authored start, join and cut-token flags."""
 
     kind: Literal["literal", "identifier", "variable", "file", "input"]
     source: str
@@ -95,7 +43,7 @@ class QueryContribution(FrozenModel):
 
 
 class CapturedFileContribution(QueryContribution):
-    """A bounded file prefix with its original decoded length, used only in capture."""
+    """A file prefix with its original decoded length and bounded tail hints."""
 
     source_chars: int = Field(strict=True, ge=0)
     tail_start: TokenEdge = None
@@ -104,12 +52,16 @@ class CapturedFileContribution(QueryContribution):
 
 
 class QueryRange(FrozenModel):
+    """A half-open character range in the original decoded source."""
+
     source: str
     start: int = Field(strict=True, ge=0)
     end: int = Field(strict=True, ge=0)
 
 
 class QueryExclusion(FrozenModel):
+    """An omitted source or authored half-open range and the reason it was omitted."""
+
     source: str
     reason: str
     start: int | None = Field(default=None, strict=True, ge=0)
@@ -117,6 +69,8 @@ class QueryExclusion(FrozenModel):
 
 
 class QueryFacet(FrozenModel):
+    """A query slice with authored ranges and first-seen admitted lexical terms."""
+
     facet_id: str
     text: str
     ranges: tuple[QueryRange, ...]
@@ -125,6 +79,8 @@ class QueryFacet(FrozenModel):
 
 
 class MemoryQuery(FrozenModel):
+    """Captured context with stable lexical admission and diagnostics kept separately."""
+
     policy_revision: int = Field(default=QUERY_REVISION, strict=True)
     text: str = ""
     facets: tuple[QueryFacet, ...] = ()
@@ -137,12 +93,15 @@ class MemoryQuery(FrozenModel):
 
     @property
     def task_terms(self) -> frozenset[str]:
+        """Return admitted terms also present outside identifier-only contributions."""
         return frozenset(self.terms).difference(self.identifier_only_terms)
 
     def semantic_payload(self) -> dict[str, object]:
+        """Serialize the frozen query without exclusions or character accounting."""
         return self.model_dump(mode="json", exclude={"exclusions", "examined_chars"})
 
     def identifiers_for_facets(self, facets: tuple[QueryFacet, ...]) -> tuple[str, ...]:
+        """Filter identifiers to the retained facets without changing their order."""
         retained = {term for facet in facets for term in facet.identifiers}
         ranges = {
             (span.source, span.start, span.end)
@@ -167,66 +126,23 @@ class MemoryQuery(FrozenModel):
         return tuple(term for term in self.identifiers if term in retained)
 
 
-def normalize(value: str) -> str:
-    return unicodedata.normalize("NFKC", value).casefold()
-
-
-def tokens(
-    value: str,
-    include_simple_identifiers: bool = False,
-    cut_offsets: Collection[int] = (),
-    explicit_identifiers: Collection[str] = (),
-) -> tuple[tuple[str, ...], tuple[str, ...]]:
-    terms: dict[str, None] = {}
-    identifiers: dict[str, None] = {}
-    words = (
-        (token for token, _, _ in normalized_token_ranges(value, cut_offsets))
-        if cut_offsets
-        else (
-            match.group()
-            for match in _TOKEN.finditer(unicodedata.normalize("NFKC", value))
-            if match.lastgroup != "prefix_only"
-        )
-    )
-    for original in words:
-        whole = original.casefold()
-        if whole not in STOP_WORDS:
-            terms[whole] = None
-        if (
-            include_simple_identifiers
-            or whole in explicit_identifiers
-            or re.search(r"[./:\\_\-]|[a-z][A-Z]", original)
-        ):
-            identifiers[whole] = None
-        for component in _component_matches(original):
-            term = component[0]
-            if term not in STOP_WORDS:
-                terms[term] = None
-    return tuple(terms), tuple(identifiers)
-
-
-def _component_matches(token: str) -> Iterator[re.Match[str]]:
-    return _COMPONENT.finditer(_CAMEL_BOUNDARY.sub(" ", token).casefold())
-
-
 def build_query(
     contributions: tuple[QueryContribution, ...],
     exclusions: tuple[QueryExclusion, ...] = (),
     deadline: float | None = None,
 ) -> MemoryQuery:
+    """Capture bounded prefixes and freeze the facets and admitted terms in source order."""
     captured, character_exclusions = _capture_prefixes(contributions, deadline)
-    terms, identifiers, identifier_only, term_exclusions = _captured_lexical_terms(
-        captured, deadline
-    )
-    facets = _facets(captured, set(terms))
+    lexical = _captured_lexical_terms(captured, deadline)
+    facets = _facets(captured, set(lexical.terms))
     return MemoryQuery(
         text="".join(facet.text for facet in facets),
         facets=facets,
-        terms=terms,
-        identifiers=identifiers,
-        identifier_only_terms=identifier_only,
+        terms=lexical.terms,
+        identifiers=lexical.identifiers,
+        identifier_only_terms=lexical.identifier_only_terms,
         contributions=captured,
-        exclusions=(*exclusions, *character_exclusions, *term_exclusions),
+        exclusions=(*exclusions, *character_exclusions, *lexical.exclusions),
         examined_chars=sum(len(item.text) for item in captured),
     )
 
@@ -265,11 +181,11 @@ def _capture_prefixes(
             previous_suffix = ""
         joins_previous = previous_complete and item.joins_previous
         text = item.text[:limit]
+        if text and not joins_previous:
+            run_start = len(prefixes)
+            if previous_context:
+                preceding_contexts[run_start] = (previous_context, previous_suffix)
         if text:
-            if not joins_previous:
-                run_start = len(prefixes)
-                if previous_context:
-                    preceding_contexts[run_start] = (previous_context, previous_suffix)
             prefixes.append(
                 QueryContribution(
                     kind=item.kind,
@@ -286,16 +202,9 @@ def _capture_prefixes(
         previous_complete = (
             limit == length and not item.cut_token if length else joins_previous
         )
+        if limit < length and (limit or joins_previous):
+            _mark_cut_token_end(prefixes, run_start, following[index])
         if limit < length:
-            if limit or joins_previous:
-                edge = following[index]
-                left = (
-                    "".join(prefix.text for prefix in prefixes[run_start:])
-                    if edge == "word" or isinstance(edge, _MarkEdge)
-                    else prefixes[-1].text
-                )
-                if _cuts_token_end(left, edge):
-                    prefixes[-1] = prefixes[-1].model_copy(update={"cut_token": True})
             omitted.append(
                 QueryExclusion(
                     source=item.source,
@@ -318,6 +227,18 @@ def _capture_prefixes(
     return tuple(prefixes), omitted
 
 
+def _mark_cut_token_end(
+    prefixes: list[QueryContribution], run_start: int, edge: TokenEdge
+) -> None:
+    left = (
+        "".join(prefix.text for prefix in prefixes[run_start:])
+        if _query_edges.needs_joined_prefix(edge)
+        else prefixes[-1].text
+    )
+    if _query_edges.cuts_token_end(left, edge):
+        prefixes[-1] = prefixes[-1].model_copy(update={"cut_token": True})
+
+
 def _mark_cut_token_starts(
     prefixes: list[QueryContribution], preceding_contexts: dict[int, tuple[str, str]]
 ) -> None:
@@ -326,12 +247,7 @@ def _mark_cut_token_starts(
         while end < len(prefixes) and prefixes[end].joins_previous:
             end += 1
         right = "".join(prefix.text for prefix in prefixes[start:end])
-        edge = token_edge(right)
-        if isinstance(edge, _MarkEdge):
-            context += edge.marks
-        if (edge != "boundary" and _token_end_is_word(context)) or _joins_path_prefix(
-            suffix, right
-        ):
+        if _query_edges.starts_in_cut_token(context, suffix, right):
             prefixes[start] = prefixes[start].model_copy(
                 update={"starts_in_cut_token": True}
             )
@@ -363,121 +279,6 @@ def _following_token_edges(
     return tuple(reversed(edges))
 
 
-def _joins_path_prefix(suffix: str, text: str) -> bool:
-    prefix = unicodedata.normalize("NFKC", suffix)[-2:]
-    if not prefix.endswith((".", "/", "\\")):
-        return False
-    normalized = prefix + unicodedata.normalize("NFKC", text)
-    return any(
-        match is not None
-        and match.lastgroup != "prefix_only"
-        and match.end() > len(prefix)
-        for match in (_TOKEN.match(normalized, start) for start in range(len(prefix)))
-    )
-
-
-def _cuts_token_end(text: str, following: TokenEdge) -> bool:
-    if following == "word":
-        return _token_end_is_word(trailing_token_context(text))
-    if not isinstance(following, _MarkEdge):
-        return False
-    normalized = unicodedata.normalize("NFKC", text)
-    for index in range(len(normalized) - 1, -1, -1):
-        character = normalized[index]
-        if not unicodedata.category(character).startswith("M"):
-            if not _TOKEN_WORD.match(character):
-                return False
-            composed = unicodedata.normalize(
-                "NFKC", normalized[index:] + following.marks
-            )
-            return composed[0] != character
-    return False
-
-
-def join_token_edges(first: TokenEdge, following: TokenEdge) -> TokenEdge:
-    if first == "joiners":
-        return "boundary" if isinstance(following, _MarkEdge) else following or first
-    if isinstance(first, _MarkEdge) and not first.closed and following is not None:
-        if isinstance(following, _MarkEdge):
-            return _leading_mark_edge(first.marks + following.marks, following.closed)
-        return _MarkEdge(first.marks, closed=True)
-    return first or following
-
-
-def extend_token_edge(edge: TokenEdge, text: str) -> TokenEdge:
-    if edge in (None, "joiners") or isinstance(edge, _MarkEdge) and not edge.closed:
-        return join_token_edges(edge, token_edge(text))
-    return edge
-
-
-def token_edge(text: str) -> TokenEdge:
-    """Classify a normalized leading edge, retaining joiners for the next chunk."""
-    chars = text.lstrip(_TOKEN_JOINER_CHARS)
-    skipped_joiners = chars != text
-    for index, character in enumerate(chars):
-        normalized = unicodedata.normalize("NFKC", character)
-        stripped = normalized.lstrip(_TOKEN_JOINER_CHARS)
-        skipped_joiners |= stripped != normalized
-        if not stripped:
-            continue
-        edge = stripped[0]
-        if not unicodedata.category(edge).startswith("M"):
-            return "word" if _TOKEN_WORD.match(edge) else "boundary"
-        return "boundary" if skipped_joiners else _leading_mark_edge(chars[index:])
-    return "joiners" if skipped_joiners else None
-
-
-def trailing_token_context(text: str, previous: str = "") -> str:
-    """Keep the suffix needed to classify a normalized trailing token edge."""
-    if not text:
-        return previous
-    end = len(text.rstrip(_TOKEN_JOINER_CHARS))
-    while end and not unicodedata.normalize("NFKC", text[end - 1]).rstrip(
-        _TOKEN_JOINER_CHARS
-    ):
-        end -= 1
-    # A composed code point has at most four canonically decomposed characters.
-    context = (previous + text[max(0, end - 4) : end])[-4:]
-    if end == 0:
-        context = previous.rstrip(_TOKEN_JOINER_CHARS)
-    if end < len(text):
-        # One joiner suffices for the lexical edge and as a starter for later marks.
-        context += unicodedata.normalize("NFKC", text[-1])[-1]
-    return context
-
-
-def _token_end_is_word(context: str) -> bool:
-    normalized = unicodedata.normalize("NFKC", context).rstrip(_TOKEN_JOINER_CHARS)
-    return bool(normalized and _TOKEN_WORD.match(normalized[-1]))
-
-
-def _leading_mark_edge(text: str, closed: bool = False) -> _MarkEdge:
-    marks: list[str] = []
-    counts: dict[int, int] = {}
-    mark_starters = 0
-    for character in text:
-        for decomposed in unicodedata.normalize("NFKD", character):
-            if not unicodedata.category(decomposed).startswith("M"):
-                return _MarkEdge("".join(marks), closed=True)
-            combining_class = unicodedata.combining(decomposed)
-            if not combining_class:
-                marks.append(decomposed)
-                mark_starters += 1
-                # At most three marks can compose with the preceding starter.
-                # The fourth guarantees a separator even if the others compose.
-                if mark_starters == 4:
-                    return _MarkEdge("".join(marks), closed=True)
-                counts.clear()
-                continue
-            count = counts.get(combining_class, 0)
-            # A Unicode composite contains at most three nonstarters. The first
-            # uncomposed mark blocks any later mark of the same class.
-            if count < 4:
-                counts[combining_class] = count + 1
-                marks.append(decomposed)
-    return _MarkEdge("".join(marks), closed=closed)
-
-
 def _token_cuts(
     item: QueryContribution, start: int | None, end: int | None
 ) -> Iterator[int]:
@@ -487,9 +288,16 @@ def _token_cuts(
         yield end
 
 
+class _CapturedLexicalTerms(NamedTuple):
+    terms: tuple[str, ...]
+    identifiers: tuple[str, ...]
+    identifier_only_terms: tuple[str, ...]
+    exclusions: list[QueryExclusion]
+
+
 def _captured_lexical_terms(
     captured: tuple[QueryContribution, ...], deadline: float | None
-) -> tuple[tuple[str, ...], tuple[str, ...], tuple[str, ...], list[QueryExclusion]]:
+) -> _CapturedLexicalTerms:
     parts = [item.text if item.joins_previous else " " + item.text for item in captured]
     ends = tuple(accumulate(map(len, parts)))
     starts = [end - len(item.text) for end, item in zip(ends, captured, strict=True)]
@@ -502,7 +310,7 @@ def _captured_lexical_terms(
         for cut in _token_cuts(item, start, end)
     }
     for token in within_compilation_deadline(
-        _normalized_token_matches("".join(parts), cut_offsets), deadline
+        _query_lexical.normalized_token_matches("".join(parts), cut_offsets), deadline
     ):
         authored_spans = tuple(token.authored_spans())
         owner = bisect_right(ends, authored_spans[0][0])
@@ -519,7 +327,7 @@ def _captured_lexical_terms(
     for token, authored_spans, terms in within_compilation_deadline(
         token_terms, deadline
     ):
-        for start, end, omitted in _token_omission_spans(
+        for start, end, omitted in _query_lexical.token_omission_spans(
             token, authored_spans, terms, admitted
         ):
             for index in range(
@@ -539,7 +347,7 @@ def _captured_lexical_terms(
         for item, source_spans in within_compilation_deadline(
             zip(captured, spans, strict=True), deadline
         )
-        for start, end in _omitted_term_ranges(source_spans)
+        for start, end in _query_lexical.omitted_term_ranges(source_spans)
     ]
     authored_terms = {
         term
@@ -551,253 +359,14 @@ def _captured_lexical_terms(
     retained_terms = tuple(
         dict.fromkeys(term for terms in found for term in terms if term in admitted)
     )
-    return (
-        retained_terms,
-        tuple(term for term in identifiers if term in admitted),
-        tuple(term for term in retained_terms if term not in authored_terms),
-        exclusions,
+    return _CapturedLexicalTerms(
+        terms=retained_terms,
+        identifiers=tuple(term for term in identifiers if term in admitted),
+        identifier_only_terms=tuple(
+            term for term in retained_terms if term not in authored_terms
+        ),
+        exclusions=exclusions,
     )
-
-
-def _token_omission_spans(
-    token: _TokenMatch,
-    authored_spans: tuple[tuple[int, int], ...],
-    terms: tuple[str, ...],
-    admitted: set[str],
-) -> Iterator[tuple[int, int, bool]]:
-    omitted: Collection[tuple[int, int]] = ()
-    if any(term not in admitted for term in terms):
-        whole = token.match[0].casefold()
-        if whole not in STOP_WORDS and whole not in admitted:
-            omitted = authored_spans
-        else:
-            omitted = sorted(_omitted_component_spans(token, admitted))
-
-    # Admitted text and gaps within a token break runs of consecutive omissions.
-    cursor = authored_spans[0][0]
-    for start, end in omitted:
-        if cursor < start:
-            yield cursor, start, False
-        if cursor < end:
-            yield max(cursor, start), end, True
-            cursor = end
-    if cursor < authored_spans[-1][1]:
-        yield cursor, authored_spans[-1][1], False
-
-
-def _omitted_component_spans(
-    token: _TokenMatch, admitted: set[str]
-) -> Iterator[tuple[int, int]]:
-    text = token.match[0]
-    token_start = token.match.start()
-    boundaries = {match.start() for match in _CAMEL_BOUNDARY.finditer(text)}
-    folded_offsets = []
-    for offset, character in enumerate(text):
-        position = token_start + offset
-        if offset in boundaries:
-            folded_offsets.append((position, 0))
-        folded_offsets.extend(
-            (position, folded_index)
-            for folded_index, _ in enumerate(character.casefold())
-        )
-    for component in _component_matches(text):
-        term = component[0]
-        if term in admitted or term in STOP_WORDS:
-            continue
-        first, first_index = folded_offsets[component.start()]
-        last, last_index = folded_offsets[component.end() - 1]
-        partial_folds = {}
-        for position in {first, last}:
-            character = token.match.string[position]
-            width = len(character.casefold())
-            start = first_index if position == first else 0
-            end = last_index + 1 if position == last else width
-            if start or end < width:
-                partial_folds[position] = _decomposed_fold_slice(character, start, end)
-        yield from token.authored_spans((first, last + 1), partial_folds)
-
-
-def _decomposed_fold_slice(character: str, start: int, end: int) -> tuple[str, str]:
-    # Folding can turn a composing mark into its own word character.
-    parts = unicodedata.normalize("NFKD", character)
-    folded_ends = tuple(accumulate(len(part.casefold()) for part in parts))
-    first = bisect_right(folded_ends, start)
-    last = bisect_left(folded_ends, end) + 1
-    return parts[:first], parts[first:last]
-
-
-def _omitted_term_ranges(
-    spans: list[tuple[int, int, bool]],
-) -> Iterator[tuple[int, int]]:
-    """Group consecutive omissions within a source."""
-    run_start = None
-    run_end = 0
-    for start, end, omitted in spans:
-        if run_start is not None and not omitted:
-            yield run_start, run_end
-            run_start = None
-        if omitted:
-            if run_start is None:
-                run_start, run_end = start, end
-            else:
-                run_end = max(run_end, end)
-    if run_start is not None:
-        yield run_start, run_end
-
-
-def normalized_token_ranges(
-    value: str, cut_offsets: Collection[int] = ()
-) -> Iterator[tuple[str, int, int]]:
-    """Yield each NFKC token with its half-open range in the original text."""
-    for token in _normalized_token_matches(value, cut_offsets):
-        spans = tuple(token.authored_spans())
-        yield token.match[0], spans[0][0], spans[-1][1]
-
-
-class _TokenMatch(NamedTuple):
-    source: str
-    match: re.Match[str]
-    ranges: list[tuple[int, int]] | None
-
-    def authored_spans(
-        self,
-        bounds: tuple[int, int] | None = None,
-        partial_folds: dict[int, tuple[str, str]] | None = None,
-    ) -> Iterator[tuple[int, int]]:
-        start, end = self.match.span() if bounds is None else bounds
-        ranges = self.ranges
-        if ranges is None:
-            yield start, end
-            return
-
-        head, tail = ranges[start], ranges[end - 1]
-        partial_segments = []
-        # Preserve the whole token's original leading segment for indexing.
-        if (bounds is not None and start > 0 and ranges[start - 1] == head) or (
-            partial_folds and start in partial_folds
-        ):
-            partial_segments.append(head)
-        if tail not in partial_segments and (
-            (end < len(ranges) and ranges[end] == tail)
-            or (partial_folds and end - 1 in partial_folds)
-        ):
-            partial_segments.append(tail)
-
-        cursor = head[0]
-        for segment in partial_segments:
-            left, right = segment
-            if right == left + 1:
-                continue
-            first = bisect_left(ranges, segment)
-            last = bisect_right(ranges, segment)
-            lower = first if bounds is None else max(first, start)
-            upper = min(last, end)
-            if cursor < left:
-                yield cursor, left
-            normalized = self.match.string
-            prefix = normalized[first:lower]
-            matched = normalized[lower:upper]
-            if partial_folds:
-                if lower in partial_folds:
-                    prefix += partial_folds[lower][0]
-                matched = "".join(
-                    partial_folds[index][1]
-                    if index in partial_folds
-                    else normalized[index]
-                    for index in range(lower, upper)
-                )
-            yield from _authored_segment_spans(
-                self.source[left:right], prefix, matched, left
-            )
-            cursor = right
-        if cursor < tail[1]:
-            yield cursor, tail[1]
-
-
-def _normalized_token_matches(
-    value: str, cut_offsets: Collection[int]
-) -> Iterator[_TokenMatch]:
-    normalized = value
-    ranges = None
-    if not value.isascii():
-        segments = tuple(_normalization_segments(value))
-        normalized = "".join(text for text, _, _ in segments)
-        ranges = [(start, end) for text, start, end in segments for _ in text]
-    # Lexical runs separate omitted gaps, so the same offset can flag either edge.
-    cut_starts: set[int] = set()
-    cut_ends: set[int] = set()
-    for cut in cut_offsets:
-        start = cut if ranges is None else bisect_left(ranges, cut, key=itemgetter(0))
-        left = end = start
-        # An omitted mark can change a preceding letter across retained marks.
-        while left and unicodedata.category(normalized[left - 1]).startswith("M"):
-            left -= 1
-        cut_ends.add(left)
-        # Leading marks can compose across the cut. Marks after a joiner
-        # are lexical separators and end that continuation.
-        while end < len(normalized) and unicodedata.category(
-            normalized[end]
-        ).startswith("M"):
-            end += 1
-        joiners = _TOKEN_JOINERS.match(normalized, end)
-        assert joiners is not None
-        cut_starts.update(range(start, joiners.end() + 1))
-    for match in _TOKEN.finditer(normalized):
-        if match.lastgroup != "prefix_only":
-            start, end = match.span()
-            if start in cut_starts:
-                continue
-            if cut_offsets:
-                # A retained separator can still be part of an identifier cut by the budget.
-                suffix = _TOKEN_JOINERS.match(normalized, end)
-                assert suffix is not None
-                if suffix.end() in cut_ends:
-                    continue
-            yield _TokenMatch(value, match, ranges)
-
-
-def _authored_segment_spans(
-    source: str, prefix: str, matched: str, start: int
-) -> Iterator[tuple[int, int]]:
-    # Canonical ordering can move an unused mark past a composing one.
-    skipped = Counter(unicodedata.normalize("NFKD", prefix))
-    remaining = Counter(unicodedata.normalize("NFKD", matched))
-    for index, character in enumerate(source, start):
-        contributes = False
-        for part in unicodedata.normalize("NFKD", character):
-            if skipped[part]:
-                skipped[part] -= 1
-            elif part in remaining:
-                contributes = True
-                remaining[part] -= 1
-                if not remaining[part]:
-                    del remaining[part]
-        if contributes:
-            yield index, index + 1
-        if not remaining:
-            return
-    raise AssertionError("Normalized text is missing from its source segment.")
-
-
-def _normalization_segments(value: str) -> Iterator[tuple[str, int, int]]:
-    start = 0
-    for index in range(1, len(value)):
-        character = value[index]
-        if unicodedata.category(character).startswith("M"):
-            continue
-        following = unicodedata.normalize("NFKC", character)[0]
-        if unicodedata.combining(following):
-            continue
-        previous = unicodedata.normalize("NFKC", value[start:index])
-        boundary = previous[-1] + following
-        # Keep canonical composition, including starter-to-starter Hangul,
-        # within one original range; compatibility expansions share that range.
-        if unicodedata.normalize("NFKC", boundary) != boundary:
-            continue
-        yield previous, start, index
-        start = index
-    if value:
-        yield unicodedata.normalize("NFKC", value[start:]), start, len(value)
 
 
 def _contribution_class(item: QueryContribution) -> int:
