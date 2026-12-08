@@ -3,11 +3,12 @@
 import errno
 import hashlib
 import os
-from collections.abc import AsyncIterator, Callable
+from collections.abc import AsyncIterator, Callable, Sequence
 from contextlib import asynccontextmanager, suppress
-from dataclasses import replace
+from dataclasses import dataclass, replace
 from functools import partial
 from pathlib import Path
+from typing import Literal
 
 from crewplane.architecture.safe_file_reads import read_contained_bytes
 from crewplane.artifacts.atomic import guarded_write_bytes
@@ -35,6 +36,7 @@ from .publication_recovery import (
 from .snapshot import (
     SOURCE_LIMIT,
     SourceChanged,
+    SourceFile,
     SourceSnapshot,
     capture_snapshot,
     directory_identity,
@@ -45,15 +47,15 @@ _STORAGE_FULL_ERRNOS = {errno.ENOSPC, getattr(errno, "EDQUOT", errno.ENOSPC)}
 
 
 class CapacityExceeded(ValueError):
-    pass
+    """A prospective corpus exceeds the source or parsed-section budget."""
 
 
 class UnsafeAppend(ValueError):
-    pass
+    """A staged lesson append cannot preserve the corpus's Markdown meaning."""
 
 
 class LearningDisabled(ValueError):
-    pass
+    """Learning permission was withdrawn before canonical publication."""
 
 
 def _preserves_reference_bindings(
@@ -71,6 +73,12 @@ def _preserves_reference_bindings(
 
 @asynccontextmanager
 async def writer_lock(snapshot: SourceSnapshot) -> AsyncIterator[int]:
+    """Hold the persistent writer lock and lend the captured directory descriptor.
+
+    The caller must not close the descriptor or use it outside the context.
+    Verify directory identity before acquisition and the directory and lock
+    identities after it. Release the lock before closing the directory.
+    """
     with memory_directory(snapshot.project_root) as fd:
         if directory_identity(os.fstat(fd)) != snapshot.directory:
             raise SourceChanged("The canonical directory changed.")
@@ -86,17 +94,22 @@ async def writer_lock(snapshot: SourceSnapshot) -> AsyncIterator[int]:
             )
         path = snapshot.project_root / MEMORY_ROOT / name
         async with memory_lock(path):
-            with memory_directory(snapshot.project_root) as current:
-                if directory_identity(
-                    os.fstat(current)
-                ) != snapshot.directory or not os.path.samestat(
-                    os.stat(name, dir_fd=fd, follow_symlinks=False), path.lstat()
-                ):
-                    raise SourceChanged("The writer directory or lock changed.")
+            # Do not add a cancellation point while the lock is held before yield.
+            _verify_writer_identity(snapshot, fd, path)
             yield fd
 
 
+def _verify_writer_identity(snapshot: SourceSnapshot, fd: int, lock: Path) -> None:
+    with memory_directory(snapshot.project_root) as current:
+        identity = directory_identity(os.fstat(current))
+        if identity != snapshot.directory or not os.path.samestat(
+            os.stat(lock.name, dir_fd=fd, follow_symlinks=False), lock.lstat()
+        ):
+            raise SourceChanged("The writer directory or lock changed.")
+
+
 def expect_snapshot(expected: SourceSnapshot) -> None:
+    """Recapture the canonical source and raise SourceChanged on a mismatch."""
     if capture_snapshot(expected.project_root).snapshot_id != expected.snapshot_id:
         raise SourceChanged(
             "The checkout or canonical source changed after extraction."
@@ -107,7 +120,12 @@ def validate_corpus(
     files: dict[str, bytes],
     parsed: dict[str, tuple[MarkdownSection, ...]],
 ) -> None:
-    """Validate a prospective publication using retrieval's shared corpus budget."""
+    """Charge all files against retrieval's corpus budget in file order.
+
+    Trust and charge supplied sections for cached paths without reparsing.
+    Populate the caller's cache as uncached files parse successfully, even
+    if a later file fails. Translate section-budget failures to CapacityExceeded.
+    """
     if sum(map(len, files.values())) > SOURCE_LIMIT:
         raise CapacityExceeded("The canonical corpus would exceed 16 MiB.")
     budget = SectionBudget()
@@ -115,9 +133,9 @@ def validate_corpus(
         for path, data in files.items():
             if path not in parsed:
                 parsed[path] = section_markdown(path, data, budget)
-            else:
-                for section in parsed[path]:
-                    budget.charge_section(section)
+                continue
+            for section in parsed[path]:
+                budget.charge_section(section)
     except SectionBudgetExceeded as error:
         raise CapacityExceeded(str(error)) from error
 
@@ -129,6 +147,12 @@ def publish_operation(
     data: bytes,
     learning_enabled: Callable[[], bool] | None = None,
 ) -> None:
+    """Publish and confirm one canonical write without closing the borrowed fd.
+
+    Immediately before the write, recheck the snapshot and destination parent,
+    then ask the optional learning permission callback. After closing the owned
+    parent descriptor, require a readback with the operation's expected digest.
+    """
     if not canonical_markdown(operation.path):
         raise ValueError("Writer destination is outside canonical Markdown.")
     relative = Path(operation.path)
@@ -158,6 +182,10 @@ def publish_operation(
         )
     finally:
         os.close(parent)
+    _confirm_publication(snapshot, operation)
+
+
+def _confirm_publication(snapshot: SourceSnapshot, operation: Operation) -> None:
     actual = read_contained_bytes(
         snapshot.project_root, f"{MEMORY_ROOT}/{operation.path}", SOURCE_LIMIT
     )
@@ -169,6 +197,29 @@ def _append_prefix(original: bytes) -> bytes:
     if not original or original.endswith(b"\n\n"):
         return original
     return original + (b"\n" if original.endswith(b"\n") else b"\n\n")
+
+
+@dataclass(frozen=True)
+class _AppendTarget:
+    path: str
+    original: SourceFile | None
+    before: bytes
+    prefix: bytes
+    first_new_line: int
+
+    def payload(self, lessons: tuple[str, ...]) -> bytes:
+        return self.prefix + ("\n\n".join(lessons) + "\n").encode()
+
+    def original_sections(self) -> tuple[MarkdownSection, ...]:
+        return section_markdown(self.path, self.before) if self.original else ()
+
+
+def _append_target(baseline: SourceSnapshot) -> _AppendTarget:
+    original = baseline.root_file
+    path = original.path if original else MEMORY_FILE
+    before = original.data if original else b""
+    prefix = _append_prefix(before)
+    return _AppendTarget(path, original, before, prefix, len(prefix.splitlines()) + 1)
 
 
 def _preserves_sections(
@@ -189,17 +240,52 @@ def _preserves_sections(
     )
 
 
-def _reject_incompatible_proposals(
-    baseline: SourceSnapshot, outcome: LearningOutcome
-) -> LearningOutcome:
-    expect_snapshot(baseline)
-    original = baseline.root_file
-    path = original.path if original else MEMORY_FILE
-    before = original.data if original else b""
-    prefix = _append_prefix(before)
-    first_new_line = len(prefix.splitlines()) + 1
-    previous = section_markdown(path, before) if original else ()
-    topics = {file.path: file.data for file in baseline.files if file.path != path}
+@dataclass(frozen=True)
+class _AppendScreen:
+    target: _AppendTarget
+    previous: tuple[MarkdownSection, ...]
+    topic_bytes: int
+    remaining_budget: SectionBudget
+
+    def rejection(
+        self, candidate: str, accepted: Sequence[str], has_references: bool
+    ) -> Literal["unsafe_markdown_append", "capacity_limit"] | None:
+        target = self.target
+        try:
+            lesson = candidate.encode()
+            sections = section_markdown(target.path, lesson)
+            staged = (*accepted, candidate)
+            data = target.payload(staged)
+            if self.topic_bytes + len(data) > SOURCE_LIMIT:
+                return "capacity_limit"
+            staged_sections = section_markdown(
+                target.path, data, replace(self.remaining_budget)
+            )
+            if any(not section.checks_complete for section in sections):
+                return "unsafe_markdown_append"
+            if not _preserves_sections(
+                self.previous, staged_sections, staged, target.first_new_line
+            ):
+                return "unsafe_markdown_append"
+            if not has_references or b"[" not in lesson:
+                return None
+            if not _preserves_reference_bindings(
+                target.before, data, staged, target.first_new_line
+            ):
+                return "unsafe_markdown_append"
+        except SectionBudgetExceeded:
+            return "capacity_limit"
+        except ValueError:
+            return "unsafe_markdown_append"
+        return None
+
+
+def _prepare_append_screen(baseline: SourceSnapshot) -> _AppendScreen:
+    target = _append_target(baseline)
+    previous = target.original_sections()
+    topics = {
+        file.path: file.data for file in baseline.files if file.path != target.path
+    }
     topic_bytes = sum(map(len, topics.values()))
     remaining_budget = SectionBudget()
     try:
@@ -207,46 +293,29 @@ def _reject_incompatible_proposals(
             section_markdown(topic, data, remaining_budget)
     except SectionBudgetExceeded as error:
         raise CapacityExceeded(str(error)) from error
+    return _AppendScreen(target, previous, topic_bytes, remaining_budget)
+
+
+def _reject_incompatible_proposals(
+    baseline: SourceSnapshot, outcome: LearningOutcome
+) -> LearningOutcome:
+    expect_snapshot(baseline)
+    screen = _prepare_append_screen(baseline)
     incomplete: set[str] = set()
     over_capacity: set[str] = set()
     accepted: list[str] = []
-    has_references = b"[" in before
+    has_references = b"[" in screen.target.before
     for proposal in outcome.proposals:
         if proposal.disposition != "pending":
             continue
-        try:
-            lesson = proposal.markdown.encode()
-            sections = section_markdown(path, lesson)
-            lesson_has_references = b"[" in lesson
-            staged = (*accepted, proposal.markdown)
-            data = prefix + ("\n\n".join(staged) + "\n").encode()
-            if topic_bytes + len(data) > SOURCE_LIMIT:
-                over_capacity.add(proposal.proposal_id)
-                continue
-            staged_sections = section_markdown(path, data, replace(remaining_budget))
-            if (
-                any(not section.checks_complete for section in sections)
-                or not _preserves_sections(
-                    previous, staged_sections, staged, first_new_line
-                )
-                or (
-                    has_references
-                    and lesson_has_references
-                    and not _preserves_reference_bindings(
-                        before, data, staged, first_new_line
-                    )
-                )
-            ):
-                incomplete.add(proposal.proposal_id)
-                continue
-        except SectionBudgetExceeded:
+        rejection = screen.rejection(proposal.markdown, accepted, has_references)
+        if rejection == "capacity_limit":
             over_capacity.add(proposal.proposal_id)
-            continue
-        except ValueError:
+        elif rejection == "unsafe_markdown_append":
             incomplete.add(proposal.proposal_id)
-            continue
-        accepted.append(proposal.markdown)
-        has_references |= lesson_has_references
+        else:
+            accepted.append(proposal.markdown)
+            has_references |= "[" in proposal.markdown
     if incomplete:
         outcome = finish_pending(
             outcome, "unsaved", "unsafe_markdown_append", incomplete
@@ -263,44 +332,65 @@ def _append(
     result_dir: Path,
     learning_enabled: Callable[[], bool] | None,
 ) -> LearningOutcome:
-    original = baseline.root_file
-    path = original.path if original else MEMORY_FILE
+    target = _append_target(baseline)
     proposals = tuple(p for p in outcome.proposals if p.disposition == "pending")
     lessons = tuple(p.markdown for p in proposals)
-    before = original.data if original else b""
-    prefix = _append_prefix(before)
-    data = prefix + ("\n\n".join(lessons) + "\n").encode()
-    first_new_line = len(prefix.splitlines()) + 1
+    data = target.payload(lessons)
+    _validate_append(baseline, target, lessons, data)
+    operation = Operation(
+        path=target.path,
+        before=target.original.sha256 if target.original else None,
+        after=hashlib.sha256(data).hexdigest(),
+        proposals=tuple(p.proposal_id for p in proposals),
+        stage="append",
+    )
+    journal = _append_journal(baseline, outcome, operation)
+    write_journal(result_dir, journal)
+    try:
+        publish_operation(fd, baseline, operation, data, learning_enabled)
+    except (SourceChanged, CapacityExceeded, LearningDisabled):
+        raise
+    except (OSError, ValueError) as error:
+        return _reconcile_publish_error(outcome, baseline.project_root, journal, error)
+    return _record_observed_append(result_dir, outcome, journal)
+
+
+def _validate_append(
+    baseline: SourceSnapshot,
+    target: _AppendTarget,
+    lessons: tuple[str, ...],
+    data: bytes,
+) -> None:
     parsed: dict[str, tuple[MarkdownSection, ...]] = {}
     try:
         files = {f.path: f.data for f in baseline.files}
-        files[path] = data
+        files[target.path] = data
         validate_corpus(files, parsed)
-        previous = section_markdown(path, before) if original else ()
+        previous = target.original_sections()
     except CapacityExceeded:
         raise
     except ValueError as error:
         raise UnsafeAppend("The staged Markdown could not be sectioned.") from error
     if not _preserves_sections(
-        previous, parsed[path], lessons, first_new_line
-    ) or not _preserves_reference_bindings(before, data, lessons, first_new_line):
+        previous, parsed[target.path], lessons, target.first_new_line
+    ) or not _preserves_reference_bindings(
+        target.before, data, lessons, target.first_new_line
+    ):
         raise UnsafeAppend(
             "The append would change lesson boundaries, scope, or reference bindings, "
             "or leave required checks incomplete."
         )
-    op = Operation(
-        path=path,
-        before=original.sha256 if original else None,
-        after=hashlib.sha256(data).hexdigest(),
-        proposals=tuple(p.proposal_id for p in proposals),
-        stage="append",
-    )
-    journal = WriteJournal(
+
+
+def _append_journal(
+    baseline: SourceSnapshot, outcome: LearningOutcome, operation: Operation
+) -> WriteJournal:
+    return WriteJournal(
         identity=outcome.identity,
         baseline_id=baseline.snapshot_id,
         directory=baseline.directory,
         checkout=baseline.checkout,
-        operations=(op,),
+        operations=(operation,),
         incomplete_proposals=tuple(
             p.proposal_id
             for p in outcome.proposals
@@ -312,33 +402,42 @@ def _append(
             if p.disposition == "unsaved" and p.reason == "capacity_limit"
         ),
     )
-    write_journal(result_dir, journal)
-    try:
-        publish_operation(fd, baseline, op, data, learning_enabled)
-    except (OSError, ValueError) as error:
-        if isinstance(error, (SourceChanged, CapacityExceeded, LearningDisabled)):
-            raise
-        inspected = reconcile_append(outcome, baseline.project_root, journal)
-        if isinstance(error, PermissionError) and all(
-            p.disposition == "unsaved"
-            for p in inspected.proposals
-            if p.proposal_id in op.proposals
-        ):
-            return finish_pending(outcome, "unsaved", "permission_denied")
-        if isinstance(error, OSError) and error.errno in _STORAGE_FULL_ERRNOS:
-            return inspected.model_copy(
-                update={
-                    "proposals": tuple(
-                        p.model_copy(update={"reason": "storage_full"})
-                        if p.proposal_id in op.proposals and p.disposition == "unsaved"
-                        else p
-                        for p in inspected.proposals
-                    )
-                }
-            )
-        return inspected
+
+
+def _reconcile_publish_error(
+    outcome: LearningOutcome,
+    project_root: Path,
+    journal: WriteJournal,
+    error: OSError | ValueError,
+) -> LearningOutcome:
+    inspected = reconcile_append(outcome, project_root, journal)
+    proposal_ids = journal.operations[0].proposals
+    if isinstance(error, PermissionError) and all(
+        p.disposition == "unsaved"
+        for p in inspected.proposals
+        if p.proposal_id in proposal_ids
+    ):
+        return finish_pending(outcome, "unsaved", "permission_denied")
+    if isinstance(error, OSError) and error.errno in _STORAGE_FULL_ERRNOS:
+        return inspected.model_copy(
+            update={
+                "proposals": tuple(
+                    p.model_copy(update={"reason": "storage_full"})
+                    if p.proposal_id in proposal_ids and p.disposition == "unsaved"
+                    else p
+                    for p in inspected.proposals
+                )
+            }
+        )
+    return inspected
+
+
+def _record_observed_append(
+    result_dir: Path, outcome: LearningOutcome, journal: WriteJournal
+) -> LearningOutcome:
+    operation = journal.operations[0]
     observed = journal.model_copy(
-        update={"operations": (op.model_copy(update={"observed": True}),)}
+        update={"operations": (operation.model_copy(update={"observed": True}),)}
     )
     try:
         write_journal(result_dir, observed)
@@ -355,6 +454,13 @@ async def save_lessons(
     result_dir: Path,
     learning_enabled: Callable[[], bool] | None = None,
 ) -> LearningOutcome:
+    """Screen, journal and save pending lessons against the extraction baseline.
+
+    Leave existing dispositions intact; classify unsafe or over-budget proposals
+    separately. Convert expected snapshot, policy and I/O failures to proposal
+    outcomes. The permission callback is checked at publication, not screening.
+    Cancellation propagates after any in-flight worker I/O drains under the lock.
+    """
     if not any(p.disposition == "pending" for p in outcome.proposals):
         return outcome
     try:

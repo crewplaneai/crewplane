@@ -3,15 +3,18 @@
 from __future__ import annotations
 
 import re
-from bisect import bisect_left, bisect_right
 from dataclasses import dataclass
 
 from markdown_it.token import Token
 
 from .check_matching import CheckItem, CheckReference
-from .markdown import MAX_EXPANDED_SECTION_BYTES, check_expansion
+from .heading_qualifications import (
+    QualificationLayout,
+    attach_platform_restrictions,
+    named_step_qualifications,
+)
 from .procedure_checks import resolve_check_spans, step_runs
-from .section_scope import joined_spans, platform_restriction_owners, uncovered_spans
+from .section_scope import joined_spans, uncovered_spans
 
 _STEP_ID = r"(\d+(?:\.\d+)*)\b"
 _STEP = re.compile(rf"^step\s+{_STEP_ID}", re.IGNORECASE)
@@ -33,6 +36,8 @@ CHECK_HEADING = re.compile(
 
 @dataclass(frozen=True)
 class Heading:
+    """Raw Markdown title and normalized visible text for heading classification."""
+
     level: int
     title: str
     end: int
@@ -44,10 +49,12 @@ class Heading:
 
     @property
     def introduces_numbered_steps(self) -> bool:
+        """Return whether the title introduces a numbered procedure."""
         return _PROCEDURE_TITLE.search(self.normalized_title) is not None
 
     @property
     def has_step_instruction(self) -> bool:
+        """Return whether the title adds instruction text beyond the step number."""
         if self.step is None:
             return False
         step = _STEP.match(self.normalized_title)
@@ -60,6 +67,7 @@ class Heading:
     def from_inline(
         cls, level: int, end: int, inline: Token, visible: str, numbered_steps: bool
     ) -> Heading:
+        """Classify visible text while retaining the raw title and exclusive end."""
         title = visible.lstrip()
         normalized = title.casefold()
         step = _STEP.match(title)
@@ -83,6 +91,11 @@ class Heading:
 
 @dataclass(frozen=True)
 class HeadingTree:
+    """Heading scopes keyed by zero-based source line, with -1 as the root.
+
+    Span ends are exclusive; a None required end marks an incomplete scope.
+    """
+
     ends: dict[int, int]
     children: dict[int, list[int]]
     restrictive: set[int]
@@ -101,17 +114,20 @@ class HeadingTree:
     ordinary_topics: set[int]
 
     def ancestors(self, index: int) -> tuple[int, ...]:
+        """Return source lines of enclosing headings, outermost first."""
         parents = []
         while (index := self.parents[index]) != -1:
             parents.append(index)
         return tuple(reversed(parents))
 
     def qualification_spans(self, index: int) -> list[tuple[int, int]]:
+        """Join the qualification's subtree and resolved check spans."""
         return joined_spans(
             [(index, self.ends[index]), *self.qualification_checks.get(index, ())]
         )
 
     def document_restriction_spans(self) -> list[tuple[int, int]]:
+        """Return source-ordered spans for document-wide waivers and restrictions."""
         spans: dict[int, int] = {}
         checks: list[tuple[int, int]] = []
         scopes: set[int] = set()
@@ -151,6 +167,35 @@ def _is_shared_condition(title: str, parent: str | None) -> bool:
     )
 
 
+def _register_check_sections(
+    titles: dict[int, str], substantive_headings: set[int]
+) -> dict[int, str]:
+    check_sections = {}
+    for index, title in titles.items():
+        if match := CHECK_HEADING.match(title):
+            check_sections[index] = match[1] or ""
+            if any(character.isalnum() for character in title[match.end() :]):
+                substantive_headings.add(index)
+    return check_sections
+
+
+def _inherit_qualification_checks(
+    matched_checks: dict[int, dict[int, int]],
+    scope_owners: set[int],
+    parents: dict[int, int],
+) -> None:
+    for owner, spans in tuple(matched_checks.items()):
+        ancestor = parents.get(owner, -1)
+        while ancestor != -1:
+            if ancestor not in scope_owners:
+                ancestor = parents[ancestor]
+                continue
+            inherited_checks = matched_checks.setdefault(ancestor, {})
+            for first, last in spans.items():
+                inherited_checks[first] = max(last, inherited_checks.get(first, first))
+            ancestor = parents[ancestor]
+
+
 def classify_headings(
     headings: dict[int, Heading],
     end: int,
@@ -162,6 +207,11 @@ def classify_headings(
     list_prerequisites: dict[int, CheckReference],
     restriction_prose: dict[int, dict[int, list[str]]],
 ) -> HeadingTree:
+    """Classify heading scopes and resolve checks through the exclusive end.
+
+    Recognized instructions add to substantive_headings, and resolving runs
+    mutates pending check references in place.
+    """
     ends, children = _subtree_boundaries(headings, end)
     titles = {index: heading.normalized_title for index, heading in headings.items()}
     exceptions = {
@@ -175,6 +225,7 @@ def classify_headings(
     parents = {
         child: parent for parent, siblings in children.items() for child in siblings
     }
+    layout = QualificationLayout(headings, children, parents, ends)
     auxiliary = {index for index, heading in headings.items() if heading.auxiliary}
     auxiliary_subtrees = auxiliary.copy()
     for index, parent in parents.items():
@@ -195,12 +246,7 @@ def classify_headings(
             parent if parent in procedure_owners else enclosing_steps.get(parent)
         )
     independent = _parallel_restrictions(children, headings)
-    check_sections = {}
-    for index, title in titles.items():
-        if match := CHECK_HEADING.match(title):
-            check_sections[index] = match[1] or ""
-            if any(character.isalnum() for character in title[match.end() :]):
-                substantive_headings.add(index)
+    check_sections = _register_check_sections(titles, substantive_headings)
     deferred = {
         index: reference
         for index, reference in check_heading_references.items()
@@ -234,6 +280,7 @@ def classify_headings(
         for index in shared_exceptions
         if _FILE_WIDE_EXCEPTION.match(titles[index])
     }
+    # Runs add deferred owners and may consume or extend pending references.
     ordinary_procedures = procedure_owners.keys() - step_numbers.keys() - restrictive
     required_ends: dict[int, int | None] = {
         line: ends[parents.get(owner, -1)]
@@ -242,23 +289,23 @@ def classify_headings(
         for line in reference.intact_scope_lines
     }
     step_ends, incomplete_steps, wrapper_owners, matched_checks = step_runs(
-        children,
-        procedure_owners,
-        ends,
-        exceptions | restrictive,
-        restrictive - independent,
-        independent,
-        check_references,
-        check_sections,
-        substantive_headings,
-        platform_sections,
-        enclosing_steps,
-        named_exceptions,
-        check_items,
-        auxiliary,
-        check_heading_references,
-        failure_sections,
-        deferred,
+        children=children,
+        steps=procedure_owners,
+        ends=ends,
+        qualifications=exceptions | restrictive,
+        restriction_wrappers=restrictive - independent,
+        independent=independent,
+        check_references=check_references,
+        check_sections=check_sections,
+        substantive_headings=substantive_headings,
+        platform_sections=platform_sections,
+        enclosing_steps=enclosing_steps,
+        named_exceptions=named_exceptions,
+        check_items=check_items,
+        auxiliary=auxiliary,
+        check_heading_references=check_heading_references,
+        failure_sections=failure_sections,
+        deferred=deferred,
     )
     shared_exceptions.difference_update(file_wide_exceptions)
     scoped_restrictions = restrictive - independent - auxiliary_subtrees
@@ -275,48 +322,16 @@ def classify_headings(
                 parent, local_waiver_branches.get(scope, -1)
             )
     document_waiver_scopes = _ancestor_scopes(file_wide_exceptions, parents)
-    attached_restrictions: dict[int, list[int]] = {}
-    for scope, later_waiver in local_waiver_branches.items():
-        if scope in waiver_parents or scope in document_waiver_scopes:
-            continue
-        siblings = children[scope]
-        procedure_indices = set(siblings) - supporting_headings - check_sections.keys()
-        procedures = sorted(procedure_indices)
-        previous, previous_end = None, -1
-        for sibling in siblings:
-            if sibling > later_waiver:
-                break
-            end = max(ends[sibling], step_ends.get(sibling, -1))
-            if sibling in procedure_indices:
-                previous, previous_end = (sibling, titles[sibling]), end
-            elif (
-                sibling in shared_restrictions
-                and headings[sibling].is_platform
-                and (previous is None or previous_end == sibling)
-            ):
-                position = bisect_left(procedures, end)
-                following = None
-                if position < len(procedures) and procedures[position] <= later_waiver:
-                    index = procedures[position]
-                    following = (index, titles[index])
-                owners = platform_restriction_owners(
-                    titles[sibling],
-                    restriction_prose.get(sibling, {}),
-                    previous,
-                    following,
-                )
-                if owners is None or len(owners) > 1:
-                    incomplete_steps.add(sibling)
-                    incomplete_steps.update(
-                        neighbor[0] for neighbor in (previous, following) if neighbor
-                    )
-                elif owners:
-                    (owner,) = owners
-                    attached_restrictions.setdefault(owner, []).append(sibling)
-                    if previous is not None and owner == previous[0]:
-                        previous_end = end
-                if previous is not None or following is not None:
-                    shared_restrictions.remove(sibling)
+    attached_restrictions = attach_platform_restrictions(
+        layout=layout,
+        local_waiver_branches=local_waiver_branches,
+        excluded_scopes=waiver_parents | document_waiver_scopes,
+        nonprocedures=supporting_headings | check_sections.keys(),
+        step_ends=step_ends,
+        shared_restrictions=shared_restrictions,
+        restriction_prose=restriction_prose,
+        incomplete_steps=incomplete_steps,
+    )
     waiver_scopes = _ancestor_scopes(exceptions, parents)
     shared_qualifications = shared_exceptions | shared_conditions
     qualifications = {}
@@ -335,16 +350,7 @@ def classify_headings(
         qualifications[parent] = tuple(inherited)
     scoped_qualifications = scoped_restrictions | exceptions | shared_conditions
     scope_owners = scoped_qualifications | failure_sections
-    for owner, spans in tuple(matched_checks.items()):
-        ancestor = parents.get(owner, -1)
-        while ancestor != -1:
-            if ancestor in scope_owners:
-                inherited_checks = matched_checks.setdefault(ancestor, {})
-                for first, last in spans.items():
-                    inherited_checks[first] = max(
-                        last, inherited_checks.get(first, first)
-                    )
-            ancestor = parents[ancestor]
+    _inherit_qualification_checks(matched_checks, scope_owners, parents)
     resolved_checks = resolve_check_spans(
         matched_checks,
         {-1} | scope_owners | ordinary_procedures,
@@ -367,23 +373,23 @@ def classify_headings(
     ordinary_topics = (children.keys() & headings.keys()) - structured_scopes
     preamble_checks = resolved_checks.get(-1, {})
     return HeadingTree(
-        ends,
-        children,
-        restrictive,
-        {
+        ends=ends,
+        children=children,
+        restrictive=restrictive,
+        qualification_checks={
             index: joined_spans(list(resolved_checks[index].items()))
             for index in scoped_qualifications & resolved_checks.keys()
         },
-        qualifications,
-        attached_restrictions,
-        file_wide_exceptions,
-        step_ends,
-        {
+        qualifications=qualifications,
+        attached_restrictions=attached_restrictions,
+        file_wide_exceptions=file_wide_exceptions,
+        step_ends=step_ends,
+        procedure_checks={
             index: joined_spans(list(resolved_checks[index].items()))
             for index in ordinary_procedures & resolved_checks.keys()
         },
-        dict(joined_spans(list(preamble_checks.items()))),
-        joined_spans(
+        preamble_checks=dict(joined_spans(list(preamble_checks.items()))),
+        preamble_check_spans=joined_spans(
             [
                 *preamble_checks.items(),
                 *(
@@ -393,19 +399,17 @@ def classify_headings(
                 ),
             ]
         ),
-        required_ends,
-        _named_step_qualifications(
-            children,
+        required_ends=required_ends,
+        step_qualifications=named_step_qualifications(
+            layout,
             named_exceptions,
-            headings,
             step_numbers,
             step_ends,
-            parents,
             wrapper_owners,
         ),
-        parents,
-        auxiliary,
-        ordinary_topics,
+        parents=parents,
+        auxiliary=auxiliary,
+        ordinary_topics=ordinary_topics,
     )
 
 
@@ -419,88 +423,6 @@ def _ancestor_scopes(headings: set[int], parents: dict[int, int]) -> set[int]:
                 break
             parent = parents[parent]
     return scopes
-
-
-def _named_step_qualifications(
-    children: dict[int, list[int]],
-    named_exceptions: dict[int, str],
-    headings: dict[int, Heading],
-    step_numbers: dict[int, str],
-    step_ends: dict[int, int],
-    parents: dict[int, int],
-    wrapper_owners: dict[int, dict[int, set[str]]],
-) -> dict[int, tuple[int, ...]]:
-    if not named_exceptions:
-        return {}
-    qualifications: dict[int, list[int]] = {}
-    owners: dict[int, int] = {}
-    run_numbers: dict[int, set[str]] = {}
-    steps_by_scope: dict[int, dict[str, list[int]]] = {}
-    for parent, siblings in children.items():
-        by_number = steps_by_scope.setdefault(parent, {})
-        run_start, run_end = -1, -1
-        for child in siblings:
-            if (number := step_numbers.get(child)) is None:
-                continue
-            if child >= run_end:
-                run_start, run_end = child, step_ends.get(child, child)
-            owners[child] = run_start
-            run_numbers.setdefault(run_start, set()).add(number)
-            by_number.setdefault(number, []).append(child)
-
-    nested_by_scope: dict[tuple[int, str], set[int]] = {}
-    for step in step_numbers:
-        owner = owners[step]
-        ancestor = parents[step]
-        while ancestor != -1:
-            outer_owner = owners.get(ancestor, ancestor)
-            if step < step_ends.get(outer_owner, ancestor):
-                owner = outer_owner
-            scope = parents[ancestor]
-            nested_by_scope.setdefault((scope, step_numbers[step]), set()).add(owner)
-            ancestor = scope
-
-    shared_title_bytes = 0
-    for parent, siblings in children.items():
-        for child in siblings:
-            if (number := named_exceptions.get(child)) is None:
-                continue
-            if matches := steps_by_scope[parent].get(number):
-                step = matches[max(0, bisect_right(matches, child) - 1)]
-                qualifications.setdefault(owners[step], []).append(child)
-                continue
-            scope = parent
-            while True:
-                if step_numbers.get(scope) == number:
-                    qualifications.setdefault(owners[scope], []).append(child)
-                    break
-                matching_runs = {
-                    run_owner
-                    for first, requesting in wrapper_owners.get(scope, {}).items()
-                    if (run_owner := owners.get(first)) is not None
-                    and (number in run_numbers[run_owner] or number in requesting)
-                }
-                if matching_runs:
-                    for run in matching_runs:
-                        qualifications.setdefault(run, []).append(child)
-                    break
-                local = steps_by_scope[scope].get(number)
-                nested = nested_by_scope.get((scope, number))
-                if local or nested:
-                    applicable = {owners[step] for step in local or ()}
-                    applicable.update(nested or ())
-                    if len(applicable) > 1:
-                        shared_title_bytes += len(headings[child].title.encode()) * len(
-                            applicable
-                        )
-                        check_expansion(shared_title_bytes, MAX_EXPANDED_SECTION_BYTES)
-                    for run in applicable:
-                        qualifications.setdefault(run, []).append(child)
-                    break
-                if scope == -1:
-                    break
-                scope = parents[scope]
-    return {step: tuple(sorted(entries)) for step, entries in qualifications.items()}
 
 
 def _parallel_restrictions(

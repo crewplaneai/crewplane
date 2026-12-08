@@ -9,13 +9,15 @@ from urllib.parse import urlsplit
 import pytest
 from markdown_it import MarkdownIt
 
-from crewplane.core.memory import check_requests, markdown
+from crewplane.core.memory import check_requests, markdown, section_materialization
 from crewplane.core.memory.check_matching import CheckReference
 from crewplane.core.memory.generated_evidence import (
     EVIDENCE_END,
     LESSON_END,
     LESSON_START,
 )
+from crewplane.core.memory.heading_tokens import procedure_tree, visible_heading
+from crewplane.core.memory.heading_tree import Heading
 from crewplane.core.memory.lexical import LexicalCorpus, lexically_relevant
 from crewplane.core.memory.markdown import (
     SectionBudgetExceeded,
@@ -31,6 +33,7 @@ from crewplane.core.memory.retrieval import (
     select_sections,
 )
 from crewplane.core.memory.scoring import TokenOmission
+from crewplane.core.memory.section_scope import lesson_spans
 from crewplane.core.memory.sections import (
     PreparedMemory,
     SectionBudget,
@@ -185,6 +188,111 @@ def test_markdown_link_mapping_still_rejects_escapes_in_link_syntax(markup):
         map_markdown_links(
             markup, lambda prefix, target: prefix.replace(target, "/new")
         )
+
+
+def test_markdown_link_mapping_preserves_callbacks_before_later_rejection():
+    document = (
+        '[first](a.md "Keep this title") <span style="background:url(icon.png)"></span>\r\n'
+        '\r\n[second](b.md "Untouched") [unresolved]\r\n\r\n[anchor]: fixed.md\r\n'
+    )
+    calls = []
+    structure = []
+
+    def unchanged_reference(target):
+        calls.append(("reference", target))
+        return True
+
+    def check_css(target):
+        calls.append(("css", target))
+
+    def replace(prefix, target):
+        calls.append(("link", prefix, target))
+        return prefix
+
+    with pytest.raises(ValueError, match="A possible reference depends on its source"):
+        map_markdown_links(
+            document,
+            replace,
+            reject_unresolved_references=True,
+            reference_unchanged=unchanged_reference,
+            check_css=check_css,
+            block_structure=structure,
+        )
+
+    assert calls == [
+        ("reference", "fixed.md"),
+        ("css", "icon.png"),
+        ("link", "](a.md", "a.md"),
+    ]
+    assert [block[0] for block in structure] == [
+        "paragraph_open",
+        "inline",
+        "paragraph_close",
+        "paragraph_open",
+        "inline",
+    ]
+
+
+@pytest.mark.parametrize("line_ending", ["\n", "\r\n", "\r"])
+def test_markdown_link_mapping_preserves_line_endings_and_titles(line_ending):
+    document = line_ending.join(
+        ('[first](a.md "Keep this title")', "", "[second](b.md 'Untouched')", "")
+    )
+
+    mapped = map_markdown_links(
+        document, lambda prefix, target: prefix.replace(target, f"./{target}")
+    )
+
+    assert mapped == document.replace("](a.md", "](./a.md").replace(
+        "](b.md", "](./b.md"
+    )
+
+
+def test_section_materialization_keeps_authored_references_and_rebased_delivery():
+    data = (
+        b"\r\n## Restart\r\n\r\nRead [Z][z] and [A][a].\r\n\r\n"
+        b"## Link notes\r\n\r\n[a]: guides/first.md\r\n[z]: guides/last.md\r\n"
+    )
+
+    restart, notes = section_markdown("topics/ops.md", data)
+
+    assert (restart.line, notes.line) == (2, 6)
+    assert restart.source_hash == notes.source_hash == hashlib.sha256(data).hexdigest()
+    assert restart.markdown == "## Restart\r\n\r\nRead [Z][z] and [A][a]."
+    assert restart.references == "[A]: <guides/first.md>\n[Z]: <guides/last.md>"
+    assert restart.delivery == (
+        "## Restart\n\nRead [Z](<topics/guides/last.md>) and [A](<topics/guides/first.md>)."
+    )
+
+
+def test_section_materialization_charges_authored_section_before_delivery(monkeypatch):
+    path = "topics/ops.md"
+    authored = "## Restart\r\n\r\nRead [Guide](guide.md)."
+    data = (authored + "\r\n").encode()
+    authored_cost = 256 + len(path.encode()) + len(authored.encode()) + len(b"Restart")
+    budget = SectionBudget(authored_cost)
+    limits = []
+    render = section_materialization.inline_evidence_links
+
+    def observe_render(path, text, references, remaining, destination=""):
+        limits.append(remaining)
+        return render(path, text, references, remaining, destination)
+
+    monkeypatch.setattr(
+        section_materialization, "inline_evidence_links", observe_render
+    )
+
+    with pytest.raises(SectionBudgetExceeded, match="preparation budget"):
+        section_markdown(path, data, budget)
+    assert budget.remaining == 0
+    assert limits == [0]
+
+    delivery = "## Restart\n\nRead [Guide](<topics/guide.md>)."
+    sufficient = SectionBudget(authored_cost + len(delivery.encode()))
+    (section,) = section_markdown(path, data, sufficient)
+    assert section.delivery == delivery
+    assert sufficient.remaining == 0
+    assert limits == [0, len(delivery.encode())]
 
 
 @pytest.mark.parametrize(
@@ -2231,6 +2339,82 @@ def test_nested_counted_list_requires_both_lists_to_be_complete(
         assert "Confirm the queue." in result.rendered
 
 
+@pytest.mark.parametrize("preceding_list", ["", "   - Inform the operator.\n\n"])
+def test_parent_check_request_cannot_be_reused_by_second_nested_list(preceding_list):
+    result = _restart_recall(
+        "## Restart\n\nCall queueRestart and run the following two checks.\n\n"
+        "1. Validate the lease using the following check.\n\n"
+        + preceding_list
+        + "   1. Confirm its owner.\n"
+        "2. Verify queue capacity.\n"
+    )
+
+    assert bool(result.selected) is (not preceding_list)
+
+
+def test_visible_heading_preserves_text_and_normalizes_inline_breaks():
+    blocks = MarkdownIt("commonmark", {"html": True}).parse(
+        "Verify *the* `queue`\nnow  \nagain<BR />today<!-- hidden -->."
+    )
+    (inline,) = (token for token in blocks if token.type == "inline")
+
+    assert visible_heading(inline) == "Verify the queue now again today."
+
+
+@pytest.mark.parametrize(
+    ("raw_title", "normalized", "instruction"),
+    [
+        ("**Step 2** (of 4)", "step 2 (of 4)", False),
+        ("**Step 2** (of 4): do `work`", "step 2 (of 4): do work", True),
+    ],
+)
+def test_heading_keeps_raw_title_and_classifies_visible_step_text(
+    raw_title, normalized, instruction
+):
+    blocks = MarkdownIt("commonmark").parse(f"# {raw_title}\n")
+    (inline,) = (token for token in blocks if token.type == "inline")
+
+    heading = Heading.from_inline(1, 1, inline, visible_heading(inline), False)
+
+    assert heading.title == raw_title
+    assert heading.normalized_title == normalized
+    assert heading.step == "2"
+    assert heading.has_step_instruction is instruction
+
+
+def test_named_step_exceptions_keep_sibling_ownership_and_source_order():
+    document = (
+        "## Restart procedure\n\n"
+        "### Step 2: First\n\nRecord the lease.\n\n"
+        "### Exceptions for Step 2\n\nNever restart production.\n\n"
+        "### Step 4: Another\n\nValidate the queue.\n\n"
+        "#### Step 2: Nested\n\nInspect current ownership.\n\n"
+        "### Exceptions for Step 2\n\nDo not skip the second audit.\n"
+    )
+    blocks = MarkdownIt("commonmark").parse(document)
+
+    _, tree, _ = procedure_tree(blocks, document.splitlines(keepends=True), [], None)
+
+    assert tree.step_qualifications == {2: (6, 18)}
+
+
+def test_procedure_tree_orders_managed_and_authored_requests_by_source_line():
+    document = (
+        "## Step 1\n\nRun Check 1 below.\n\n"
+        f"{LESSON_START}\n\n### Step 2\n\nRun Check 2 below.\n\n{LESSON_END}\n\n"
+        "## Step 3\n\nRun Check 3 below."
+    )
+    blocks = MarkdownIt("commonmark", {"html": True}).parse(document)
+
+    headings, tree, required = procedure_tree(
+        blocks, document.splitlines(keepends=True), list(lesson_spans(blocks)), None
+    )
+
+    assert tuple(headings) == (0, 12)
+    assert tree.required_ends == {12: None}
+    assert required == [(0, None), (6, None), (12, None)]
+
+
 def test_labeled_items_cannot_fill_a_different_lists_count():
     result = _restart_recall(
         "## Restart\n\nCall queueRestart and run the following two checks.\n\n"
@@ -3051,6 +3235,39 @@ def test_unfinished_attached_enumeration_remains_incomplete(names, define_second
     )
 
     assert "Call queueRestart." not in result.rendered
+
+
+@pytest.mark.parametrize(
+    ("prose", "names", "ambiguous"),
+    [
+        (
+            "Run the following checks: Checks 1 and 2, in that order "
+            "Check 3, before Check 4 through 5.",
+            ("1", "2", "3"),
+            True,
+        ),
+        (
+            "Run the following checks: Check 1 before running the following checks: Check 2.",
+            ("1", "2"),
+            False,
+        ),
+    ],
+)
+def test_attachment_preserves_parsed_names_and_bounds(prose, names, ambiguous):
+    reference = check_requests.following_check_reference(prose, 17)
+
+    assert reference is not None
+    assert tuple(reference.numbers.items()) == tuple((name, 17) for name in names)
+    assert reference.ambiguous is ambiguous
+
+
+def test_inner_count_takes_priority_over_leading_back_reference():
+    prose = "BOTH following THREE checks."
+    reference = check_requests.following_check_reference(prose, 17)
+    scope = check_requests.counted_request_scope(prose)
+
+    assert reference is not None and reference.counts == {17: 3}
+    assert scope is not None and not scope.refers_back
 
 
 @pytest.mark.parametrize("ending", ["then Check 2", "then repeat Checks 1 and 2"])

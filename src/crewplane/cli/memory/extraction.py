@@ -33,6 +33,11 @@ from crewplane.version import SCHEMA_VERSION
 
 from .extraction_verification import verified_extraction_output
 
+_UNCONFIRMED_CLEANUP_MESSAGE = (
+    "Memory extraction cleanup or execution-lock release is unconfirmed; "
+    "parent manifest is unchanged."
+)
+
 
 class ExtractionCleanupError(RuntimeError):
     """The extractor did not confirm required cleanup or execution-lock release."""
@@ -40,6 +45,8 @@ class ExtractionCleanupError(RuntimeError):
 
 @dataclass(frozen=True)
 class ExtractionResult:
+    """A validated document or a failure reason, with a child key if known."""
+
     document: CandidateDocument | None = None
     reason: str = ""
     child_key: str | None = None
@@ -106,7 +113,12 @@ async def execute_extraction(
     extractor: str,
     memory_context: str,
 ) -> ExtractionResult:
-    """Run the isolated child and validate its terminal evidence under the attempt lock."""
+    """Run the isolated child while the caller holds the extraction-attempt lock.
+
+    Return validated candidates or a reason for ordinary provider failure,
+    timeout, or invalid output. Cancellation, unconfirmed cleanup, and
+    other errors outside those outcomes propagate.
+    """
     if parent.stages_dir is None:
         raise ValueError("Parent artifacts are required for extraction.")
     source = await _complete_extraction_io(partial(extraction_source, extractor))
@@ -121,22 +133,9 @@ async def execute_extraction(
     except asyncio.CancelledError as exc:
         return await _finalize_failed_extraction(packet, locations, attempt, exc)
     try:
-        async with asyncio.timeout(config.settings.memory.extraction_timeout_seconds):
-            child = await execute_workflow_run(
-                extraction_config(config),
-                source,
-                force=True,
-                no_live=True,
-                console=Console(quiet=True),
-                project_root=parent.project_root,
-                state_dir=parent.state_dir,
-                runtime_variables={
-                    "memory_evidence": packet.model_dump_json(indent=2),
-                    "memory_context": memory_context,
-                },
-                defer_terminal_failure=True,
-                artifact_locations=locations,
-            )
+        child = await _run_extraction_child(
+            config, source, parent, packet, memory_context, locations
+        )
     except (Exception, asyncio.CancelledError) as exc:
         return await _finalize_failed_extraction(packet, locations, attempt, exc)
     receipt = await _record_child_completion(packet, locations, child, attempt)
@@ -144,9 +143,44 @@ async def execute_extraction(
         return ExtractionResult(
             reason="provider_failure", child_key=receipt.extraction_run_key
         )
+    return await _validate_extraction_result(parent.state_dir, receipt, packet, attempt)
+
+
+async def _run_extraction_child(
+    config: Config,
+    source: PreflightWorkflowSource,
+    parent: CompletedRun,
+    packet: EvidencePacket,
+    memory_context: str,
+    locations: RunArtifactLocations,
+) -> CompletedRun:
+    async with asyncio.timeout(config.settings.memory.extraction_timeout_seconds):
+        return await execute_workflow_run(
+            extraction_config(config),
+            source,
+            force=True,
+            no_live=True,
+            console=Console(quiet=True),
+            project_root=parent.project_root,
+            state_dir=parent.state_dir,
+            runtime_variables={
+                "memory_evidence": packet.model_dump_json(indent=2),
+                "memory_context": memory_context,
+            },
+            defer_terminal_failure=True,
+            artifact_locations=locations,
+        )
+
+
+async def _validate_extraction_result(
+    state_dir: Path,
+    receipt: ExtractionReceipt,
+    packet: EvidencePacket,
+    attempt: ExtractionAttempt,
+) -> ExtractionResult:
     try:
         markdown = await _complete_extraction_io(
-            partial(retained_extraction_result, parent.state_dir, receipt, packet)
+            partial(retained_extraction_result, state_dir, receipt, packet)
         )
         document = parse_candidates(markdown)
         _validate_candidate_evidence(document, packet)
@@ -191,9 +225,7 @@ async def _finalize_failed_extraction(
         await _save_receipt(attempt, receipt)
     finally:
         if locations.lock_released is False or locations.cleanup_confirmed is False:
-            raise ExtractionCleanupError(
-                "Memory extraction cleanup or execution-lock release is unconfirmed; parent manifest is unchanged."
-            ) from exc
+            raise ExtractionCleanupError(_UNCONFIRMED_CLEANUP_MESSAGE) from exc
         if cleanup is not None or isinstance(
             exc, (asyncio.CancelledError, WorkflowCancelledByUser)
         ):
@@ -227,9 +259,7 @@ async def _record_child_completion(
         await _save_receipt(attempt, receipt)
     finally:
         if not child.cleanup_confirmed or not child.lock_released:
-            raise ExtractionCleanupError(
-                "Memory extraction cleanup or execution-lock release is unconfirmed; parent manifest is unchanged."
-            )
+            raise ExtractionCleanupError(_UNCONFIRMED_CLEANUP_MESSAGE)
     return receipt
 
 

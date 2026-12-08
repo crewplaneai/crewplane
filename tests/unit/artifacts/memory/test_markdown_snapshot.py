@@ -1,3 +1,6 @@
+import errno
+import os
+
 import pytest
 
 from crewplane.artifacts.memory import snapshot
@@ -95,6 +98,111 @@ def test_protected_case_aliases_share_the_source_byte_budget(tmp_path, monkeypat
     assert files["queues.md"] == files["Queues.md"]
     assert files["Queues.md"].path == "Queues.md"
     assert files["Queues.md"].data == data
+
+
+@pytest.mark.race
+def test_partial_reads_charge_only_confirmed_new_files(tmp_path, monkeypatch):
+    memory = initialize_directory(tmp_path).parent
+    for name in ("changing.md", "kept.md", "next.md"):
+        (memory / name).write_bytes(b"four")
+    captured = snapshot.capture_snapshot(tmp_path)
+    read = snapshot.read_contained_bytes
+    reads = []
+
+    def edit_after_read(project, path, budget):
+        data = read(project, path, budget)
+        reads.append((path, budget))
+        if path == f"{MEMORY_ROOT}/changing.md":
+            (memory / "changing.md").write_bytes(b"changed during inspection")
+        return data
+
+    monkeypatch.setattr(snapshot, "read_contained_bytes", edit_after_read)
+    monkeypatch.setattr(snapshot, "SOURCE_LIMIT", 8)
+
+    files = snapshot.read_source_files(
+        tmp_path,
+        captured.checkout,
+        captured.directory,
+        ("missing.md", "summary.md", "changing.md", "kept.md", "kept.md", "next.md"),
+    )
+
+    expected = {file.path: file for file in captured.files}
+    assert list(files.items()) == [
+        ("missing.md", None),
+        ("kept.md", expected["kept.md"]),
+        ("next.md", expected["next.md"]),
+    ]
+    assert reads == [
+        (f"{MEMORY_ROOT}/changing.md", 8),
+        (f"{MEMORY_ROOT}/kept.md", 8),
+        (f"{MEMORY_ROOT}/next.md", 4),
+    ]
+
+
+def test_checkout_identity_distinguishes_non_git_unborn_branch_and_detached(
+    tmp_path, isolated_git
+):
+    project = tmp_path / "project"
+    project.mkdir()
+    original_identity = snapshot.checkout_identity(project)
+    (tmp_path / ".git").mkdir()
+    assert snapshot.checkout_identity(project) == original_identity
+
+    marker = project / ".git"
+    marker.write_bytes(b"gitdir: missing\n")
+    with pytest.raises(snapshot.SourceUnavailable, match="Git checkout identity"):
+        snapshot.checkout_identity(project)
+    marker.unlink()
+
+    isolated_git.run_text(tmp_path, "init", "--initial-branch=memory")
+    git_dir = isolated_git.run_text(tmp_path, "rev-parse", "--absolute-git-dir")
+    assert snapshot.checkout_identity(project) == (
+        git_dir,
+        "refs/heads/memory",
+        "unborn",
+    )
+
+    isolated_git.run_text(tmp_path, "commit", "--allow-empty", "-m", "Baseline")
+    commit = isolated_git.run_text(tmp_path, "rev-parse", "HEAD")
+    assert snapshot.checkout_identity(project) == (git_dir, "refs/heads/memory", commit)
+    isolated_git.run_text(tmp_path, "checkout", "--detach")
+    assert snapshot.checkout_identity(project) == (git_dir, "detached", commit)
+
+
+def test_expired_capture_deadline_does_not_start_capture(tmp_path, monkeypatch):
+    def unexpected_capture(*args):
+        pytest.fail(f"Capture started after its deadline: {args!r}")
+
+    monkeypatch.setattr(snapshot, "_capture", unexpected_capture)
+
+    with pytest.raises(TimeoutError, match="Whole memory compilation deadline"):
+        snapshot.capture_snapshot(tmp_path, deadline=float("-inf"))
+
+
+def test_failed_inventory_closes_its_walk_with_the_traceback_retained(
+    tmp_path, monkeypatch
+):
+    path = initialize_directory(tmp_path)
+    timeout = TimeoutError("inventory deadline")
+    walk_fds = []
+
+    def expire_after_directory(items, deadline):
+        assert deadline == 1.0
+        _, _, _, walking_fd = next(iter(items))
+        walk_fds.append(walking_fd)
+        raise timeout
+
+    monkeypatch.setattr(snapshot, "within_compilation_deadline", expire_after_directory)
+
+    with snapshot.memory_directory(tmp_path) as caller_fd:
+        with pytest.raises(TimeoutError) as failure:
+            snapshot._inventory(caller_fd, 1.0)
+        assert failure.value is timeout
+        assert os.fstat(caller_fd).st_ino == path.parent.stat().st_ino
+        (walking_fd,) = walk_fds
+        with pytest.raises(OSError) as closed:
+            os.fstat(walking_fd)
+        assert closed.value.errno == errno.EBADF
 
 
 def test_prepare_writable_and_read_only_track_current_markdown(tmp_path):

@@ -1,8 +1,7 @@
-"""Concrete offline BGE numerical worker, launched only by CLI preflight."""
+"""Offline BGE numerical worker for preflight scoring and setup verification."""
 
 from __future__ import annotations
 
-import base64
 import importlib
 import importlib.metadata
 import json
@@ -22,9 +21,9 @@ from crewplane.artifacts.memory.scoring_assets import (
     validate_onnx_graphs,
 )
 from crewplane.cli.memory.scorer_attention import bounded_attention_model
+from crewplane.cli.memory.scorer_dense import prepare_dense_corpus, rank_dense_facets
 from crewplane.core.memory.policy import SCORING_BATCH_SIZE
 from crewplane.core.memory.scoring import (
-    DenseRanking,
     DenseRequest,
     DenseResult,
     NumericalDiagnostics,
@@ -33,15 +32,19 @@ from crewplane.core.memory.scoring import (
     RerankPair,
     RerankRequest,
     RerankResult,
-    ScoredCandidate,
     ScoringText,
     TokenOmission,
 )
 
 TOKEN_LIMIT = 8192
+EMBEDDING_WIDTH = 1024
+FLOAT32_BYTES = 4
+DENSE_WORKING_COPIES = 3
+DENSE_MEMORY_DIVISOR = 4
 
 
 def limit_address_space(memory_bytes: int) -> None:
+    """Set both process address-space limits without raising an inherited limit."""
     resource = importlib.import_module("resource")
     limit = memory_bytes
     for inherited in resource.getrlimit(resource.RLIMIT_AS):
@@ -53,6 +56,7 @@ def limit_address_space(memory_bytes: int) -> None:
 def load_numerical_runtime(
     request: DenseRequest | RerankRequest, memory_bytes: int
 ) -> tuple[Any, Any, Any, NumericalEnvironment]:
+    """Apply the process limit and check versions before importing numerical packages."""
     limit_address_space(memory_bytes)
     versions: dict[str, str] = {}
     for package in ("onnxruntime", "numpy", "tokenizers", "onnx"):
@@ -87,6 +91,7 @@ def load_numerical_runtime(
 def load_scoring_session(
     root: Path, phase: str, ort: Any, tokenizers: Any
 ) -> tuple[Any, Any]:
+    """Load an unpadded, untruncated tokenizer and a CPU-only session."""
     tokenizer = tokenizers.Tokenizer.from_file(str(root / phase / "tokenizer.json"))
     tokenizer.no_truncation()
     tokenizer.no_padding()
@@ -110,6 +115,7 @@ def load_scoring_session(
 
 
 def session_model_source(root: Path, phase: str, options: Any) -> str | bytes:
+    """Select the model source and configure external weights for rewritten graphs."""
     path = f"{phase}/model.onnx"
     source = bounded_attention_model(read_contained_bytes(root, path, 32 * 1024**2))
     if source is None:
@@ -142,6 +148,7 @@ def _token_batches[T](
 def tokenize_batch(
     texts: list[str] | list[tuple[str, str]], tokenizer: Any, numpy: Any
 ) -> dict[str, Any]:
+    """Tokenize one padded batch, then reset padding even if encoding fails."""
     tokenizer.enable_padding(direction="right", pad_id=1, pad_token="<pad>")
     try:
         encodings = tokenizer.encode_batch(texts, add_special_tokens=True)
@@ -179,6 +186,44 @@ def _diagnostics(
     )
 
 
+def _admit_inputs[T](
+    counted: Iterable[tuple[T, str, int]],
+) -> tuple[list[tuple[T, int]], tuple[TokenOmission, ...]]:
+    accepted: list[tuple[T, int]] = []
+    omissions: list[TokenOmission] = []
+    for item, input_id, count in counted:
+        if count > TOKEN_LIMIT:
+            omissions.append(TokenOmission(input_id=input_id, observed_tokens=count))
+        else:
+            accepted.append((item, count))
+    return accepted, tuple(omissions)
+
+
+def _encode_normalized_batch(
+    batch: list[ScoringText], tokenizer: Any, model: Any, numpy: Any
+) -> Any:
+    """Return normalized CLS rows without retaining the full hidden-state batch."""
+    tokens = tokenize_batch([item.text for item in batch], tokenizer, numpy)
+    outputs = model.run(["token_embeddings"], tokens)
+    if len(outputs) != 1:
+        raise ValueError("Encoder returned an incorrect output count.")
+    hidden = outputs[0]
+    if (
+        hidden.shape != (len(batch), tokens["input_ids"].shape[1], EMBEDDING_WIDTH)
+        or hidden.dtype != numpy.float32
+    ):
+        raise ValueError("Encoder returned invalid dimensions or precision.")
+    embedding = hidden[:, 0, :]
+    norms = numpy.linalg.norm(embedding, axis=1, keepdims=True)
+    if (
+        not bool(numpy.isfinite(embedding).all())
+        or not bool(numpy.isfinite(norms).all())
+        or bool((norms <= 0).any())
+    ):
+        raise ValueError("Encoder returned non-finite embeddings or zero norms.")
+    return embedding / norms
+
+
 def _encode(
     items: tuple[ScoringText, ...],
     tokenizer: Any,
@@ -186,53 +231,38 @@ def _encode(
     numpy: Any,
     batch_size: int,
 ) -> tuple[tuple[str, ...], Any, tuple[TokenOmission, ...]]:
-    accepted: list[tuple[ScoringText, int]] = []
-    omissions: list[TokenOmission] = []
     tokenizer.no_padding()
-    for item in items:
-        count = len(tokenizer.encode(item.text, add_special_tokens=True).ids)
-        if count > TOKEN_LIMIT:
-            omissions.append(
-                TokenOmission(input_id=item.input_id, observed_tokens=count)
-            )
-        else:
-            accepted.append((item, count))
+    accepted, omissions = _admit_inputs(
+        (
+            item,
+            item.input_id,
+            len(tokenizer.encode(item.text, add_special_tokens=True).ids),
+        )
+        for item in items
+    )
     batches = []
     for batch in _token_batches(accepted, batch_size):
-        tokens = tokenize_batch([item.text for item in batch], tokenizer, numpy)
-        outputs = model.run(["token_embeddings"], tokens)
-        if len(outputs) != 1:
-            raise ValueError("Encoder returned an incorrect output count.")
-        hidden = outputs[0]
-        if (
-            hidden.shape != (len(batch), tokens["input_ids"].shape[1], 1024)
-            or hidden.dtype != numpy.float32
-        ):
-            raise ValueError("Encoder returned invalid dimensions or precision.")
-        embedding = hidden[:, 0, :]
-        norms = numpy.linalg.norm(embedding, axis=1, keepdims=True)
-        if (
-            not bool(numpy.isfinite(embedding).all())
-            or not bool(numpy.isfinite(norms).all())
-            or bool((norms <= 0).any())
-        ):
-            raise ValueError("Encoder returned non-finite embeddings or zero norms.")
-        batches.append(embedding / norms)
-        # Retain only normalized CLS rows, not the full previous hidden-state batch.
-        del outputs, hidden, embedding, norms, tokens
+        batches.append(_encode_normalized_batch(batch, tokenizer, model, numpy))
     matrix = (
         numpy.concatenate(batches, axis=0)
         if batches
-        else numpy.empty((0, 1024), dtype=numpy.float32)
+        else numpy.empty((0, EMBEDDING_WIDTH), dtype=numpy.float32)
     )
-    return tuple(item.input_id for item, _ in accepted), matrix, tuple(omissions)
+    return tuple(item.input_id for item, _ in accepted), matrix, omissions
 
 
 def dense(
     request: DenseRequest, root: Path, batch_size: int, memory_bytes: int
 ) -> DenseResult:
+    """Encode and rank dense inputs, returning omissions and optional fresh vectors."""
     start = time.monotonic()
-    if (len(request.windows) + len(request.facets)) * 1024 * 4 * 3 > memory_bytes // 4:
+    inventory_bytes = (
+        (len(request.windows) + len(request.facets))
+        * EMBEDDING_WIDTH
+        * FLOAT32_BYTES
+        * DENSE_WORKING_COPIES
+    )
+    if inventory_bytes > memory_bytes // DENSE_MEMORY_DIVISOR:
         raise ValueError("Dense embedding inventory exceeds bounded working memory.")
     ort, numpy, tokenizers, environment = load_numerical_runtime(request, memory_bytes)
     tokenizer, model = load_scoring_session(root, "encoder", ort, tokenizers)
@@ -241,62 +271,22 @@ def dense(
     window_ids, windows, window_omissions = _encode(
         request.windows, tokenizer, model, numpy, batch_size
     )
-    from crewplane.core.memory.models import digest_payload
-    from crewplane.core.memory.scoring import SectionVector
-
-    model_id = digest_payload(request.identity.model_dump())
-    encoded = (
-        tuple(
-            SectionVector(
-                input_id=key,
-                model=model_id,
-                data=base64.b64encode(row.astype("<f4", copy=False).tobytes()).decode(
-                    "ascii"
-                ),
-            )
-            for key, row in zip(window_ids, windows, strict=True)
-        )
-        if request.return_vectors
-        else ()
+    window_ids, windows, encoded = prepare_dense_corpus(
+        request, window_ids, windows, numpy
     )
-    if request.reuse:
-        windows = numpy.concatenate(
-            (
-                windows,
-                numpy.stack(
-                    [
-                        numpy.frombuffer(item.bytes_value(), dtype="<f4")
-                        for item in request.reuse
-                    ]
-                ),
-            )
-        )
-        window_ids += tuple(item.input_id for item in request.reuse)
     corpus_time = time.monotonic() - before
     before = time.monotonic()
     facet_ids, facets, facet_omissions = _encode(
         request.facets, tokenizer, model, numpy, batch_size
     )
-    rankings = []
-    for facet_id, vector in zip(facet_ids, facets, strict=True):
-        scores = (windows @ vector).tolist()
-        candidates = sorted(
-            (
-                ScoredCandidate(window_id=window_id, score=score)
-                for window_id, score in zip(window_ids, scores, strict=True)
-            ),
-            key=lambda item: (-item.score, item.window_id),
-        )
-        rankings.append(
-            DenseRanking(facet_id=facet_id, candidates=tuple(candidates[:64]))
-        )
+    rankings = rank_dense_facets(window_ids, windows, facet_ids, facets)
     return DenseResult(
         input_digest=request.input_digest,
         identity=request.identity,
         environment=environment,
         prepared_windows=window_ids,
         encoded=encoded,
-        rankings=tuple(rankings),
+        rankings=rankings,
         window_omissions=window_omissions,
         facet_omissions=facet_omissions,
         diagnostics=_diagnostics(
@@ -305,51 +295,61 @@ def dense(
     )
 
 
+def _decode_pair_scores(
+    batch: list[RerankPair], outputs: list[Any], numpy: Any
+) -> Iterator[PairScore]:
+    """Validate one logits batch and pair its scores with IDs in input order."""
+    if len(outputs) != 1:
+        raise ValueError("Reranker returned an incorrect output count.")
+    logits = outputs[0]
+    if logits.shape != (len(batch), 1) or logits.dtype != numpy.float32:
+        raise ValueError("Reranker must return exactly one float32 logit per pair.")
+    if not bool(numpy.isfinite(logits).all()):
+        raise ValueError("Reranker returned non-finite logits.")
+    return (
+        PairScore(pair_id=pair.pair_id, score=float(score))
+        for pair, score in zip(batch, logits[:, 0].tolist(), strict=True)
+    )
+
+
 def rerank(
     request: RerankRequest, root: Path, batch_size: int, memory_bytes: int
 ) -> RerankResult:
+    """Score admitted full pairs in request order under the process memory limit."""
     start = time.monotonic()
     ort, numpy, tokenizers, environment = load_numerical_runtime(request, memory_bytes)
     tokenizer, model = load_scoring_session(root, "reranker", ort, tokenizers)
     startup = time.monotonic() - start
     before = time.monotonic()
     scores: list[PairScore] = []
-    omissions: list[TokenOmission] = []
-    accepted: list[tuple[RerankPair, int]] = []
-    for pair in request.pairs:
-        count = len(
-            tokenizer.encode(pair.query, pair.passage, add_special_tokens=True).ids
+    accepted, omissions = _admit_inputs(
+        (
+            pair,
+            pair.pair_id,
+            len(
+                tokenizer.encode(pair.query, pair.passage, add_special_tokens=True).ids
+            ),
         )
-        if count > TOKEN_LIMIT:
-            omissions.append(
-                TokenOmission(input_id=pair.pair_id, observed_tokens=count)
-            )
-        else:
-            accepted.append((pair, count))
+        for pair in request.pairs
+    )
     for batch in _token_batches(accepted, batch_size):
         tokens = tokenize_batch(
             [(pair.query, pair.passage) for pair in batch], tokenizer, numpy
         )
         outputs = model.run(["logits"], tokens)
-        if len(outputs) != 1:
-            raise ValueError("Reranker returned an incorrect output count.")
-        logits = outputs[0]
-        if logits.shape != (len(batch), 1) or logits.dtype != numpy.float32:
-            raise ValueError("Reranker must return exactly one float32 logit per pair.")
-        if not bool(numpy.isfinite(logits).all()):
-            raise ValueError("Reranker returned non-finite logits.")
-        scores.extend(
-            PairScore(pair_id=pair.pair_id, score=float(score))
-            for pair, score in zip(batch, logits[:, 0].tolist(), strict=True)
-        )
+        scores.extend(_decode_pair_scores(batch, outputs, numpy))
     return RerankResult(
         input_digest=request.input_digest,
         identity=request.identity,
         environment=environment,
         scores=tuple(scores),
-        omissions=tuple(omissions),
+        omissions=omissions,
         diagnostics=_diagnostics(start, startup, rerank=time.monotonic() - before),
     )
+
+
+def _canonical_package_name(name: str) -> str:
+    return re.sub(r"[-_.]+", "-", name.lower())
 
 
 def _verify_runtime_lock(runtime: RuntimeLock) -> None:
@@ -361,13 +361,11 @@ def _verify_runtime_lock(runtime: RuntimeLock) -> None:
     if actual_platform != (runtime.system, runtime.machine, runtime.python_version):
         raise ValueError("Managed runtime platform or Python version mismatch.")
     versions = {
-        re.sub(
-            r"[-_.]+", "-", distribution.metadata["Name"].lower()
-        ): distribution.version
+        _canonical_package_name(distribution.metadata["Name"]): distribution.version
         for distribution in importlib.metadata.distributions()
     }
     expected = {
-        re.sub(r"[-_.]+", "-", package.name): package.version
+        _canonical_package_name(package.name): package.version
         for package in runtime.packages
     }
     if versions != expected:
@@ -382,7 +380,7 @@ def _verify_runtime_lock(runtime: RuntimeLock) -> None:
                 {"extra": ""}
             ):
                 continue
-            name = re.sub(r"[-_.]+", "-", requirement.name.lower())
+            name = _canonical_package_name(requirement.name)
             if (
                 requirement.url
                 or name not in versions
@@ -427,6 +425,7 @@ def verify(assets: PreparedAssets, runtime: RuntimeLock, memory_bytes: int) -> N
 
 
 def main() -> int:
+    """Validate a local worker request and write its result to stdout on success."""
     if len(sys.argv) != 4:
         raise ValueError(
             "The local numerical worker requires its memory limit, request and prepared asset directory."

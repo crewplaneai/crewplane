@@ -1,8 +1,12 @@
+from collections.abc import Iterator
 from pathlib import Path
+from threading import Event
 
 import pytest
 from pydantic import ValidationError
 
+from crewplane.architecture import safe_file_reads
+from crewplane.artifacts.memory import scoring_assets
 from crewplane.artifacts.memory.scoring_assets import (
     AssetFile,
     copy_prepared_assets,
@@ -68,6 +72,30 @@ def test_asset_copy_observes_compilation_deadline(tmp_path: Path):
         copy_prepared_assets(prepared, tmp_path / "copy", 0)
 
 
+@pytest.mark.race
+def test_asset_copy_cancellation_keeps_only_chunks_written_before_stop(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    prepared = prepare_assets(write_scoring_assets(tmp_path / "source"))
+    stop = Event()
+    monkeypatch.setattr(safe_file_reads, "_MAX_READ_CHUNK_BYTES", 1)
+
+    def cancel_after_first_chunk(descriptor: int) -> Iterator[bytes]:
+        chunks = safe_file_reads.bounded_file_chunks(descriptor)
+        yield next(chunks)
+        stop.set()
+        yield from chunks
+
+    monkeypatch.setattr(scoring_assets, "bounded_file_chunks", cancel_after_first_chunk)
+    target = tmp_path / "copy"
+    with pytest.raises(InterruptedError, match="copy cancelled"):
+        copy_prepared_assets(prepared, target, stop=stop)
+
+    first, second, *_ = prepared.manifest.files
+    assert (target / first.path).read_bytes() == b"{"
+    assert not (target / second.path).exists()
+
+
 def test_initial_preparation_observes_compilation_deadline(tmp_path):
     manifest = write_scoring_assets(tmp_path / "assets")
     with pytest.raises(TimeoutError, match="deadline"):
@@ -124,6 +152,39 @@ def rewrite_asset(manifest, path, content):
             asset.update(size=len(data), sha256=hashlib.sha256(data).hexdigest())
     payload["identity"]["assets_digest"] = digest_payload(payload["files"])
     manifest.write_bytes(json.dumps(payload).encode())
+
+
+def test_copy_accepts_all_forms_of_pinned_configuration_references(tmp_path: Path):
+    manifest = write_scoring_assets(tmp_path / "source")
+    path = "encoder/config.json"
+    rewrite_asset(
+        manifest,
+        path,
+        {
+            "weight_map": {"weights": "model.onnx_data"},
+            "tokenizer_file": "tokenizer.json",
+            "merges_file": None,
+            "configuration_files": ["special_tokens_map.json"],
+        },
+    )
+    target = tmp_path / "copy"
+    copy_prepared_assets(prepare_assets(manifest, verify_contents=False), target)
+    assert (target / path).read_bytes() == (manifest.parent / path).read_bytes()
+
+
+def test_configuration_checks_collection_shape_before_individual_references(
+    tmp_path: Path,
+):
+    manifest = write_scoring_assets(tmp_path)
+    rewrite_asset(
+        manifest,
+        "encoder/config.json",
+        {"tokenizer_file": 7, "configuration_files": {}},
+    )
+    with pytest.raises(
+        ValueError, match="Configuration file references must be a list"
+    ):
+        prepare_assets(manifest)
 
 
 @pytest.mark.parametrize("nested", [False, True])

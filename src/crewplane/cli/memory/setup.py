@@ -5,6 +5,7 @@ from __future__ import annotations
 import sys
 import time
 from dataclasses import replace
+from functools import partial
 from os.path import expanduser
 from pathlib import Path
 from urllib.parse import urlsplit
@@ -27,8 +28,9 @@ from crewplane.artifacts.memory.asset_profile import (
     resolve_release_profile,
 )
 from crewplane.artifacts.memory.index import prepare_memory
+from crewplane.artifacts.memory.io import complete_memory_io
 from crewplane.artifacts.memory.runtime_integrity import verify_managed_runtime
-from crewplane.artifacts.memory.scoring_assets import prepare_assets
+from crewplane.artifacts.memory.scoring_assets import PreparedAssets, prepare_assets
 from crewplane.artifacts.memory.snapshot import capture_snapshot
 from crewplane.core.memory.project import project_memory_enabled
 from crewplane.core.workspace.cache import paths_overlap
@@ -41,6 +43,7 @@ from .setup_project import initialize_directory
 
 
 def interactive(console: Console) -> bool:
+    """Return whether stdin is a TTY and the output console is a terminal."""
     return sys.stdin.isatty() and console.is_terminal
 
 
@@ -51,16 +54,7 @@ async def initialize_memory(
     root: Path, console: Console, yes: bool = False, from_dir: Path | None = None
 ) -> None:
     """Enable Markdown immediately. Preparing optional assets requires consent."""
-    path = initialize_directory(root)
-    snapshot = capture_snapshot(root)
-    prepare_memory(snapshot, False)
-    file_count = len(snapshot.files)
-    file_label = "Markdown file" if file_count == 1 else "Markdown files"
-    print_literal(
-        console,
-        f"Project memory ready at {path.relative_to(root)} ({file_count} {file_label}).\n"
-        "Crewplane can now save lessons from runs and recall them by keyword.",
-    )
+    _initialize_markdown(root, console)
     requested = yes or from_dir is not None
     can_prompt = interactive(console)
     deadline = time.monotonic() + SETUP_TIMEOUT_SECONDS
@@ -92,32 +86,46 @@ async def initialize_memory(
             )
             return
         _print_proposal(console, profile, runtime, cache, from_dir)
-        if not yes:
-            if not can_prompt:
-                raise ValueError(
-                    "Memory init needs consent. Use --yes in noninteractive use."
-                )
-            console.print()
-            try:
-                consent = typer.confirm(
-                    "Download models for retrieval evaluation?"
-                    if from_dir is None
-                    else "Install retrieval evaluation assets from this offline bundle?",
-                    default=False,
-                    prompt_suffix=" ",
-                )
-            except (EOFError, typer.Abort):
-                consent = False
-            if not consent:
-                print_literal(
-                    console,
-                    "Optional setup declined. Using keyword search.",
-                )
-                return
+        if not yes and not _confirm_installation(console, from_dir, can_prompt):
+            return
         deadline = time.monotonic() + SETUP_TIMEOUT_SECONDS
         await _ensure_installation(profile, cache, from_dir, deadline)
     await reclaim_unused_generations(profile, cache, deadline)
     print_literal(console, "Numerical evaluation assets are ready.")
+
+
+def _initialize_markdown(root: Path, console: Console) -> None:
+    path = initialize_directory(root)
+    snapshot = capture_snapshot(root)
+    prepare_memory(snapshot, False)
+    file_count = len(snapshot.files)
+    file_label = "Markdown file" if file_count == 1 else "Markdown files"
+    print_literal(
+        console,
+        f"Project memory ready at {path.relative_to(root)} ({file_count} {file_label}).\n"
+        "Crewplane can now save lessons from runs and recall them by keyword.",
+    )
+
+
+def _confirm_installation(
+    console: Console, from_dir: Path | None, can_prompt: bool
+) -> bool:
+    if not can_prompt:
+        raise ValueError("Memory init needs consent. Use --yes in noninteractive use.")
+    console.print()
+    try:
+        consent = typer.confirm(
+            "Download models for retrieval evaluation?"
+            if from_dir is None
+            else "Install retrieval evaluation assets from this offline bundle?",
+            default=False,
+            prompt_suffix=" ",
+        )
+    except (EOFError, typer.Abort):
+        consent = False
+    if not consent:
+        print_literal(console, "Optional setup declined. Using keyword search.")
+    return consent
 
 
 def _print_proposal(
@@ -170,18 +178,30 @@ async def _ensure_installation(
     async with installation_transaction(
         profile, cache, timeout_seconds=SETUP_TIMEOUT_SECONDS, deadline=deadline
     ) as generation:
-        if inspect_installation(profile, cache, deadline=deadline).state == "ready":
+        installed = await complete_memory_io(
+            partial(inspect_installation, profile, cache, deadline=deadline)
+        )
+        if installed.state == "ready":
             return
         runtime = profile.runtime_for_current_platform()
         await acquire_assets(profile, runtime, generation, from_dir, deadline)
         interpreter = await provision_runtime(generation, runtime, deadline)
-        verify_managed_runtime(generation, runtime, deadline)
-        prepared = replace(
-            prepare_assets(generation / "manifest.json", deadline),
-            interpreter=interpreter,
+        prepared = await complete_memory_io(
+            partial(_prepare_runtime_assets, generation, runtime, interpreter, deadline)
         )
         await verify_runtime(prepared, profile, runtime, deadline)
+        # Do not suspend between final revalidation and the guarded receipt commit.
         publish_installation(profile, cache, generation, runtime, deadline)
+
+
+def _prepare_runtime_assets(
+    generation: Path, runtime: RuntimeLock, interpreter: Path, deadline: float
+) -> PreparedAssets:
+    verify_managed_runtime(generation, runtime, deadline)
+    return replace(
+        prepare_assets(generation / "manifest.json", deadline),
+        interpreter=interpreter,
+    )
 
 
 async def doctor_memory(root: Path, console: Console) -> None:

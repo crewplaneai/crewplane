@@ -6,7 +6,7 @@ import codecs
 from collections import ChainMap
 from collections.abc import Callable, Iterator
 from functools import lru_cache
-from typing import Literal
+from typing import TYPE_CHECKING, Literal
 
 from crewplane.core.config import MemorySettings
 from crewplane.core.memory.policy import MAX_QUERY_CHARS, within_compilation_deadline
@@ -40,13 +40,24 @@ from .render_plans import (
 )
 from .source import PreflightWorkflowSource
 
-type FileText = tuple[str, int, TokenEdge, str, str]
+if TYPE_CHECKING:
+    from crewplane.core.memory.query import MemoryQuery
+
+type FileText = tuple[
+    str,  # Retained decoded prefix.
+    int,  # Original decoded character count.
+    TokenEdge,  # Leading edge of the omitted tail.
+    str,  # Bounded trailing token context of that tail.
+    str,  # Last two decoded characters of that tail.
+]
 type FileTextReader = Callable[[str], FileText]
 
 
 def default_learning_executor(
     source: PreflightWorkflowSource, compiled: list[PreflightExecutionNode]
 ) -> str | None:
+    """Select the first opted-in executor in node and foreach-template declaration order."""
+
     def declarations() -> Iterator[WorkflowNode]:
         for node in source.workflow.nodes:
             if template := source.foreach_templates.get(node.id):
@@ -74,6 +85,11 @@ def capture_memory_roles(
     options: PreflightCompileOptions,
     state: CompileState,
 ) -> tuple[RoleRetrieval, ...]:
+    """Capture scheduled roles in render order from the supplied memory snapshot.
+
+    Opted-in nodes require a snapshot. An unavailable snapshot keeps roles
+    present with empty queries and does not read their captured inputs.
+    """
     enabled = {node.id: node for node in nodes if node.memory}
     if not enabled:
         return ()
@@ -100,70 +116,89 @@ def capture_memory_roles(
         for stream in render.streams:
             if stream.target_role not in scheduled:
                 continue
-            if corpus.status == "unavailable":
-                roles.append(
-                    RoleRetrieval(
-                        corpus,
-                        node.id,
-                        stream.target_role.value,
-                        build_query(()),
-                        policy.max_records,
-                        policy.max_chars,
-                        len(stream.fragments),
-                    )
+            query = (
+                build_query(())
+                if corpus.status == "unavailable"
+                else _query_for_stream(
+                    node, render, stream, options, state, file_text, occurrence_ids
                 )
-                continue
-            contributions, exclusions = _query_inputs(
-                node, stream, options, state, file_text, occurrence_ids
-            )
-            if stream.target_role == ProviderRole.REVIEWER:
-                reviewer_text = {
-                    segment.content
-                    for segment in node.prompt_segments
-                    if segment.role != PromptSegmentRole.EXECUTOR
-                }
-                inherited = {
-                    index
-                    for index, segment in enumerate(node.prompt_segments)
-                    if segment.role == PromptSegmentRole.EXECUTOR
-                    and segment.content not in reviewer_text
-                }
-                for origin in render.streams:
-                    if inherited and origin.target_role == ProviderRole.EXECUTOR:
-                        intent, omitted = _query_inputs(
-                            node,
-                            origin,
-                            options,
-                            state,
-                            file_text,
-                            occurrence_ids,
-                            inherited_segments=inherited,
-                        )
-                        contributions[:0] = intent
-                        exclusions[:0] = omitted
-                        break
-            contributions.append(
-                QueryContribution(kind="identifier", source="node", text=node.id)
             )
             roles.append(
                 RoleRetrieval(
-                    corpus,
-                    node.id,
-                    stream.target_role.value,
-                    build_query(
-                        tuple(contributions), tuple(exclusions), deadline=deadline
-                    ),
-                    policy.max_records,
-                    policy.max_chars,
-                    len(stream.fragments),
+                    corpus=corpus,
+                    node_id=node.id,
+                    role=stream.target_role.value,
+                    query=query,
+                    max_records=policy.max_records,
+                    max_chars=policy.max_chars,
+                    append_after_fragment_count=len(stream.fragments),
                 )
             )
     return tuple(roles)
 
 
+def _reviewer_inheritance(
+    node: WorkflowNode, render: RenderPlan
+) -> tuple[RenderStream, set[int]] | None:
+    reviewer_text = {
+        segment.content
+        for segment in node.prompt_segments
+        if segment.role != PromptSegmentRole.EXECUTOR
+    }
+    inherited = {
+        index
+        for index, segment in enumerate(node.prompt_segments)
+        if segment.role == PromptSegmentRole.EXECUTOR
+        and segment.content not in reviewer_text
+    }
+    if not inherited:
+        return None
+    for origin in render.streams:
+        if origin.target_role == ProviderRole.EXECUTOR:
+            return origin, inherited
+    return None
+
+
+def _query_for_stream(
+    node: WorkflowNode,
+    render: RenderPlan,
+    stream: RenderStream,
+    options: PreflightCompileOptions,
+    state: CompileState,
+    file_text: FileTextReader,
+    occurrence_ids: dict[tuple[str, ProviderRole, int], str],
+) -> MemoryQuery:
+    contributions, exclusions = _query_inputs(
+        node, stream, options, state, file_text, occurrence_ids
+    )
+    if (
+        stream.target_role == ProviderRole.REVIEWER
+        and (inheritance := _reviewer_inheritance(node, render)) is not None
+    ):
+        origin, inherited_segments = inheritance
+        intent, omitted = _query_inputs(
+            node,
+            origin,
+            options,
+            state,
+            file_text,
+            occurrence_ids,
+            inherited_segments=inherited_segments,
+        )
+        contributions[:0] = intent
+        exclusions[:0] = omitted
+    contributions.append(
+        QueryContribution(kind="identifier", source="node", text=node.id)
+    )
+    return build_query(
+        tuple(contributions), tuple(exclusions), deadline=options.memory_deadline
+    )
+
+
 def append_memory_context(
     render_plan: RenderPlan, selections: dict[str, MemorySelection]
 ) -> RenderPlan:
+    """Return the original plan for no selections, or append nonempty text by role."""
     if not selections:
         return render_plan
     streams = []
@@ -319,36 +354,38 @@ def _file_contribution(
                 source=identity, reason="runtime workspace file bytes are unavailable"
             )
         content_ref = locator.content_ref
-    text, source_chars, tail_start, tail_context, tail_suffix = file_text(content_ref)
+    prefix, decoded_chars, tail_edge, tail_context, tail_suffix = file_text(content_ref)
     return CapturedFileContribution(
         kind=kind,
         source=identity,
-        text=text,
-        source_chars=source_chars,
-        tail_start=tail_start,
+        text=prefix,
+        source_chars=decoded_chars,
+        tail_start=tail_edge,
         tail_context=tail_context,
         tail_suffix=tail_suffix,
     )
 
 
 def _bounded_captured_text(payload: bytes, deadline: float | None) -> FileText:
+    """Return the bounded prefix, total decoded length, and omitted-tail hints."""
     limit = MAX_QUERY_CHARS
     chunk_size = 4 * limit
     decoder = codecs.getincrementaldecoder("utf-8")("replace")
     view = memoryview(payload)
     text = decoder.decode(view[:chunk_size], final=len(view) <= chunk_size)
     tail = text[limit:]
-    tail_start = token_edge(tail)
+    tail_edge = token_edge(tail)
     tail_context = trailing_token_context(tail)
     tail_suffix = tail[-2:]
-    length = len(text)
+    decoded_chars = len(text)
     for start in within_compilation_deadline(
         range(chunk_size, len(view), chunk_size), deadline
     ):
         end = start + chunk_size
         tail = decoder.decode(view[start:end], final=end >= len(view))
-        length += len(tail)
-        tail_start = extend_token_edge(tail_start, tail)
+        decoded_chars += len(tail)
+        tail_edge = extend_token_edge(tail_edge, tail)
         tail_context = trailing_token_context(tail, tail_context)
         tail_suffix = (tail_suffix + tail[-2:])[-2:]
-    return text[:limit], length, tail_start, tail_context, tail_suffix
+    prefix = text[:limit]
+    return prefix, decoded_chars, tail_edge, tail_context, tail_suffix

@@ -1,28 +1,17 @@
 """Recover lesson locations from journaled publications and captured Markdown."""
 
-from pathlib import Path, PurePosixPath
+from dataclasses import dataclass
+from pathlib import Path
 from typing import Literal
 
-from crewplane.core.memory.learning import (
-    LearningOutcome,
-    Proposal,
-    has_standalone_scope,
-)
-from crewplane.core.memory.markdown import (
-    MAX_EXPANDED_SECTION_BYTES,
-    ReferenceDefinition,
-    parse_markdown,
-    reference_definitions,
-)
-from crewplane.core.memory.markdown_delivery import inline_evidence_links
-from crewplane.core.memory.markdown_evidence import (
-    has_inline_evidence,
-    validate_html_evidence_relocation,
-)
+from crewplane.core.memory.learning import LearningOutcome, Proposal
 from crewplane.core.memory.models import digest_payload
 from crewplane.core.memory.project import MEMORY_FILE, MEMORY_ROOT, canonical_markdown
 from crewplane.core.memory.sections import MarkdownSection
 
+from .publication_append_evidence import (
+    verified_append_lessons as _verified_append_lessons,
+)
 from .publication_journal import Operation, WriteJournal
 from .publication_locations import (
     DuplicateLocations,
@@ -39,28 +28,40 @@ def finish_pending(
     reason: str,
     proposal_ids: set[str] | None = None,
 ) -> LearningOutcome:
-    return outcome.model_copy(
-        update={
-            "proposals": tuple(
-                p.model_copy(
-                    update={
-                        "disposition": state,
-                        "reason": reason,
-                        "actual_paths": (p.intended_path,) if state == "saved" else (),
-                    }
-                )
-                if p.disposition == "pending"
-                and (proposal_ids is None or p.proposal_id in proposal_ids)
-                else p
-                for p in outcome.proposals
+    """Finalize selected pending proposals and refresh inherited duplicate paths.
+
+    None selects all pending proposals; an empty set selects none. Saved
+    proposals receive their intended path, and other finalized proposals have
+    no locations. Duplicates inherit paths even when no proposal was selected.
+    """
+    proposals = []
+    for proposal in outcome.proposals:
+        if proposal.disposition == "pending" and (
+            proposal_ids is None or proposal.proposal_id in proposal_ids
+        ):
+            actual_paths = (proposal.intended_path,) if state == "saved" else ()
+            proposal = proposal.model_copy(
+                update={
+                    "disposition": state,
+                    "reason": reason,
+                    "actual_paths": actual_paths,
+                }
             )
-        }
+        proposals.append(proposal)
+    return outcome.model_copy(
+        update={"proposals": tuple(proposals)}
     ).with_duplicate_locations()
 
 
 def record_save_observation(
     proposal: Proposal, locations: tuple[str, ...], append_observed: bool
 ) -> Proposal:
+    """Record verified current paths without discarding a confirmed past save.
+
+    With no verified paths, an observed append or previously saved proposal
+    remains saved but has no confirmed current location. Otherwise the save
+    itself is unconfirmed.
+    """
     if locations:
         disposition, reason = "saved", "observed_locations"
     elif append_observed or proposal.disposition == "saved":
@@ -77,6 +78,12 @@ def verify_append_locations(
     root_sections: tuple[MarkdownSection, ...],
     file: SourceFile | None = None,
 ) -> LearningOutcome:
+    """Recheck saved lessons against the source file and its standalone sections.
+
+    Without a source file, no location is verified. Losing location evidence
+    clears the reported paths, including inherited duplicate paths, without
+    undoing the historical save.
+    """
     verified = (
         _verified_append_lessons(outcome, file.path, root_sections, file)
         if file is not None
@@ -92,66 +99,6 @@ def verify_append_locations(
             )
         }
     ).with_duplicate_locations()
-
-
-def _same_append_evidence(
-    original_path: str,
-    current_path: str,
-    markdown: str,
-    observed_references: dict[str, ReferenceDefinition],
-) -> bool:
-    relocated_html = "<" in markdown and original_path != current_path
-    if not relocated_html and "[" not in markdown and not has_inline_evidence(markdown):
-        return True
-    expected_env: dict[str, object] = {}
-    try:
-        blocks = parse_markdown(markdown, expected_env)
-        if relocated_html:
-            directory_changed = (
-                PurePosixPath(original_path).parent
-                != PurePosixPath(current_path).parent
-            )
-            validate_html_evidence_relocation(blocks, directory_changed)
-        _, expected = inline_evidence_links(
-            original_path,
-            markdown,
-            reference_definitions(expected_env),
-            MAX_EXPANDED_SECTION_BYTES,
-        )
-        _, observed = inline_evidence_links(
-            current_path, markdown, observed_references, MAX_EXPANDED_SECTION_BYTES
-        )
-        return expected == observed
-    except ValueError:
-        return False
-
-
-def _verified_append_lessons(
-    outcome: LearningOutcome,
-    original_path: str,
-    current_sections: tuple[MarkdownSection, ...],
-    file: SourceFile | None,
-) -> set[str]:
-    if not current_sections or file is None:
-        return set()
-    env: dict[str, object] = {}
-    try:
-        parse_markdown(file.data.decode(), env)
-    except ValueError:
-        return set()
-    references = reference_definitions(env)
-    current = {
-        section.markdown
-        for section in current_sections
-        if has_standalone_scope(section)
-    }
-    return {
-        p.proposal_id
-        for p in outcome.proposals
-        if p.disposition in {"pending", "saved"}
-        and p.markdown in current
-        and _same_append_evidence(original_path, file.path, p.markdown, references)
-    }
 
 
 def _reconcile_renamed_append(
@@ -201,30 +148,37 @@ def _reconcile_single_append(
     path = sources.confirmed_append(append)
     if path is not None and path != append.path:
         return _reconcile_renamed_append(outcome, sources, append, path)
+    return _reconcile_current_append(outcome, sources, append, path)
+
+
+def _reconcile_current_append(
+    outcome: LearningOutcome,
+    sources: PublicationSources,
+    append: Operation,
+    confirmed_path: str | None,
+) -> LearningOutcome:
     memory_root = sources.memory_root
     paths = duplicate_paths(outcome, memory_root)
     current_path = sources.current_path(append.path)
     observed = append.observed or any(
         proposal.disposition == "saved" for proposal in outcome.proposals
     )
-    if observed and path is None:
+    if observed and confirmed_path is None:
         paths.add(current_path)
     sections = sources.sections_at(paths)
-    if path == append.path:
+    if confirmed_path == append.path:
         outcome = finish_pending(outcome, "saved", "published_fingerprint_confirmed")
     elif not observed and sources.matches_original(append):
         outcome = finish_pending(outcome, "unsaved", "original_fingerprint_confirmed")
     else:
-        verified = (
-            _verified_append_lessons(
+        verified: set[str] = set()
+        if observed:
+            verified = _verified_append_lessons(
                 outcome,
                 current_path,
                 sections.get(current_path, ()),
                 sources.files.get(current_path),
             )
-            if observed
-            else set()
-        )
         outcome = _record_append_locations(
             outcome, append, memory_root / current_path, verified
         )
@@ -239,6 +193,26 @@ def reconcile_append(
     journal: WriteJournal,
     current: SourceSnapshot | None = None,
 ) -> LearningOutcome:
+    """Validate the learning attempt before reconciling its publication evidence.
+
+    Use the supplied snapshot or acquire current sources for the journaled
+    checkout and memory directory. Raise ValueError for a mismatched journal.
+    """
+    outcome, append = _prepare_append_recovery(outcome, journal)
+    memory_root = project / MEMORY_ROOT
+    paths = tuple(dict.fromkeys(op.path for op in journal.operations))
+    paths += tuple(sorted(duplicate_paths(outcome, memory_root).difference(paths)))
+    sources = publication_sources(
+        project, journal.checkout, journal.directory, paths, current
+    )
+    if len(journal.operations) > 1:
+        return _reconcile_organization(outcome, sources, journal)
+    return _reconcile_single_append(outcome, sources, append)
+
+
+def _prepare_append_recovery(
+    outcome: LearningOutcome, journal: WriteJournal
+) -> tuple[LearningOutcome, Operation]:
     if (
         journal.identity != outcome.identity
         or journal.baseline_id != outcome.baseline_id
@@ -274,20 +248,19 @@ def reconcile_append(
         or append.proposals != pending
     ):
         raise ValueError("Write journal does not match the original proposals.")
-    memory_root = project / MEMORY_ROOT
-    paths = tuple(dict.fromkeys(op.path for op in journal.operations))
-    paths += tuple(sorted(duplicate_paths(outcome, memory_root).difference(paths)))
-    sources = publication_sources(
-        project, journal.checkout, journal.directory, paths, current
-    )
-    if len(journal.operations) > 1:
-        return _reconcile_organization(outcome, sources, journal)
-    return _reconcile_single_append(outcome, sources, append)
+    return outcome, append
 
 
-def _move_operations(
-    moves: list[Operation], append: Operation
-) -> tuple[Operation, Operation]:
+@dataclass(frozen=True)
+class _JournaledMove:
+    append: Operation
+    copy: Operation
+    removal: Operation
+    post_append_operations: tuple[Operation, ...]
+
+
+def _move_operations(journal: WriteJournal) -> _JournaledMove:
+    append, *moves = journal.operations
     if any(
         not canonical_markdown(op.path)
         or not set(op.proposals) <= set(append.proposals)
@@ -302,33 +275,55 @@ def _move_operations(
         or copies[0].proposals != removals[0].proposals
     ):
         raise ValueError("Organizer journal does not describe one complete move.")
-    return copies[0], removals[0]
+    return _JournaledMove(append, copies[0], removals[0], tuple(moves))
 
 
-def _reconcile_organization(
-    outcome: LearningOutcome, sources: PublicationSources, journal: WriteJournal
-) -> LearningOutcome:
-    append, *moves = journal.operations
-    copied, removed = _move_operations(moves, append)
+@dataclass(frozen=True)
+class _OrganizationEvidence:
+    finished: bool
+    root_path: str
+    copy_path: str
+    confirmed_append_path: str | None
+    final_root_operation: Operation | None
+    root_fingerprint_confirmed: bool
+    copy_fingerprint_confirmed: bool
+    root_lesson_ids: set[str]
+    renamed_lesson_ids: set[str]
+    root_content_digests: set[str]
+    copy_content_digests: set[str]
+    sections: dict[str, tuple[MarkdownSection, ...]]
+
+
+def _collect_organization_evidence(
+    outcome: LearningOutcome, sources: PublicationSources, move: _JournaledMove
+) -> _OrganizationEvidence:
+    append, copied = move.append, move.copy
     manifest = sources.manifest
+    # The append fingerprint can be superseded by the final root operation.
     finished = all(
-        manifest.get(sources.current_path(op.path)) == op.after for op in moves
+        manifest.get(sources.current_path(op.path)) == op.after
+        for op in move.post_append_operations
     )
     append_path = sources.confirmed_append(append)
     current_root = sources.current_path(append.path)
-    final_root = next((op for op in reversed(moves) if op.path == append.path), None)
+    final_root = next(
+        (op for op in reversed(move.post_append_operations) if op.path == append.path),
+        None,
+    )
     root_confirmed = (
         final_root is not None and manifest.get(current_root) == final_root.after
     )
     current_copy = sources.current_path(copied.path)
     copy_confirmed = manifest.get(current_copy) == copied.after
-    memory_root = sources.memory_root
-    paths = duplicate_paths(outcome, memory_root) | {append.path, removed.path}
+    paths = duplicate_paths(outcome, sources.memory_root) | {
+        append.path,
+        move.removal.path,
+    }
     paths.add(current_copy)
     if append_path is not None:
         paths.add(append_path)
     sections = sources.sections_at(paths)
-    renamed_lessons = (
+    renamed_lesson_ids = (
         _verified_append_lessons(
             outcome,
             current_root,
@@ -338,69 +333,100 @@ def _reconcile_organization(
         if append_path is not None and append_path != current_root
         else set()
     )
-    current_copies = (
+    copy_content_digests = (
         {digest_payload(section.content) for section in sections[current_copy]}
         if not copy_confirmed and copied.copied_lessons
         else set()
     )
-    current_lessons = _verified_append_lessons(
+    root_lesson_ids = _verified_append_lessons(
         outcome, current_root, sections[current_root], sources.files.get(current_root)
     )
-    current_root_digests = (
+    root_content_digests = (
         {digest_payload(section.content) for section in sections[current_root]}
         if final_root is not None and final_root.repaired_lessons and not root_confirmed
         else set()
     )
-    root_path = memory_root / current_root
-    destination = memory_root / current_copy
+    return _OrganizationEvidence(
+        finished=finished,
+        root_path=current_root,
+        copy_path=current_copy,
+        confirmed_append_path=append_path,
+        final_root_operation=final_root,
+        root_fingerprint_confirmed=root_confirmed,
+        copy_fingerprint_confirmed=copy_confirmed,
+        root_lesson_ids=root_lesson_ids,
+        renamed_lesson_ids=renamed_lesson_ids,
+        root_content_digests=root_content_digests,
+        copy_content_digests=copy_content_digests,
+        sections=sections,
+    )
+
+
+def _organization_locations(
+    proposal_id: str,
+    move: _JournaledMove,
+    evidence: _OrganizationEvidence,
+    memory_root: Path,
+) -> tuple[str, ...]:
+    moved = proposal_id in move.copy.proposals
+    final_root = evidence.final_root_operation
+    append_path = evidence.confirmed_append_path
+    locations = []
+    if proposal_id in evidence.root_lesson_ids or (
+        not moved
+        and final_root is not None
+        and (
+            evidence.root_fingerprint_confirmed
+            or final_root.repaired_lessons.get(proposal_id)
+            in evidence.root_content_digests
+        )
+    ):
+        locations.append(str(memory_root / evidence.root_path))
+    elif append_path is not None and (
+        append_path == evidence.root_path or proposal_id in evidence.renamed_lesson_ids
+    ):
+        locations.append(str(memory_root / append_path))
+    if moved and (
+        evidence.copy_fingerprint_confirmed
+        or move.copy.copied_lessons.get(proposal_id) in evidence.copy_content_digests
+    ):
+        locations.append(str(memory_root / evidence.copy_path))
+    return tuple(dict.fromkeys(locations))
+
+
+def _reconcile_organization(
+    outcome: LearningOutcome, sources: PublicationSources, journal: WriteJournal
+) -> LearningOutcome:
+    move = _move_operations(journal)
+    evidence = _collect_organization_evidence(outcome, sources, move)
+    memory_root = sources.memory_root
     duplicates = DuplicateLocations(
         memory_root,
-        sections,
-        (removed.path, copied.path),
-        tuple(moves),
+        evidence.sections,
+        (move.removal.path, move.copy.path),
+        move.post_append_operations,
         sources.aliases,
     )
-    proposals = []
-    for proposal in outcome.proposals:
-        if proposal.proposal_id not in append.proposals:
-            proposals.append(proposal)
-            continue
-        moved = proposal.proposal_id in copied.proposals
-        locations = []
-        if proposal.proposal_id in current_lessons or (
-            not moved
-            and final_root is not None
-            and (
-                root_confirmed
-                or final_root.repaired_lessons.get(proposal.proposal_id)
-                in current_root_digests
-            )
-        ):
-            locations.append(str(root_path))
-        elif append_path is not None and (
-            append_path == current_root or proposal.proposal_id in renamed_lessons
-        ):
-            locations.append(str(memory_root / append_path))
-        if moved and (
-            copy_confirmed
-            or copied.copied_lessons.get(proposal.proposal_id) in current_copies
-        ):
-            locations.append(str(destination))
-        proposals.append(
-            record_save_observation(
-                proposal, tuple(dict.fromkeys(locations)), append.observed
-            )
+    proposals = tuple(
+        record_save_observation(
+            proposal,
+            _organization_locations(proposal.proposal_id, move, evidence, memory_root),
+            move.append.observed,
         )
+        if proposal.proposal_id in move.append.proposals
+        else proposal
+        for proposal in outcome.proposals
+    )
     updated = outcome.model_copy(
         update={
-            "proposals": tuple(proposals),
-            "organization_status": "succeeded" if finished else "unconfirmed",
+            "proposals": proposals,
+            "organization_status": "succeeded" if evidence.finished else "unconfirmed",
             "organization_reason": ""
-            if finished
+            if evidence.finished
             else (
                 "Interrupted move. From the checkout root, inspect "
-                f"{MEMORY_ROOT}/{sources.current_path(removed.path)} "
-                f"and {MEMORY_ROOT}/{current_copy}."
+                f"{MEMORY_ROOT}/{sources.current_path(move.removal.path)} "
+                f"and {MEMORY_ROOT}/{evidence.copy_path}."
             ),
         }
     )

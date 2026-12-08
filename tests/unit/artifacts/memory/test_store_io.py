@@ -1,4 +1,6 @@
 import asyncio
+import hashlib
+from contextlib import contextmanager
 from threading import Event
 
 import pytest
@@ -506,6 +508,44 @@ def test_write_error_reconciles_observed_destination(tmp_path, monkeypatch, afte
     )
 
 
+@pytest.mark.parametrize("observe", [False, True], ids=["prepare", "observe"])
+def test_append_journal_failure_reports_only_confirmed_writes(
+    tmp_path, monkeypatch, observe
+):
+    target = initialize_directory(tmp_path)
+    before = target.read_bytes()
+    snapshot = capture_snapshot(tmp_path)
+    results = tmp_path / "result"
+    results.mkdir()
+    pending = learning_outcome(snapshot, results)
+    (proposal,) = pending.proposals
+    write_journal = writer.write_journal
+
+    def fail_journal(result_dir, journal):
+        if journal.operations[0].observed == observe:
+            raise PermissionError("journal unavailable")
+        write_journal(result_dir, journal)
+
+    monkeypatch.setattr(writer, "write_journal", fail_journal)
+    (reported,) = asyncio.run(writer.save_lessons(snapshot, pending, results)).proposals
+
+    if observe:
+        (operation,) = read_journal(results).operations
+        assert not operation.observed
+        assert operation.after == hashlib.sha256(target.read_bytes()).hexdigest()
+        assert reported.disposition == "saved"
+        assert reported.reason == "readback_confirmed_journal_update_failed"
+        assert reported.actual_paths == (str(target),)
+        assert proposal.markdown.encode() in target.read_bytes()
+    else:
+        assert target.read_bytes() == before
+        assert not (results / "memory-write.json").exists()
+        assert reported.disposition == "unsaved"
+        assert reported.reason == "permission_denied"
+        assert reported.actual_paths == ()
+        assert reported.markdown == proposal.markdown
+
+
 @pytest.mark.parametrize("cause", ["capacity_limit", "lock_timeout"])
 def test_capacity_and_lock_failures_keep_manual_payload_without_publication(
     tmp_path, monkeypatch, cause
@@ -589,6 +629,37 @@ def test_deletion_between_lazy_lock_creation_and_acquisition_stays_deleted(
     assert not target.parent.exists()
     assert outcome.proposals[0].disposition == "unsaved"
     assert outcome.proposals[0].reason == "source_changed"
+
+
+def test_writer_does_not_lend_directory_if_locked_recheck_sees_different_identity(
+    tmp_path, monkeypatch
+):
+    target = initialize_directory(tmp_path)
+    baseline = capture_snapshot(tmp_path)
+    other_project = tmp_path / "other"
+    other_project.mkdir()
+    initialize_directory(other_project)
+    memory_directory = writer.memory_directory
+    observations = iter((tmp_path, other_project))
+
+    @contextmanager
+    def observe_directory(project_root):
+        assert project_root == tmp_path
+        with memory_directory(next(observations)) as fd:
+            yield fd
+
+    monkeypatch.setattr(writer, "memory_directory", observe_directory)
+
+    async def scenario():
+        with pytest.raises(writer.SourceChanged, match="writer directory or lock"):
+            async with writer.writer_lock(baseline):
+                pytest.fail("The mismatched writer must not lend a descriptor")
+        async with writer.memory_lock(
+            target.with_name(".writer.lock"), timeout_seconds=0
+        ):
+            pass
+
+    asyncio.run(scenario())
 
 
 def test_final_counts_partition_duplicate_conflicting_and_uncertain_proposals(tmp_path):

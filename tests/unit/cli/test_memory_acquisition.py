@@ -8,6 +8,7 @@ import threading
 import time
 from functools import partial
 from pathlib import Path
+from types import SimpleNamespace
 from unittest.mock import AsyncMock
 
 import pytest
@@ -97,14 +98,21 @@ def test_cancelled_asset_copy_stops_reading_and_drains_its_worker(
     asyncio.run(scenario())
 
 
-def test_expired_acquisition_deadline_never_launches_child(tmp_path, monkeypatch):
+@pytest.mark.parametrize(
+    "clock_readings", [(1.0,), (0.0, 1.0)], ids=["before-request", "after-request"]
+)
+def test_expired_acquisition_deadline_never_launches_child(
+    tmp_path, monkeypatch, clock_readings
+):
     profile = write_release_bundle(tmp_path / "bundle")
     runner = AsyncMock()
+    clock = SimpleNamespace(monotonic=iter(clock_readings).__next__)
+    monkeypatch.setattr(acquisition, "time", clock)
     monkeypatch.setattr(acquisition, "run_command_once", runner)
-    with pytest.raises(TimeoutError, match="deadline"):
+    with pytest.raises(TimeoutError, match="deadline expired before asset acquisition"):
         asyncio.run(
             acquisition.acquire_assets(
-                profile, profile.runtimes[0], tmp_path / "generation", None, 0
+                profile, profile.runtimes[0], tmp_path / "generation", None, 1.0
             )
         )
     runner.assert_not_awaited()

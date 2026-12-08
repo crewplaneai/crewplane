@@ -1,5 +1,6 @@
 import asyncio
 import json
+from contextlib import asynccontextmanager
 from dataclasses import replace
 from io import StringIO
 from threading import Event
@@ -132,6 +133,47 @@ def test_historical_report_leaves_summary_with_learner_during_finalization(
     assert outcome.report_status == "finalized"
     assert outcome.proposals[0].disposition == "saved"
     assert parent.summary_path.read_text().endswith(render_learning(outcome))
+
+
+def test_reader_displays_receipt_finalized_before_attempt_acquisition(
+    tmp_path, monkeypatch
+):
+    config, parent, packet, fixtures, console = setup_parent(tmp_path)
+    write_extraction(fixtures, packet)
+    prepared_receipts = []
+    persist_receipt = learning_report.persist_receipt
+
+    def remember_prepared(results, outcome):
+        saved = persist_receipt(results, outcome)
+        if saved and outcome.report_status == "prepared":
+            prepared_receipts.append((results / "memory-learning.json").read_bytes())
+        return saved
+
+    monkeypatch.setattr(learning_report, "persist_receipt", remember_prepared)
+    finalized = asyncio.run(learning.learn_from_run(config, parent, console))
+    assert finalized.report_status == "finalized"
+    receipt = parent.results_dir / "memory-learning.json"
+    finalized_bytes = receipt.read_bytes()
+    receipt.write_bytes(prepared_receipts[-1])
+    assert read_outcome(parent.results_dir).report_status == "prepared"
+    retained_summary = parent.summary_path.read_bytes()
+
+    @asynccontextmanager
+    async def finalize_before_acquisition(stages):
+        receipt.write_bytes(finalized_bytes)
+        async with extraction_attempt(stages):
+            yield
+
+    monkeypatch.setattr(history, "extraction_attempt", finalize_before_acquisition)
+    record = exact_run(parent.state_dir, parent.plan.run_key_name)
+    report_console = Console(file=StringIO())
+    asyncio.run(historical_report(tmp_path, record, report_console))
+
+    output = report_console.file.getvalue()
+    assert render_learning(finalized) in output
+    assert "receipt repaired" not in output
+    assert receipt.read_bytes() == finalized_bytes
+    assert parent.summary_path.read_bytes() == retained_summary
 
 
 @pytest.mark.race

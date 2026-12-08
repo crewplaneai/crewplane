@@ -55,6 +55,7 @@ def _receipt_recovery_marker(outcome: LearningOutcome) -> str:
 def recover_summary_outcome(
     section: str, receipt: LearningOutcome
 ) -> LearningOutcome | None:
+    """Recover a candidate only if it reproduces the retained summary section."""
     lines = section.removeprefix(LEARNING_START).split("\n", 3)
     if len(lines) < 4 or not lines[2].startswith(_RECOVERY_PREFIX):
         if receipt.delivery_revision != 1:
@@ -66,8 +67,24 @@ def recover_summary_outcome(
         if render_learning(finalized, for_summary=True) == section:
             return finalized
         return None
+    recovered = _decode_summary_recovery(lines[2], receipt)
+    if recovered is None:
+        return None
+    # A failed final receipt can leave the summary as the only copy of the save outcome.
+    if recovered.receipt_delivery == "failed" and section.endswith(
+        LEARNING_END.removesuffix("\n")
+    ):
+        section += "\n"
+    return (
+        recovered if render_learning(recovered, for_summary=True) == section else None
+    )
+
+
+def _decode_summary_recovery(
+    marker: str, receipt: LearningOutcome
+) -> LearningOutcome | None:
     try:
-        state = json.loads(lines[2].removeprefix(_RECOVERY_PREFIX).removesuffix(" -->"))
+        state = json.loads(marker.removeprefix(_RECOVERY_PREFIX).removesuffix(" -->"))
         if not isinstance(state, dict):
             return None
         proposals = state.pop("proposals", None)
@@ -86,17 +103,9 @@ def recover_summary_outcome(
             {**proposal.model_dump(), **fields}
             for proposal, fields in zip(receipt.proposals, proposals, strict=True)
         ]
-        recovered = LearningOutcome.model_validate(data)
+        return LearningOutcome.model_validate(data)
     except (ValueError, RecursionError):
         return None
-    # A failed final receipt can leave the summary as the only copy of the save outcome.
-    if recovered.receipt_delivery == "failed" and section.endswith(
-        LEARNING_END.removesuffix("\n")
-    ):
-        section += "\n"
-    return (
-        recovered if render_learning(recovered, for_summary=True) == section else None
-    )
 
 
 def message(outcome: LearningOutcome) -> str:
@@ -265,6 +274,10 @@ def persist_summary(stages: Path, outcome: LearningOutcome) -> bool:
 def prepare_delivery(
     stages: Path, result_dir: Path, outcome: LearningOutcome, console: Console
 ) -> LearningOutcome:
+    """Attempt all three copies independently and return their observed state.
+
+    The receipt and summary can predate observations from later copies.
+    """
     receipt_copy = outcome.model_copy(
         update={"prepared_copies": ("receipt",), "receipt_delivery": "prepared"}
     )
@@ -312,6 +325,11 @@ def prepare_delivery(
 def finalize_delivery(
     stages: Path, result_dir: Path, outcome: LearningOutcome, console: Console
 ) -> LearningOutcome:
+    """Finalize each copy independently and return the latest observed state.
+
+    A surviving receipt or summary can be older than the returned state if
+    recording the later delivery observations fails.
+    """
     current = outcome.model_copy(
         update={
             "report_status": "finalized",
@@ -319,8 +337,8 @@ def finalize_delivery(
             "delivery_revision": 1,
         }
     )
-    receipt = persist_receipt(result_dir, current)
-    if not receipt:
+    receipt_written = persist_receipt(result_dir, current)
+    if not receipt_written:
         current = current.model_copy(
             update={
                 "receipt_delivery": "failed",
@@ -331,12 +349,12 @@ def finalize_delivery(
     current = current.model_copy(
         update={"summary_delivery": "finalized", "delivery_revision": 2}
     )
-    summary = persist_summary(stages, current)
-    if not summary:
+    summary_written = persist_summary(stages, current)
+    if not summary_written:
         current = current.model_copy(
             update={
                 "summary_delivery": "failed",
-                "report_status": "partial" if receipt else "failed",
+                "report_status": "partial" if receipt_written else "failed",
                 "delivery_errors": (*current.delivery_errors, "summary finalization"),
             }
         )
@@ -351,9 +369,28 @@ def finalize_delivery(
     )
     if delivered != current:
         delivered = delivered.model_copy(update={"delivery_revision": 3})
-    # Reconcile observation metadata in surviving copies. The payload and confirmed
-    # dispositions are already durable even if one of these later writes fails.
-    if receipt and not persist_receipt(result_dir, delivered):
+    return _reconcile_delivery_metadata(
+        stages,
+        result_dir,
+        current,
+        delivered,
+        receipt_written,
+        summary_written,
+        console,
+    )
+
+
+def _reconcile_delivery_metadata(
+    stages: Path,
+    result_dir: Path,
+    before_terminal: LearningOutcome,
+    delivered: LearningOutcome,
+    receipt_written: bool,
+    summary_written: bool,
+    console: Console,
+) -> LearningOutcome:
+    """Record observations without retrying failed initial copy writes."""
+    if receipt_written and not persist_receipt(result_dir, delivered):
         delivered = delivered.model_copy(
             update={
                 "report_status": "partial",
@@ -368,7 +405,11 @@ def finalize_delivery(
             console,
             f"Learning receipt delivery metadata could not be updated at {delivered.receipt_path}.",
         )
-    if summary and current != delivered and not persist_summary(stages, delivered):
+    if (
+        summary_written
+        and before_terminal != delivered
+        and not persist_summary(stages, delivered)
+    ):
         delivered = delivered.model_copy(
             update={
                 "report_status": "partial",
@@ -379,7 +420,7 @@ def finalize_delivery(
                 ),
             }
         )
-        if receipt:
+        if receipt_written:
             persist_receipt(result_dir, delivered)
         emit(
             console,

@@ -10,8 +10,14 @@ from crewplane.bootstrap import build_runtime_config_snapshot
 from crewplane.core.memory import policy
 from crewplane.core.memory.candidates import LessonProposal
 from crewplane.core.memory.lexical import LexicalCorpus
-from crewplane.core.memory.query import MemoryQuery
-from crewplane.core.preflight import PreflightCompileOptions, PreflightWorkflowSource
+from crewplane.core.memory.query import MemoryQuery, token_edge, trailing_token_context
+from crewplane.core.preflight import (
+    PreflightCompileOptions,
+    PreflightWorkflowSource,
+)
+from crewplane.core.preflight import (
+    memory as preflight_memory,
+)
 from crewplane.core.preflight.compiler import (
     capture_preflight,
     compile_preflight_preview,
@@ -60,6 +66,74 @@ def test_capture_does_not_finalize_or_reread_sources(tmp_path: Path):
     plan = memory_plan(preview, tmp_path)
     path.unlink()
     assert type(plan).model_validate_json(plan.model_dump_json()) == plan
+
+
+def test_captured_file_text_cache_is_shared_by_roles_but_not_by_calls(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    path = tmp_path / "request.txt"
+    path.write_bytes(b"first capture")
+    _, config, runtime, options = capture(tmp_path)
+    source = PreflightWorkflowSource.from_workflow(
+        memory_workflow("Read {{file:request.txt}}.", "Review {{file:request.txt}}.")
+    )
+    decode = Mock(wraps=preflight_memory._bounded_captured_text)
+    monkeypatch.setattr(preflight_memory, "_bounded_captured_text", decode)
+
+    first = capture_preflight(source, config, runtime, options)
+    assert [role.role for role in first.memory_roles] == ["executor", "reviewer"]
+    assert all(role.corpus is options.memory_snapshot for role in first.memory_roles)
+    assert all("first capture" in role.query.text for role in first.memory_roles)
+    decode.assert_called_once_with(b"first capture", options.memory_deadline)
+
+    path.write_bytes(b"second capture")
+    second = capture_preflight(source, config, runtime, options)
+    assert all("second capture" in role.query.text for role in second.memory_roles)
+    assert [call.args[0] for call in decode.call_args_list] == [
+        b"first capture",
+        b"second capture",
+    ]
+
+
+def test_unavailable_snapshot_keeps_empty_queries_in_role_order(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    _, config, runtime, options = capture(tmp_path)
+    assert options.memory_snapshot is not None
+    unavailable = replace(options.memory_snapshot, status="unavailable")
+    options = replace(options, memory_snapshot=unavailable)
+    source = PreflightWorkflowSource.from_workflow(
+        memory_workflow("Execute.", "Review.")
+    )
+    inputs = Mock(
+        side_effect=AssertionError("Unavailable memory must not capture inputs.")
+    )
+    monkeypatch.setattr(preflight_memory, "_query_inputs", inputs)
+
+    captured = capture_preflight(source, config, runtime, options)
+
+    assert [role.role for role in captured.memory_roles] == ["executor", "reviewer"]
+    assert all(role.corpus is unavailable for role in captured.memory_roles)
+    assert all(role.query == MemoryQuery() for role in captured.memory_roles)
+    inputs.assert_not_called()
+
+
+def test_captured_file_hint_tuple_preserves_utf8_across_decoder_chunks():
+    limit = policy.MAX_QUERY_CHARS
+    payload = b"x" * (4 * limit - 1) + "界".encode() + b"\xff" + "é".encode()
+    decoded = payload.decode("utf-8", errors="replace")
+    tail = decoded[limit:]
+
+    captured = preflight_memory._bounded_captured_text(payload, None)
+
+    assert type(captured) is tuple
+    assert captured == (
+        decoded[:limit],
+        len(decoded),
+        token_edge(tail),
+        trailing_token_context(tail),
+        tail[-2:],
+    )
 
 
 def select_role_sections(role):

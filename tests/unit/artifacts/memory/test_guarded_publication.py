@@ -1,7 +1,10 @@
+import errno
 import os
 import stat
 import subprocess
 import sys
+from pathlib import Path
+from unittest.mock import Mock
 
 import pytest
 
@@ -53,6 +56,35 @@ def test_guarded_replacement_preserves_permission_bits(tmp_path, mode):
         os.close(fd)
     assert target.read_bytes() == b"updated"
     assert stat.S_IMODE(target.stat().st_mode) == mode
+
+
+@pytest.mark.parametrize("expected_errno", [errno.EEXIST, errno.ENOTSUP])
+def test_guarded_create_only_failure_preserves_target_and_cleans_up_staging(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, expected_errno: int
+) -> None:
+    target = tmp_path / "MEMORY.md"
+    target.write_bytes(b"original")
+    if expected_errno == errno.ENOTSUP:
+        monkeypatch.setattr(
+            "crewplane.artifacts.atomic_posix.ctypes.CDLL",
+            Mock(return_value=object()),
+        )
+    fd = os.open(tmp_path, os.O_DIRECTORY)
+
+    try:
+        with pytest.raises(OSError) as raised:
+            guarded_write_bytes(fd, target.name, b"staged", False, lambda: None)
+        assert os.path.samestat(os.fstat(fd), tmp_path.stat())
+    finally:
+        os.close(fd)
+
+    assert raised.value.errno == expected_errno
+    assert raised.value.filename == Path(target.name)
+    assert raised.value.__notes__ == [
+        f"Atomic publication failed for '{target.name}' during publish absent target."
+    ]
+    assert list(tmp_path.iterdir()) == [target]
+    assert target.read_bytes() == b"original"
 
 
 @pytest.mark.race

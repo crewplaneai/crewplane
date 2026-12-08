@@ -281,6 +281,48 @@ def test_reopen_preserves_summary_with_receipt_metadata_failure(
     assert str(project / receipt) in result.output
 
 
+def test_summary_metadata_failure_keeps_first_summary_and_updates_receipt(
+    tmp_path, monkeypatch
+):
+    config, parent, packet, fixtures, console = setup_parent(tmp_path)
+    write_extraction(fixtures, packet)
+    original_emit = learning_report.emit
+    original_merge = learning_report.merge_summary
+
+    def skip_final_terminal(target, text):
+        if "Report status: finalized" in text:
+            return False
+        return original_emit(target, text)
+
+    def fail_summary_metadata(path, execution=None, learning=None, **options):
+        if learning and "<!-- delivery revision 3 -->" in learning:
+            raise OSError("summary metadata write unavailable")
+        return original_merge(path, execution, learning, **options)
+
+    monkeypatch.setattr(learning_report, "emit", skip_final_terminal)
+    monkeypatch.setattr(learning_report, "merge_summary", fail_summary_metadata)
+
+    outcome = asyncio.run(learn_from_run(config, parent, console))
+
+    assert outcome.report_status == "partial"
+    assert outcome.delivery_revision == 4
+    assert outcome.terminal_delivery == "failed"
+    assert outcome.delivery_errors == (
+        "terminal finalization",
+        "summary delivery metadata",
+    )
+    assert outcome.proposals[0].disposition == "saved"
+    assert reports.read_outcome(parent.results_dir) == outcome
+    first_summary = parent.summary_path.read_bytes()
+    assert b"<!-- delivery revision 2 -->" in first_summary
+    assert outcome.proposals[0].markdown.encode() in first_summary
+    assert b"Delivery failures:" not in first_summary
+    assert (
+        "Learning summary delivery metadata could not be updated"
+        in console.file.getvalue()
+    )
+
+
 def test_duplicate_comparison_preserves_human_qualifications_and_normalizes_crlf(
     tmp_path,
 ):

@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import errno
 import json
+from pathlib import Path
 from unittest.mock import patch
 
 import pytest
@@ -108,6 +109,35 @@ def test_atomic_write_propagates_directory_fsync_integrity_failure(tmp_path) -> 
 
     assert path.exists()
     assert any("sync parent directory" in note for note in raised.value.__notes__)
+
+
+@requires_posix
+def test_atomic_create_only_cleans_up_link_after_directory_sync_failure(
+    tmp_path: Path,
+) -> None:
+    path = tmp_path / "payload.json"
+    failure = OSError(errno.ENOSPC, "injected directory sync failure")
+
+    def fail_directory_sync(directory: Path) -> None:
+        assert directory == tmp_path
+        staged = next(directory.glob(".payload.json.*.tmp"))
+        assert staged.samefile(path)
+        raise failure
+
+    with (
+        patch(
+            "crewplane.artifacts.atomic_posix.sync_directory", new=fail_directory_sync
+        ),
+        pytest.raises(OSError) as raised,
+    ):
+        atomic_write_json_if_absent(path, {"status": "published"})
+
+    assert raised.value is failure
+    assert failure.__notes__ == [
+        f"Atomic publication failed for '{path}' during sync parent directory."
+    ]
+    assert json.loads(path.read_text(encoding="utf-8")) == {"status": "published"}
+    assert list(tmp_path.iterdir()) == [path]
 
 
 @requires_posix

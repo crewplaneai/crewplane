@@ -1,8 +1,10 @@
 import asyncio
 import json
+from unittest.mock import Mock
 
 import pytest
 
+from crewplane.cli.memory import learning
 from crewplane.cli.memory.learning import learn_from_run
 from crewplane.core.memory.candidates import LessonProposal
 from crewplane.core.memory.learning import LearningIdentity, classify_candidates
@@ -133,6 +135,35 @@ def test_verified_extraction_and_distinct_per_run_results(tmp_path, monkeypatch,
         )
         assert receipt["new_proposal_count"] is None
         assert "No new lesson proposed." not in summary
+
+
+@pytest.mark.parametrize(
+    ("failing_phase", "reason", "has_child"),
+    [
+        ("_baseline_context", "evidence_or_artifact_unavailable", False),
+        ("classify_candidates", "invalid_output", True),
+    ],
+)
+def test_learning_reports_value_errors_at_their_own_boundary(
+    tmp_path, monkeypatch, failing_phase, reason, has_child
+):
+    config, parent, packet, fixtures, console = setup_parent(tmp_path)
+    write_extraction(fixtures, packet)
+
+    monkeypatch.setattr(learning, failing_phase, Mock(side_effect=ValueError))
+
+    outcome = asyncio.run(learn_from_run(config, parent, console))
+
+    assert outcome is not None
+    assert outcome.extraction_status == "failed"
+    assert outcome.extraction_reason_code == reason
+    assert (outcome.baseline_id is not None) == has_child
+    assert (outcome.child_artifact is not None) == has_child
+    assert not outcome.proposals
+    receipt = json.loads((parent.results_dir / "memory-learning.json").read_bytes())
+    assert receipt["extraction_reason_code"] == reason
+    assert receipt["baseline_id"] == outcome.baseline_id
+    assert receipt["child_artifact"] == outcome.child_artifact
 
 
 @pytest.mark.parametrize(
