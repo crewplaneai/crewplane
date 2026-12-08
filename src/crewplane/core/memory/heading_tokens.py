@@ -4,220 +4,24 @@ from __future__ import annotations
 
 import re
 from dataclasses import dataclass, field
+from typing import TYPE_CHECKING
 
-from markdown_it.token import Token
-
-from .check_matching import CheckItem, CheckReference
-from .check_requests import (
-    FORWARD_REFERENCE,
-    counted_request_scope,
-    following_check_reference,
-)
+from . import heading_list_checks as _heading_list_checks
+from .check_matching import CheckReference
+from .check_requests import following_check_reference
 from .generated_evidence import verified_evidence_spans
-from .heading_tree import CHECK_HEADING, Heading, HeadingTree, classify_headings
+from .heading_tree import CHECK_HEADING, Heading, classify_headings
 from .section_scope import shared_scope_kind
 
+if TYPE_CHECKING:
+    from markdown_it.token import Token
+
+    from .check_matching import CheckItem
+    from .heading_list_checks import ListCheck
+    from .heading_tree import HeadingTree
+
 _RESTRICTION_DIRECTION = re.compile(r"\b(?:above|below)\b", re.IGNORECASE)
-_EXAMPLE_QUOTE = re.compile(
-    r"^(?:(?:retired|obsolete|superseded)\s+)?examples?\b", re.IGNORECASE
-)
-
-
-def visible_heading(inline: Token) -> str:
-    parts = []
-    for child in inline.children or ():
-        if child.type in {"text", "code_inline"}:
-            parts.append(child.content)
-        elif child.type in {"softbreak", "hardbreak"} or (
-            child.type == "html_inline"
-            and re.match(r"<br(?=[\s/>])", child.content, re.IGNORECASE)
-        ):
-            parts.append(" ")
-    return "".join(parts)
-
-
-@dataclass
-class _ListCheck:
-    line: int
-    number: str
-    following: CheckReference | None = None
-    substantive: bool = False
-    imperative: bool = False
-    list_introduction: int | None = None
-    list_request: tuple[int, bool] | None = None
-
-    def add_prose(self, prose: str, line: int, quoted: bool = False) -> None:
-        self.substantive |= not quoted and _has_instruction(prose)
-        if reference := following_check_reference(prose, line):
-            if reference.counts or reference.numbers:
-                self.list_request = (line, bool(reference.counts))
-            if self.following is None:
-                self.following = reference
-            else:
-                self.following.extend(reference)
-
-    def item(self) -> CheckItem:
-        return CheckItem(
-            self.line,
-            self.number,
-            self.following,
-            self.substantive,
-            self.list_introduction,
-            self.imperative,
-        )
-
-
-def _has_instruction(prose: str) -> bool:
-    return any(character.isalnum() for character in prose)
-
-
-def _list_introduction(
-    blocks: list[Token], index: int, count_origins: dict[int, int]
-) -> tuple[int | None, bool]:
-    close = index - 1
-    if close < 1 or blocks[close].type not in {"paragraph_close", "heading_close"}:
-        return None, False
-    inline = blocks[close - 1]
-    if inline.map is None:
-        return None, False
-    line = inline.map[0]
-    prose = visible_heading(inline)
-    reference = following_check_reference(prose, line)
-    if reference is None or not (reference.counts or reference.numbers):
-        return None, False
-    scope = counted_request_scope(prose) if reference.counts else None
-    if scope is not None and blocks[index].type == "ordered_list_open":
-        close -= 3
-        while (
-            close >= 1
-            and blocks[close].type == "paragraph_close"
-            and blocks[close].level == blocks[index].level
-        ):
-            inline = blocks[close - 1]
-            if inline.map is None:
-                break
-            earlier = inline.map[0]
-            previous_prose = visible_heading(inline)
-            previous = following_check_reference(previous_prose, earlier)
-            earlier_scope = counted_request_scope(previous_prose)
-            if (
-                previous is None
-                or earlier_scope is None
-                or previous.counts.get(earlier) != reference.counts[line]
-                or previous.numbers.keys() != reference.numbers.keys()
-                or previous.platform != reference.platform
-                or not scope.agrees_with(earlier_scope)
-            ):
-                break
-            count_origins[earlier] = line
-            if scope.refers_back:
-                scope = earlier_scope
-            close -= 3
-    return line, bool(reference.counts)
-
-
-def _list_checks(
-    blocks: list[Token], count_origins: dict[int, int]
-) -> tuple[dict[int, _ListCheck], set[int]]:
-    checks: dict[int, _ListCheck] = {}
-    handled_prose: set[int] = set()
-    items: list[_ListCheck | None] = []
-    example_quotes: list[bool] = []
-    list_requests: list[tuple[int | None, bool]] = []
-    for index, token in enumerate(blocks):
-        match token.type:
-            case "blockquote_open":
-                example_quotes.append(
-                    bool(example_quotes and example_quotes[-1])
-                    or (
-                        blocks[index + 1].type in {"paragraph_open", "heading_open"}
-                        and bool(
-                            _EXAMPLE_QUOTE.match(
-                                visible_heading(blocks[index + 2]).lstrip()
-                            )
-                        )
-                    )
-                )
-            case "blockquote_close":
-                example_quotes.pop()
-            case "bullet_list_open" | "ordered_list_open":
-                introduction, counted = (
-                    (None, False)
-                    if example_quotes
-                    else _list_introduction(blocks, index, count_origins)
-                )
-                if items and not example_quotes:
-                    owner = items[-1]
-                    if introduction is None and owner and owner.list_request:
-                        introduction, counted = owner.list_request
-                    if owner:
-                        owner.list_request = None
-                    if introduction is None and token.map:
-                        # An unbound nested item can satisfy a name without spending
-                        # a count from a surrounding list.
-                        introduction = token.map[0]
-                list_requests.append(
-                    (introduction, counted and token.type == "ordered_list_open")
-                )
-            case "bullet_list_close" | "ordered_list_close":
-                list_requests.pop()
-            case "list_item_open":
-                items.append(None)
-            case "list_item_close":
-                items.pop()
-            case "inline" if example_quotes and example_quotes[-1]:
-                handled_prose.add(index)
-            case "inline" if (
-                items and token.map and blocks[index - 1].type == "paragraph_open"
-            ):
-                line = token.map[0]
-                if not example_quotes and blocks[index - 2].type == "list_item_open":
-                    prose = visible_heading(token).lstrip()
-                    item = _labeled_check(prose, line)
-                    introduction, counted = list_requests[-1]
-                    if item is None and counted:
-                        item = _ListCheck(line, "")
-                        item.add_prose(prose, line)
-                    if item is not None:
-                        # A labeled peer may continue a request from the previous item.
-                        if not item.number or len(list_requests) > 1:
-                            item.list_introduction = introduction
-                        items[-1] = checks[index] = item
-                        continue
-                if item := next(
-                    (check for check in reversed(items) if check is not None), None
-                ):
-                    item.add_prose(visible_heading(token), line, bool(example_quotes))
-                    handled_prose.add(index)
-            case "fence" | "code_block" if items and not example_quotes:
-                if item := next(
-                    (check for check in reversed(items) if check is not None), None
-                ):
-                    item.substantive |= bool(token.content.strip())
-    for check in checks.values():
-        if check.following is not None:
-            check.following.coalesce_counts(count_origins)
-    return checks, handled_prose
-
-
-def _labeled_check(prose: str, line: int) -> _ListCheck | None:
-    label = CHECK_HEADING.match(prose)
-    if label is None:
-        return None
-    instruction = prose[label.end() :].lstrip()
-    if FORWARD_REFERENCE.match(instruction):
-        return None
-    check = _ListCheck(
-        line,
-        label[1] or "",
-        imperative=(
-            label[0].casefold() == "check"
-            and bool(instruction)
-            and not instruction.startswith((":", "-", "–", "—"))
-        ),
-    )
-    check.add_prose(instruction, line)
-    return check
+visible_heading = _heading_list_checks.visible_heading
 
 
 @dataclass
@@ -270,6 +74,9 @@ class _ProcedureHeadings:
             self.steps.append(index)
         if heading.is_platform:
             self.platform_headings.append(index)
+        self._route_heading_reference(index, visible)
+
+    def _route_heading_reference(self, index: int, visible: str) -> None:
         title = visible.lstrip()
         if label := CHECK_HEADING.match(title):
             if reference := self.forward_reference(title[label.end() :], index):
@@ -298,35 +105,45 @@ class _ProcedureHeadings:
             by_level.setdefault(level, []).append(" ".join(prose.casefold().split()))
 
     def add_prose(
-        self, token: Token, line: int, check: _ListCheck | None, quoted: bool
+        self, token: Token, line: int, check: ListCheck | None, quoted: bool
     ) -> None:
         if self.excluded_level is not None:
             return
         prose = visible_heading(token)
         heading = self.headings.get(self.current)
         if heading is None:
-            pending = self.references.get(self.current)
-            if (
-                check is not None
-                and pending is not None
-                and check.item().match(pending)
-            ):
-                return
-            reference = (
-                self.forward_reference(prose, line)
-                if check is None
-                else check.following
-            )
-            if reference is not None:
-                if self.preamble_line is None:
-                    self.preamble_line = line
-                self.add_reference(self.current, reference)
+            self._add_preamble_prose(prose, line, check)
             return
+        self._add_heading_prose(heading, prose, token.level, line, check, quoted)
+
+    def _add_preamble_prose(
+        self, prose: str, line: int, check: ListCheck | None
+    ) -> None:
+        pending = self.references.get(self.current)
+        if check is not None and pending is not None and check.item().match(pending):
+            return
+        reference = (
+            self.forward_reference(prose, line) if check is None else check.following
+        )
+        if reference is not None:
+            if self.preamble_line is None:
+                self.preamble_line = line
+            self.add_reference(self.current, reference)
+
+    def _add_heading_prose(
+        self,
+        heading: Heading,
+        prose: str,
+        level: int,
+        line: int,
+        check: ListCheck | None,
+        quoted: bool,
+    ) -> None:
         if not quoted:
             self.record_restriction_prose(prose)
             if (
                 self.numbered_scopes[-1][1]
-                and token.level == 1
+                and level == 1
                 and shared_scope_kind(prose) == "independent"
             ):
                 self.numbered_scopes[-1] = (heading.level, False)
@@ -334,26 +151,43 @@ class _ProcedureHeadings:
         if (
             not quoted
             and instruction
-            and (check.substantive if check is not None else _has_instruction(prose))
+            and (
+                check.substantive
+                if check is not None
+                else _heading_list_checks.has_instruction(prose)
+            )
         ):
             self.mark_substantive()
-        if check is not None and not instruction:
-            item = check.item()
-            reference = self.references.get(self.current)
-            if reference is not None and item.match(reference):
-                return
-            if reference is None and (not self.steps or self.current != self.steps[-1]):
-                self.check_items.setdefault(self.current, []).append(item)
-                if check.imperative and check.following and not heading.check_number:
-                    self.list_prerequisites.setdefault(
-                        self.current, CheckReference()
-                    ).extend(check.following)
-                return
+        if (
+            check is not None
+            and not instruction
+            and self._consume_or_record_check(heading, check)
+        ):
+            return
         reference = (
             check.following
             if check is not None
             else self.forward_reference(prose, line)
         )
+        self._route_prose_reference(heading, reference)
+
+    def _consume_or_record_check(self, heading: Heading, check: ListCheck) -> bool:
+        item = check.item()
+        pending = self.references.get(self.current)
+        if pending is not None:
+            return item.match(pending)
+        if self.steps and self.current == self.steps[-1]:
+            return False
+        self.check_items.setdefault(self.current, []).append(item)
+        if check.imperative and check.following and not heading.check_number:
+            self.list_prerequisites.setdefault(self.current, CheckReference()).extend(
+                check.following
+            )
+        return True
+
+    def _route_prose_reference(
+        self, heading: Heading, reference: CheckReference | None
+    ) -> None:
         if self.steps:
             self.add_reference(self.steps[-1], reference)
         elif heading.check_number is None:
@@ -402,14 +236,52 @@ class _ProcedureHeadings:
         return tree
 
 
+def _apply_procedure_token(
+    source: _ProcedureHeadings,
+    blocks: list[Token],
+    index: int,
+    bounds: tuple[int, int],
+    checks: dict[int, ListCheck],
+    handled_prose: set[int],
+    quoted: bool,
+) -> None:
+    token = blocks[index]
+    first, last = bounds
+    if token.type == "heading_open":
+        source.add_heading(first, last, int(token.tag[1:]), blocks[index + 1])
+    elif token.type == "inline" and blocks[index - 1].type != "heading_open":
+        if index not in handled_prose:
+            source.add_prose(token, first, checks.get(index), quoted)
+    elif (
+        token.type in {"fence", "code_block"}
+        and source.excluded_level is None
+        and token.content.strip()
+    ):
+        source.mark_substantive()
+    elif (
+        token.type == "html_block"
+        and source.excluded_level is None
+        and token.content.lstrip().startswith("<!--")
+    ):
+        source.record_restriction_prose(token.content)
+
+
 def procedure_tree(
     blocks: list[Token],
     lines: list[str],
     lesson_spans: list[tuple[int, int]],
     navigation: tuple[int, int] | None,
 ) -> tuple[dict[int, Heading], HeadingTree, list[tuple[int, int | None]]]:
+    """Classify authored headings and collect required spans from all lesson scopes.
+
+    The heading map and tree describe authored content. The required spans also
+    include managed lessons, in stable order by zero-based source start line.
+    A span ends at its exclusive source line, or at None if unresolved.
+    """
     count_origins: dict[int, int] = {}
-    checks, handled_prose = _list_checks(blocks, count_origins)
+    checks, handled_prose = _heading_list_checks.collect_list_checks(
+        blocks, count_origins
+    )
     authored = _ProcedureHeadings(count_origins)
     spans = iter(lesson_spans)
     lesson = next(spans, None)
@@ -443,23 +315,15 @@ def procedure_tree(
             if span is not None and span[0] <= first < span[1]:
                 continue
             source = managed
-        if token.type == "heading_open":
-            source.add_heading(first, last, int(token.tag[1:]), blocks[index + 1])
-        elif token.type == "inline" and blocks[index - 1].type != "heading_open":
-            if index not in handled_prose:
-                source.add_prose(token, first, checks.get(index), bool(quote_depth))
-        elif (
-            token.type in {"fence", "code_block"}
-            and source.excluded_level is None
-            and token.content.strip()
-        ):
-            source.mark_substantive()
-        elif (
-            token.type == "html_block"
-            and source.excluded_level is None
-            and token.content.lstrip().startswith("<!--")
-        ):
-            source.record_restriction_prose(token.content)
+        _apply_procedure_token(
+            source,
+            blocks,
+            index,
+            (first, last),
+            checks,
+            handled_prose,
+            bool(quote_depth),
+        )
     if lesson is not None:
         required.extend(managed.classify(lesson[1]).required_ends.items())
     tree = authored.classify(len(lines))

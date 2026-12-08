@@ -4,18 +4,22 @@ import re
 from collections.abc import Callable, Iterator, Mapping
 from functools import partial
 from html.parser import HTMLParser, attrfind_tolerant, tagfind_tolerant  # type: ignore[attr-defined]
-from itertools import chain, zip_longest
-from typing import TypedDict, cast
+from itertools import chain
+from typing import TypedDict, cast, override
 
 from markdown_it import MarkdownIt
 from markdown_it.common.html_re import attribute
-from markdown_it.helpers import parseLinkDestination
 from markdown_it.rules_block import StateBlock, html_block
 from markdown_it.rules_block.html_block import HTML_SEQUENCES
 from markdown_it.rules_inline import StateInline, html_inline, image, link
 from markdown_it.token import Token
 
 from .markdown_css import css_url_spans
+from .markdown_link_spans import (
+    INLINE_DESTINATION_ERROR,
+    mark_link_syntax,
+    replace_verified_links,
+)
 from .markdown_uri import normalize_html_url, target_depends_on_source
 
 MAX_EXPANDED_SECTION_BYTES = 32 * 1024**2
@@ -26,17 +30,17 @@ _OVERSIZED_OPEN_TAG = re.compile(
     rf"<[A-Za-z][A-Za-z0-9-]*(?>{attribute}){{{_MAX_TAG_ATTRIBUTES + 1}}}"
 )
 _HTML_ATTRIBUTE_LIMIT = "Canonical Markdown exceeds the per-tag HTML attribute limit."
-_INLINE_LINK_PREFIX = re.compile(r"\]\([ \t\r\n]*(?=[^\s)])")
 _POSSIBLE_REFERENCE = re.compile(r"(?<!\\)\[[^\]\r\n]+\](?!\()")
 
 type BlockStructure = tuple[str, bool, str | tuple[tuple[str, str], ...]]
 
 
 class SectionBudgetExceeded(ValueError):
-    pass
+    """Markdown preparation or expansion exceeded a resource bound."""
 
 
 def check_expansion(size: int, remaining: int) -> None:
+    """Reject a byte charge exceeding the remaining expansion budget."""
     if size > remaining:
         raise SectionBudgetExceeded(
             "Expanded Markdown sections exceed the 32 MiB preparation budget."
@@ -44,16 +48,20 @@ def check_expansion(size: int, remaining: int) -> None:
 
 
 class ReferenceDefinition(TypedDict):
+    """Parsed reference destination, title and source line range."""
+
     href: str
     title: str
     map: list[int]
 
 
 def reference_definitions(env: dict[str, object]) -> dict[str, ReferenceDefinition]:
+    """Read the parser's reference table, or an empty mapping if absent."""
     return cast(dict[str, ReferenceDefinition], env.get("references", {}))
 
 
 def reference_labels(token: Token) -> Iterator[str]:
+    """Yield resolved link and image reference labels, including inline children."""
     if token.type in {"link_open", "image"} and "label" in token.meta:
         yield token.meta["label"]
     for child in token.children or ():
@@ -105,6 +113,7 @@ def excerpt_reference_definitions(source: str, quote: str, max_bytes: int) -> st
 
 
 def reference_target(destination: str, title: str) -> str:
+    """Escape a destination and optional title for a CommonMark definition."""
     href = destination.replace("&", "&amp;")
     escaped = (
         title.replace("&", "&amp;")
@@ -116,6 +125,7 @@ def reference_target(destination: str, title: str) -> str:
 
 
 def reference_target_size(destination: str, title: str) -> int:
+    """Count the emitted UTF-8 bytes without rendering the reference target."""
     size = (
         2
         + (len(destination) if destination.isascii() else len(destination.encode()))
@@ -133,6 +143,7 @@ def reference_target_size(destination: str, title: str) -> int:
 
 
 def markdown_lines(text: str) -> list[str]:
+    """Split Markdown on LF, CRLF or CR while keeping the original delimiters."""
     return re.findall(r"[^\r\n]*(?:\r\n|\r|\n)|[^\r\n]+$", text)
 
 
@@ -143,6 +154,11 @@ def parse_markdown(
     map_link_destinations: bool = False,
     blocks_only: bool = False,
 ) -> list[Token]:
+    """Parse bounded CommonMark, collecting definitions in an optional environment.
+
+    An environment also enables labels on reference-use tokens. Blocks-only
+    mode runs normalization and block rules without inline tokenization.
+    """
     # Check before markdown-it allocates a token graph for dense documents.
     if text.count("\n") + text.count("\r") - text.count("\r\n") >= MAX_MARKDOWN_LINES:
         raise SectionBudgetExceeded(
@@ -169,55 +185,18 @@ def parse_markdown(
 
 
 def bounded_markdown_parser(options: Mapping[str, object]) -> MarkdownIt:
+    """Build a CommonMark parser with HTML guards and optional link-span hooks."""
     parser = MarkdownIt("commonmark", options)
     parser.inline.ruler.at("html_inline", bounded_html_inline)
     if options.get("map_link_destinations"):
-        parser.inline.ruler.at("link", partial(_mark_link_syntax, link, "link_open"))
-        parser.inline.ruler.at("image", partial(_mark_link_syntax, image, "image"))
+        parser.inline.ruler.at("link", partial(mark_link_syntax, link, "link_open"))
+        parser.inline.ruler.at("image", partial(mark_link_syntax, image, "image"))
     parser.block.ruler.at(
         "html_block",
         _bounded_html_block,
         {"alt": ["paragraph", "reference", "blockquote"]},
     )
     return parser
-
-
-def _mark_link_syntax(
-    rule: Callable[[StateInline, bool], bool],
-    token_type: str,
-    state: StateInline,
-    silent: bool,
-) -> bool:
-    start, first_token = state.pos, len(state.tokens)
-    if not rule(state, silent):
-        return False
-    if silent:
-        return True
-    tokens = state.tokens[first_token:]
-    token = next(token for token in tokens if token.type == token_type)
-    is_image = token_type == "image"
-    syntax_end = state.pos
-    if "label" not in token.meta:
-        label_end = state.md.helpers.parseLinkLabel(
-            state, start + is_image, not is_image
-        )
-        if destination_end := _link_prefix_end(state.src, label_end, state.pos):
-            token.meta["destination_span"] = label_end, destination_end
-            syntax_end = destination_end
-
-    if state.src.find("\\", start, syntax_end) != -1:
-        label_tokens = (token.children or ()) if is_image else tokens
-        offset = start + 2 if is_image else 0
-        cursor = start
-        for child in label_tokens:
-            if child.type == "html_inline":
-                html_start = offset + child.meta["source_start"]
-                if state.src.find("\\", cursor, html_start) != -1:
-                    break
-                cursor = html_start + len(child.content)
-        if state.src.find("\\", cursor, syntax_end) != -1:
-            token.meta["escaped_link"] = True
-    return True
 
 
 def _guard_html_open_tag(source: str, start: int, end: int) -> None:
@@ -229,6 +208,7 @@ def _guard_html_open_tag(source: str, start: int, end: int) -> None:
 
 
 def bounded_html_inline(state: StateInline, silent: bool) -> bool:
+    """Guard inline HTML before allocation, marking source offsets outside probes."""
     if state.pos + 2 < state.posMax:
         _guard_html_open_tag(state.src, state.pos, len(state.src))
     start = state.pos
@@ -261,7 +241,11 @@ def _bounded_html_block(
 
 
 class BoundedHTMLParser(HTMLParser):
+    """Reject oversized HTML attribute lists before the standard parser allocates."""
+
+    @override
     def parse_starttag(self, start: int) -> int:
+        """Validate the raw tag, then dispatch through the standard callbacks."""
         # Use HTMLParser's tolerant scanner before it materializes attribute tuples.
         raw = self.rawdata
         tag = tagfind_tolerant.match(raw, start + 1)
@@ -290,6 +274,7 @@ def _parse_html_tokens(blocks: list[Token], parser: BoundedHTMLParser) -> None:
 
 
 def check_css_relocation(target: str, directory_changed: bool = True) -> None:
+    """Reject inline CSS destinations that depend on the original document."""
     if target_depends_on_source(target, directory_changed):
         raise ValueError("An inline CSS destination cannot be safely relocated.")
 
@@ -306,7 +291,9 @@ class _RelativeHTMLLinkGuard(BoundedHTMLParser):
         self.directory_changed = directory_changed
         self.check_css = check_css
 
+    @override
     def handle_starttag(self, tag: str, attrs: list[tuple[str, str | None]]) -> None:
+        """Reject destinations outside the caller's supported HTML mappings."""
         if tag == "style" and self.check_css is not None:
             raise ValueError("An embedded stylesheet cannot be safely relocated.")
         if tag == "form" and all(name != "action" for name, _ in attrs):
@@ -340,6 +327,7 @@ class _RelativeHTMLLinkGuard(BoundedHTMLParser):
 def validate_html_relocation(
     blocks: list[Token], supported: Mapping[str, set[str]], directory_changed: bool
 ) -> None:
+    """Validate remaining HTML and CSS links before moving the document."""
     _parse_html_tokens(
         blocks,
         _RelativeHTMLLinkGuard(
@@ -360,7 +348,14 @@ def map_markdown_links(
     mapped_html: Mapping[str, set[str]] | None = None,
     block_structure: list[BlockStructure] | None = None,
 ) -> str:
-    """Map verified inline destination prefixes, leaving link titles in place."""
+    """Map verified inline destination prefixes, leaving link titles in place.
+
+    Unmodified source ranges retain their original line delimiters.
+    The replacement callback and optional definition omission can change delimiters.
+
+    Without a reference context, definitions must be accepted by reference_unchanged.
+    With a context, use its definitions during parsing and omit used local definitions.
+    """
     if "[" not in text and "<" not in text:
         return text
     env: dict[str, object] = (
@@ -384,53 +379,72 @@ def map_markdown_links(
     html = _RelativeHTMLLinkGuard(mapped_html, check_css=check_css)
     for token in blocks:
         if block_structure is not None and token.type != "definition":
-            content = (
-                tuple((child.type, child.content) for child in token.children or ())
-                if token.type == "inline"
-                else token.content
-            )
-            block_structure.append((token.type, token.hidden, content))
-        if token.type == "html_block":
-            html.feed(token.content)
-        if token.type != "inline" or token.map is None:
-            continue
-        children = token.children or ()
-        for child in children:
-            if child.type == "html_inline":
-                html.feed(child.content)
-        if reject_unresolved_references and any(
-            child.type == "text" and _POSSIBLE_REFERENCE.search(child.content)
-            for child in children
-        ):
-            raise ValueError("A possible reference depends on its source document.")
-        links = [
-            child
-            for child in children
-            if child.type in {"link_open", "image"} and "label" not in child.meta
-        ]
-        if not links:
-            continue
-        first_line, last_line = token.map
-        markup = "".join(lines[first_line:last_line])
-        if (
-            any(
-                child.type == "code_inline" and "](" in child.content
-                for child in children
-            )
-            or any(child.meta.get("escaped_link") for child in children)
-            or "](#)" in markup
-        ):
-            raise ValueError("An inline link destination cannot be safely relocated.")
-        replacements[first_line] = (
-            last_line,
-            "".join(
-                _replace_verified_links(token.content, links, markup, replace_link)
-            ),
+            block_structure.append(_link_block_structure(token))
+        replacement = _token_link_replacement(
+            token, lines, html, replace_link, reject_unresolved_references
         )
+        if replacement is not None:
+            first_line, last_line, content = replacement
+            replacements[first_line] = (last_line, content)
 
     if reference_context is not None:
         _omit_used_definitions(blocks, lines)
+    return _assemble_link_replacements(lines, replacements)
 
+
+def _link_block_structure(token: Token) -> BlockStructure:
+    content = (
+        tuple((child.type, child.content) for child in token.children or ())
+        if token.type == "inline"
+        else token.content
+    )
+    return token.type, token.hidden, content
+
+
+def _token_link_replacement(
+    token: Token,
+    lines: list[str],
+    html: _RelativeHTMLLinkGuard,
+    replace_link: Callable[[str, str], str],
+    reject_unresolved_references: bool,
+) -> tuple[int, int, str] | None:
+    if token.type == "html_block":
+        html.feed(token.content)
+    if token.type != "inline" or token.map is None:
+        return None
+    children = token.children or ()
+    for child in children:
+        if child.type == "html_inline":
+            html.feed(child.content)
+    if reject_unresolved_references and any(
+        child.type == "text" and _POSSIBLE_REFERENCE.search(child.content)
+        for child in children
+    ):
+        raise ValueError("A possible reference depends on its source document.")
+    links = [
+        child
+        for child in children
+        if child.type in {"link_open", "image"} and "label" not in child.meta
+    ]
+    if not links:
+        return None
+    first_line, last_line = token.map
+    markup = "".join(lines[first_line:last_line])
+    if (
+        any(child.type == "code_inline" and "](" in child.content for child in children)
+        or any(child.meta.get("escaped_link") for child in children)
+        or "](#)" in markup
+    ):
+        raise ValueError(INLINE_DESTINATION_ERROR)
+    content = "".join(
+        replace_verified_links(token.content, links, markup, replace_link)
+    )
+    return first_line, last_line, content
+
+
+def _assemble_link_replacements(
+    lines: list[str], replacements: dict[int, tuple[int, str]]
+) -> str:
     chunks = []
     cursor = 0
     for first_line, (last_line, replacement) in replacements.items():
@@ -439,62 +453,6 @@ def map_markdown_links(
         cursor = last_line
     chunks.extend(lines[cursor:])
     return "".join(chunks)
-
-
-def _replace_verified_links(
-    inline: str,
-    links: list[Token],
-    markup: str,
-    replace_link: Callable[[str, str], str],
-) -> Iterator[str]:
-    cursor = 0
-    for (first, end), target in _verified_link_targets(inline, links, markup):
-        yield markup[cursor:first]
-        yield replace_link(markup[first:end], target)
-        cursor = end
-    yield markup[cursor:]
-
-
-def _link_prefix_end(source: str, start: int, limit: int) -> int | None:
-    prefix = _INLINE_LINK_PREFIX.match(source, start, limit)
-    if prefix is None:
-        return None
-    destination = parseLinkDestination(source, prefix.end(), limit)
-    if destination.ok and destination.pos < limit:
-        delimiter = source[destination.pos]
-        if delimiter == ")" or delimiter.isspace():
-            return destination.pos
-    return None
-
-
-def _link_prefixes(source: str) -> Iterator[tuple[int, int]]:
-    cursor = 0
-    for candidate in _INLINE_LINK_PREFIX.finditer(source):
-        first = candidate.start()
-        if first >= cursor and (end := _link_prefix_end(source, first, len(source))):
-            yield first, end
-            cursor = end
-
-
-def _verified_link_targets(
-    inline: str, links: list[Token], markup: str
-) -> Iterator[tuple[tuple[int, int], str]]:
-    # Containers can strip prefixes. Confirm the same ordered spans in the
-    # inline tokens and the source without including title or closing syntax.
-    for span, token, raw_span in zip_longest(
-        _link_prefixes(inline), links, _link_prefixes(markup)
-    ):
-        if span is None or token is None or raw_span is None:
-            raise ValueError("An inline link destination cannot be safely relocated.")
-        prefix = markup[slice(*raw_span)]
-        if token.meta.get("destination_span") != span or (
-            inline[span[0] + 2 : span[1]].lstrip(" \t\r\n")
-            != prefix[2:].lstrip(" \t\r\n")
-        ):
-            raise ValueError("An inline link destination cannot be safely relocated.")
-        target = token.attrGet("href" if token.type == "link_open" else "src")
-        assert isinstance(target, str)
-        yield raw_span, target
 
 
 def _omit_used_definitions(blocks: list[Token], lines: list[str]) -> None:

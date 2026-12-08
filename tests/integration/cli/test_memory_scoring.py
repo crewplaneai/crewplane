@@ -282,6 +282,31 @@ def test_deadline_is_not_restarted_between_phases(tmp_path: Path, monkeypatch):
     assert "Retain protections." in selection.rendered
 
 
+def test_incomplete_dense_result_does_not_refresh_vector_cache(tmp_path, monkeypatch):
+    from tests.helpers.project_memory import markdown_role
+
+    install_cli_fixture(monkeypatch)
+    role = markdown_role(
+        "protected reads",
+        LessonProposal(title="protected reads", body="Retain protections."),
+    )
+
+    async def incomplete_dense(request, assets, remaining):
+        del assets, remaining
+        return lexical_dense_result(request).model_copy(update={"rankings": ()})
+
+    store = Mock()
+    monkeypatch.setattr(preflight, "score_dense", incomplete_dense)
+    monkeypatch.setattr(preflight, "store_vectors", store)
+
+    (selection,) = asyncio.run(preflight.score_roles((role,), tmp_path, True))
+
+    store.assert_not_called()
+    assert selection.retrieval_mode == "lexical"
+    assert "Retain protections." in selection.rendered
+    assert "Semantic scorer unavailable" in selection.diagnostic
+
+
 @requires_project_memory
 def test_reranker_token_omission_is_frozen_separately_from_rejection(
     tmp_path, monkeypatch

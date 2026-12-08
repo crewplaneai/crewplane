@@ -2,11 +2,15 @@
 
 import asyncio
 import socket
+from io import StringIO
 from pathlib import Path
+from threading import Event
+from time import monotonic
 from types import SimpleNamespace
 from unittest.mock import AsyncMock, Mock
 
 import pytest
+from rich.console import Console
 from typer.testing import CliRunner
 
 from crewplane.artifacts.memory import asset_installation
@@ -141,6 +145,123 @@ def test_missing_noninteractive_consent_never_mutates(prepared_setup, monkeypatc
     assert "--yes" in result.output
     assert filesystem_snapshot(case.root.parent) == before
     assert not case.calls
+
+
+def test_setup_deadline_restarts_after_consent(prepared_setup, monkeypatch):
+    case = prepared_setup
+    initial_time = monotonic()
+    clock = SimpleNamespace(now=initial_time)
+    inspect = Mock(wraps=setup.inspect_installation)
+    acquire = AsyncMock(wraps=setup.acquire_assets)
+
+    def confirm(prompt, default, prompt_suffix):
+        assert prompt == "Install retrieval evaluation assets from this offline bundle?"
+        assert default is False and prompt_suffix == " "
+        clock.now += 90
+        return True
+
+    monkeypatch.setattr(setup, "time", SimpleNamespace(monotonic=lambda: clock.now))
+    monkeypatch.setattr(setup, "interactive", Mock(return_value=True))
+    monkeypatch.setattr(setup.typer, "confirm", confirm)
+    monkeypatch.setattr(setup, "inspect_installation", inspect)
+    monkeypatch.setattr(setup, "acquire_assets", acquire)
+
+    result = run_init(case)
+
+    assert result.exit_code == 0, result.output
+    assert inspect.call_args_list[0].kwargs["deadline"] == (
+        initial_time + setup.SETUP_TIMEOUT_SECONDS
+    )
+    acquire.assert_awaited_once()
+    assert acquire.await_args.args[-1] == clock.now + setup.SETUP_TIMEOUT_SECONDS
+    assert inspect_installation(case.profile, case.cache).state == "ready"
+
+
+@pytest.mark.race
+def test_cancelled_setup_joins_verification_before_removing_generation(
+    prepared_setup, monkeypatch
+):
+    case = prepared_setup
+    original_verify = setup.verify_managed_runtime
+    release = Event()
+
+    async def exercise():
+        loop = asyncio.get_running_loop()
+        started = loop.create_future()
+
+        def verify_generation(generation, runtime, deadline):
+            loop.call_soon_threadsafe(started.set_result, generation)
+            assert release.wait(5), "Verification worker was not released."
+            assert generation.is_dir()
+            return original_verify(generation, runtime, deadline)
+
+        monkeypatch.setattr(setup, "verify_managed_runtime", verify_generation)
+        task = asyncio.create_task(
+            setup.initialize_memory(
+                case.root, Console(file=StringIO()), yes=True, from_dir=case.bundle
+            )
+        )
+        try:
+            generation = await asyncio.wait_for(asyncio.shield(started), 5)
+            task.cancel()
+            resumed = loop.create_future()
+            loop.call_soon(resumed.set_result, None)
+            await resumed  # Let the cancellation run before releasing the worker.
+            assert not task.done()
+            assert generation.is_dir()
+            release.set()
+            with pytest.raises(asyncio.CancelledError):
+                await asyncio.wait_for(task, 5)
+            assert not generation.exists()
+        finally:
+            release.set()
+            if not task.done():
+                task.cancel()
+            await asyncio.gather(task, return_exceptions=True)
+
+    asyncio.run(exercise())
+
+    assert case.calls == ["provision"]
+    assert inspect_installation(case.profile, case.cache).state == "missing"
+
+
+@pytest.mark.race
+def test_publication_has_no_cancellation_gap_during_final_recheck(
+    prepared_setup, monkeypatch
+):
+    case = prepared_setup
+    read_draft = asset_installation._read_publication_draft
+
+    async def exercise():
+        loop = asyncio.get_running_loop()
+        cancellations = []
+
+        def request_cancellation():
+            cancellations.append(task.cancel())
+
+        def recheck_and_queue_cancel(*args, **kwargs):
+            loop.call_soon_threadsafe(request_cancellation)
+            return read_draft(*args, **kwargs)
+
+        monkeypatch.setattr(
+            asset_installation, "_read_publication_draft", recheck_and_queue_cancel
+        )
+        task = asyncio.create_task(
+            setup.initialize_memory(
+                case.root, Console(file=StringIO()), yes=True, from_dir=case.bundle
+            )
+        )
+        (result,) = await asyncio.wait_for(
+            asyncio.gather(task, return_exceptions=True), 5
+        )
+        return result, cancellations
+
+    result, cancellations = asyncio.run(exercise())
+
+    assert case.calls == ["provision", "verify"]
+    assert inspect_installation(case.profile, case.cache).state == "ready"
+    assert result is None
+    assert cancellations == [False]
 
 
 @pytest.mark.race
