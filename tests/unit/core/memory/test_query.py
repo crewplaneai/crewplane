@@ -9,6 +9,10 @@ from crewplane.core.memory.query import (
     CapturedFileContribution,
     QueryContribution,
     build_query,
+    extend_token_edge,
+    join_token_edges,
+    normalized_token_ranges,
+    token_edge,
 )
 
 
@@ -273,6 +277,29 @@ def test_normalized_tokens_do_not_report_nonexistent_lexical_omissions():
         ]
         assert queries[0].terms == queries[1].terms == (composed,)
         assert all(not query.exclusions for query in queries)
+
+
+def test_compatibility_expansions_and_cuts_keep_authored_offsets():
+    text = "ﬃ cafe\u0301 file"
+    assert tuple(normalized_token_ranges(text)) == (
+        ("ffi", 0, 1),
+        ("café", 2, 7),
+        ("file", 8, 12),
+    )
+    assert tuple(normalized_token_ranges(text, (6,))) == (
+        ("ffi", 0, 1),
+        ("file", 8, 12),
+    )
+
+
+def test_joiner_before_a_mark_stops_edge_composition():
+    mark = token_edge("\uff9e")
+    closed = extend_token_edge(mark, "a")
+
+    assert mark != closed
+    assert closed == join_token_edges(mark, "word")
+    assert extend_token_edge(closed, "\u0301") == closed
+    assert join_token_edges(token_edge("./"), mark) == "boundary"
 
 
 def test_omitted_joined_token_records_both_source_ranges():
