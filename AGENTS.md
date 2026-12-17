@@ -80,7 +80,37 @@ resource limits. Ship tested defaults in the release. Maintainers own calibratio
 quality checks, and performance benchmarks. Enabling memory takes one command,
 `crewplane memory init`, with explicit consent for optional numerical downloads. Recall and
 learning must work with those defaults without asking users to configure models,
-tune thresholds, run benchmarks, or supply release assets. Current Markdown is the authority. Automatically save compatible lessons against the captured baseline and report complete proposals and confirmed locations per run.
+tune thresholds, run benchmarks, or supply release assets.
+
+Editable Markdown is the source of truth.
+
+- **The existing LLM call** judges scope, approvals, rejections and conflicts.
+  Replacements require explicit approval for the same scope. Test these
+  judgments with extraction cases.
+- **Centralize lesson matching and proposal classification.** Reuse the same
+  matching rules across extraction, publication, reconciliation and reporting.
+  Resolve conflicts across the whole batch, regardless of proposal order.
+  A matching addition must never bypass a blocked replacement.
+- **Python** verifies evidence IDs and a contiguous verbatim quote for each
+  replacement. Under the writer lock, recheck the source, complete snapshot
+  and permission ID observed before extraction for that exact revision.
+  Independently veto equivalent copies across the corpus, accounting for
+  Markdown formatting, aliases and resolved links.
+- **Only local current permissions authorize edits and filing.** Never derive
+  them from run history, the index or matching text. Persist observed losses
+  even on a no-op learning pass. Revoke before changing a revision and grant
+  only after verified readback, including source removal for a move. Preserve
+  confirmed saves and report permission failures separately. Check both
+  byte limits and incoming links at each reachable file revision.
+- **Save compatible additions and verified replacements automatically.** Report
+  complete proposals and confirmed locations per run. Distinguish verified
+  current locations from historical extraction locations. Leave unresolved
+  conflicts unsaved and show both rules, file, line and decision needed for
+  manual editing.
+
+When extraction fails, display provider errors directly in the interactive
+console, skip learning report publication, and leave project memory unchanged.
+Never persist provider errors in learning reports.
 
 ### Workflow schema, parsing, and composition
 

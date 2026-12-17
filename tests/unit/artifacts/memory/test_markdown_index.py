@@ -5,6 +5,7 @@ import stat
 import struct
 from concurrent.futures import ThreadPoolExecutor
 from contextlib import closing
+from dataclasses import replace
 from threading import Barrier
 
 import pytest
@@ -17,7 +18,7 @@ from crewplane.cli.memory.setup_project import initialize_directory
 from crewplane.core.memory.models import digest_payload
 from crewplane.core.memory.query import QueryContribution, build_query
 from crewplane.core.memory.scoring import SectionVector
-from crewplane.core.memory.sections import SectionBudget
+from crewplane.core.memory.sections import MarkdownSection, SectionBudget
 from crewplane.core.memory.settings import MemorySettings
 from tests.helpers.hybrid_memory import (
     IDENTITY,
@@ -34,8 +35,8 @@ def test_expanded_corpus_over_budget_cannot_publish_a_partial_index(
     tmp_path, monkeypatch, writable
 ):
     path = initialize_directory(tmp_path)
-    path.write_text("# Scope\n\nOnly on Linux.\n\n## Lesson one\n\nKeep this.\n")
-    path.with_name("topic.md").write_text("## Lesson two\n\nKeep this too.\n")
+    path.write_text("# Project memory\n\n- Only on Linux, keep this.\n")
+    path.with_name("topic.md").write_text("- Keep this too.\n")
     monkeypatch.setattr(index, "SectionBudget", lambda: SectionBudget(500))
     snapshot = capture_snapshot(tmp_path)
     with pytest.raises(ValueError, match="Expanded Markdown sections"):
@@ -77,12 +78,15 @@ def test_corrupt_or_missing_index_uses_current_markdown(tmp_path, rebuild):
     if rebuild:
         sqlite_fts5_or_skip()
     path = initialize_directory(tmp_path)
-    path.write_text("## Retries\n\nUse current deadlines.")
+    path.write_text("- For retries, use current deadlines.")
     snapshot = capture_snapshot(tmp_path)
     cache = index.cache_path(tmp_path, True)
     cache.write_bytes(b"corrupt database")
     readonly = index.prepare_memory(snapshot, False)
-    assert readonly.engine == "memory" and readonly.sections[0].headings == ("Retries",)
+    assert (
+        readonly.engine == "memory"
+        and "use current deadlines." in readonly.sections[0].content
+    )
     assert cache.read_bytes() == b"corrupt database"
     if not rebuild:
         return
@@ -98,7 +102,7 @@ def test_corrupt_or_missing_index_uses_current_markdown(tmp_path, rebuild):
 def test_repair_leaves_changed_destination_alone(tmp_path, monkeypatch, change):
     sqlite_fts5_or_skip()
     path = initialize_directory(tmp_path)
-    path.write_bytes(b"## Retries\n\nUse current deadlines.")
+    path.write_bytes(b"- For retries, use current deadlines.")
     snapshot = capture_snapshot(tmp_path)
     cache = index.cache_path(tmp_path, True)
     cache.write_bytes(b"corrupt database")
@@ -119,7 +123,7 @@ def test_repair_leaves_changed_destination_alone(tmp_path, monkeypatch, change):
 
     assert view.engine == "memory"
     assert view.diagnostic == "The index changed during repair."
-    assert view.sections[0].headings == ("Retries",)
+    assert "use current deadlines." in view.sections[0].content
     if change == "index-replaced":
         assert cache.read_bytes() == b"replacement"
         assert set(cache.parent.iterdir()) == {cache, displaced}
@@ -133,12 +137,12 @@ def test_repair_leaves_changed_destination_alone(tmp_path, monkeypatch, change):
 def test_cached_and_fresh_sections_share_budget_during_refresh(tmp_path, monkeypatch):
     sqlite_fts5_or_skip()
     path = initialize_directory(tmp_path)
-    path.write_bytes(b"# Scope\n\nOnly on Linux.\n\n## Lesson one\n\nKeep this.\n")
+    path.write_bytes(b"# Project memory\n\n- Only on Linux, keep this.\n")
     old_snapshot = capture_snapshot(tmp_path)
     initial = index.prepare_memory(old_snapshot, True)
     cache = index.cache_path(tmp_path, False)
     before = cache.read_bytes()
-    path.with_name("topic.md").write_bytes(b"## Lesson two\n\nKeep this too.\n")
+    path.with_name("topic.md").write_bytes(b"- Keep this too.\n")
     new_snapshot = capture_snapshot(tmp_path)
     monkeypatch.setattr(index, "SectionBudget", lambda: SectionBudget(500))
 
@@ -158,7 +162,7 @@ def test_index_keeps_private_markdown_owner_only_under_a_shared_umask(
 ):
     sqlite = sqlite_fts5_or_skip()
     source = initialize_directory(tmp_path)
-    source.write_bytes(b"## Billing\n\nKeep the private billing ledger.")
+    source.write_bytes(b"- Keep the private billing ledger.")
     snapshot = capture_snapshot(tmp_path)
     cache = tmp_path / ".crewplane/cache/memory-index.sqlite3"
     previous = os.umask(0o022)
@@ -180,15 +184,47 @@ def test_index_keeps_private_markdown_owner_only_under_a_shared_umask(
 
 
 @requires_project_memory
+@pytest.mark.parametrize("use_index", [False, True], ids=["in-memory", "indexed"])
+def test_only_the_bullet_using_a_reference_matches_its_target(tmp_path, use_index):
+    if use_index:
+        sqlite_fts5_or_skip()
+    root = initialize_directory(tmp_path)
+    topic = root.parent / "fulfillment" / "release.md"
+    topic.parent.mkdir()
+    topic.write_bytes(
+        b"- Before deployment, follow the [runbook][ops] and check staging metrics.\n"
+        b"- Label [invoices][bills].\n\n  [bills]: receipts.md\n  [ops]: quasar-rollout.md\n"
+    )
+    view = index.prepare_memory(capture_snapshot(tmp_path), use_index)
+    queries = {
+        term: build_query(
+            (QueryContribution(kind="literal", source="task", text=term),)
+        )
+        for term in ("quasar-rollout", "receipts", "fulfillment")
+    }
+
+    view, ranks = index.keyword_rankings(tmp_path, view, queries)
+
+    assert view.engine == ("fts5" if use_index else "memory")
+    assert [view.by_id[key].line for key in ranks["quasar-rollout"]] == [1]
+    assert [view.by_id[key].line for key in ranks["receipts"]] == [2]
+    assert not ranks["fulfillment"]
+    invoices = view.by_id[ranks["receipts"][0]]
+    assert "receipts.md" in invoices.encoder_text
+    assert "quasar-rollout" not in invoices.encoder_text
+    assert "quasar-rollout" in invoices.markdown
+
+
+@requires_project_memory
 def test_fts_keeps_the_exact_identifier_among_punctuation_variants(tmp_path):
     sqlite_fts5_or_skip()
     path = initialize_directory(tmp_path)
     variants = [
-        f"## Billing tenant {tenant}\n\nThe old HTTP method is `invoice.settle`."
+        f"- For billing tenant {tenant}, the old HTTP method is `invoice.settle`."
         for tenant in range(30)
     ]
     exact = (
-        "## Python worker\n\nCall `invoice_settle` for queue dispatch. "
+        "- For the Python worker, call `invoice_settle` for queue dispatch. "
         "Before acknowledging the batch, verify its settlement status, "
         "record the result and preserve the reconciliation details."
     )
@@ -201,7 +237,7 @@ def test_fts_keeps_the_exact_identifier_among_punctuation_variants(tmp_path):
     view, ranks = index.keyword_rankings(tmp_path, view, {"task": query})
 
     assert view.engine == "fts5"
-    assert view.by_id[ranks["task"][0]].headings == ("Python worker",)
+    assert "Python worker" in view.by_id[ranks["task"][0]].content
 
 
 @requires_project_memory
@@ -210,7 +246,7 @@ def test_empty_rankings_keep_matching_view_but_stale_view_uses_frozen_markdown(
 ):
     sqlite_fts5_or_skip()
     path = initialize_directory(tmp_path)
-    path.write_bytes(b"## Deadline\n\nUse monotonic checks.")
+    path.write_bytes(b"- Deadline: Use monotonic checks.")
     old = index.prepare_memory(capture_snapshot(tmp_path), True)
     query = build_query(
         (QueryContribution(kind="literal", source="task", text="monotonic"),)
@@ -220,7 +256,7 @@ def test_empty_rankings_keep_matching_view_but_stale_view_uses_frozen_markdown(
     with pytest.raises(TimeoutError, match="Whole memory compilation deadline"):
         index.keyword_rankings(tmp_path, old, {"task": query}, deadline=0.0)
 
-    path.write_bytes(b"## Backoff\n\nUse jitter.")
+    path.write_bytes(b"- Backoff: Use jitter.")
     current = index.prepare_memory(capture_snapshot(tmp_path), True)
     assert index.keyword_rankings(tmp_path, current, {"task": query}) == (
         current,
@@ -239,7 +275,7 @@ def test_empty_rankings_keep_matching_view_but_stale_view_uses_frozen_markdown(
 def test_missing_fts5_uses_frozen_lexical_engine(tmp_path, monkeypatch):
     sqlite = pytest.importorskip("sqlite3")
     path = initialize_directory(tmp_path)
-    path.write_text("## Retry\n\nUse one deadline.")
+    path.write_text("- Retry: Use one deadline.")
 
     def unavailable(*args, **kwargs):
         del args, kwargs
@@ -259,9 +295,9 @@ def test_missing_fts5_uses_frozen_lexical_engine(tmp_path, monkeypatch):
 @pytest.mark.race
 def test_concurrent_generations_only_return_requested_files(tmp_path):
     path = initialize_directory(tmp_path)
-    path.write_text("## Deadline\n\nOld procedure.")
+    path.write_text("- Deadline: Old procedure.")
     old = capture_snapshot(tmp_path)
-    path.write_text("## Deadline\n\nNew procedure.")
+    path.write_text("- Deadline: New procedure.")
     new = capture_snapshot(tmp_path)
     barrier = Barrier(2)
     query = build_query(
@@ -287,9 +323,9 @@ def test_warm_search_reuses_exact_encoder_inputs_and_evicts_changed_scope_and_re
 ):
     sqlite_fts5_or_skip()
     path = initialize_directory(tmp_path)
-    path.write_text("# Linux\n\nOnly on Linux.\n\n## Deadline\n\nUse deadline checks.")
+    path.write_text("# Project memory\n\n- Only on Linux. Use deadline checks.")
     sibling = path.with_name("other.md")
-    sibling.write_text("## Deadline settings\n\nSet defaults.")
+    sibling.write_text("- Deadline settings: Set defaults.")
     install_cli_fixture(monkeypatch)
     calls = []
 
@@ -340,8 +376,8 @@ def test_invalid_cached_vector_is_rejected(values):
 def test_inconsistent_committed_generation_is_disposable(tmp_path, damage):
     sqlite = sqlite_fts5_or_skip()
     path = initialize_directory(tmp_path)
-    path.write_text("## Deadline\n\nUse monotonic checks.")
-    path.with_name("other.md").write_text("## Charge\n\nKeep idempotency keys.")
+    path.write_text("- Deadline: Use monotonic checks.")
+    path.with_name("other.md").write_text("- Charge: Keep idempotency keys.")
     snapshot = capture_snapshot(tmp_path)
     initial = index.prepare_memory(snapshot, True)
     dbpath = index.cache_path(tmp_path, False)
@@ -362,3 +398,91 @@ def test_inconsistent_committed_generation_is_disposable(tmp_path, damage):
     assert dbpath.read_bytes() == before
     assert index.prepare_memory(snapshot, True) == initial
     assert index.prepare_memory(snapshot, False) == initial
+
+
+@requires_project_memory
+def test_warm_legacy_parser_cache_rebuilds_identical_source_into_bullets(
+    tmp_path, monkeypatch
+):
+    sqlite_fts5_or_skip()
+    path = initialize_directory(tmp_path)
+    path.write_text("- Use the original claim token.\n- Verify lease expiry.\n")
+    snapshot = capture_snapshot(tmp_path)
+    legacy = replace(snapshot, parser="commonmark-sections-v61")
+
+    def legacy_section(path, data, budget):
+        from hashlib import sha256
+
+        whole_file = MarkdownSection(
+            path=path,
+            line=1,
+            headings=(),
+            scope="",
+            markdown=data.decode().rstrip(),
+            source_hash=sha256(data).hexdigest(),
+        )
+        budget.charge_section(whole_file)
+        return (whole_file,)
+
+    with monkeypatch.context() as patch:
+        patch.setattr(index, "section_markdown", legacy_section)
+        warm_legacy = index.prepare_memory(legacy, True)
+    assert warm_legacy.engine == "fts5"
+    assert len(warm_legacy.sections) == 1
+    read_only = index.prepare_memory(snapshot, False)
+    assert read_only.engine == "memory"
+    rebuilt = index.prepare_memory(snapshot, True)
+    assert rebuilt.engine == "fts5"
+    assert rebuilt.sections == read_only.sections
+    assert tuple(section.line for section in rebuilt.sections) == (1, 2)
+    assert tuple(section.markdown for section in rebuilt.sections) == (
+        "- Use the original claim token.",
+        "- Verify lease expiry.",
+    )
+
+
+@requires_project_memory
+@pytest.mark.parametrize("encoding", ["utf-8", "utf-8-sig"])
+def test_tied_selection_is_title_invariant_for_warm_rebuilt_and_fallback_index(
+    tmp_path, encoding
+):
+    sqlite_fts5_or_skip()
+    path = initialize_directory(tmp_path)
+    body = "".join(
+        f"- For queueTie, retain option {letter}.\n" for letter in "abcdefgh"
+    )
+    previous = None
+    for title in ("", "# Project memory\n\n", ""):
+        path.write_bytes((title + body).encode(encoding))
+        cold = asyncio.run(
+            preflight.search_memory(tmp_path, "queueTie", MemorySettings(max_records=5))
+        )
+        warm = asyncio.run(
+            preflight.search_memory(tmp_path, "queueTie", MemorySettings(max_records=5))
+        )
+        cache = index.cache_path(tmp_path, False)
+        cache.unlink()
+        rebuilt = asyncio.run(
+            preflight.search_memory(tmp_path, "queueTie", MemorySettings(max_records=5))
+        )
+        cache.unlink()
+        snapshot = capture_snapshot(tmp_path)
+        fallback = index.prepare_memory(snapshot, False)
+        query = build_query(
+            (QueryContribution(kind="literal", source="task", text="queueTie"),)
+        )
+        effective, ranks = index.keyword_rankings(tmp_path, fallback, {"task": query})
+        assert effective.engine == "memory"
+        assert [
+            effective.by_id[key].markdown for key in ranks["task"]
+        ] == body.splitlines()
+        for result in (cold, warm, rebuilt):
+            assert result.lexical_engine == "fts5"
+            assert [s.markdown for s in result.selected] == body.splitlines()[:5]
+            assert [s.line for s in result.selected] == list(
+                range(3 if title else 1, 8 if title else 6)
+            )
+        current = tuple(s.identity for s in rebuilt.selected)
+        if previous is not None:
+            assert current != previous
+        previous = current

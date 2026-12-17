@@ -12,8 +12,8 @@ from crewplane.artifacts.memory.selections import (
     validate_memory_selection_receipt,
 )
 from crewplane.cli.run.preflight import materialize_preflight_success
-from crewplane.core.memory.candidates import LessonProposal
 from crewplane.core.preflight.serialization import pretty_sorted_json_bytes
+from tests.helpers.memory import compatible_lesson
 from tests.helpers.platforms import symlink_or_skip
 from tests.helpers.project_memory import (
     compile_memory_workflow,
@@ -27,7 +27,7 @@ from tests.helpers.project_memory import (
     [
         None,
         "Use verified bytes.",
-        "Use [verified bytes][proof].\n\n## Evidence\n\n[proof]: guide.md",
+        "Use [verified bytes][proof].\n\n[proof]: guide.md",
     ],
     ids=["unmatched", "plain", "reference-definition"],
 )
@@ -35,7 +35,7 @@ def test_materialization_publishes_receipt_even_without_matching_memory(
     tmp_path: Path, body: str | None
 ) -> None:
     snapshot = (
-        markdown_memory(LessonProposal(title="Protected reads", body=body))
+        markdown_memory(compatible_lesson(title="Protected reads", body=body))
         if body is not None
         else markdown_memory()
     )
@@ -52,7 +52,7 @@ def test_materialization_publishes_receipt_even_without_matching_memory(
     selected = preview.memory_selections[0].selected
     if body is not None:
         (section,) = selected
-        assert bool(section.references) == ("[proof]" in body)
+        assert ("[proof]" in section.content) == ("[proof]" in body)
     else:
         assert not selected
     receipt = output.stages_dir / "preflight/memory-selection.json"
@@ -98,7 +98,7 @@ def test_receipt_and_historical_plan_disagreement_is_explicit(
         tmp_path,
         memory_workflow("protected reads"),
         markdown_memory(
-            LessonProposal(title="Protected reads", body="Use verified bytes.")
+            compatible_lesson(title="Protected reads", body="Use verified bytes.")
         ),
     )
     output = OutputManager("memory", tmp_path / ".crewplane")
@@ -143,7 +143,7 @@ def test_new_inspection_dates_do_not_prevent_valid_historical_reuse(
     tmp_path: Path,
 ) -> None:
     snapshot = markdown_memory(
-        LessonProposal(title="Protected reads", body="Use verified bytes.")
+        compatible_lesson(title="Protected reads", body="Use verified bytes.")
     )
     first = compile_memory_workflow(
         tmp_path, memory_workflow("protected reads"), snapshot
@@ -169,7 +169,7 @@ def test_historical_reuse_rejects_recall_outside_the_frozen_append_boundary(
         tmp_path,
         memory_workflow("protected reads"),
         markdown_memory(
-            LessonProposal(title="Protected reads", body="Use verified bytes.")
+            compatible_lesson(title="Protected reads", body="Use verified bytes.")
         ),
     )
     output = OutputManager("memory", tmp_path / ".crewplane")

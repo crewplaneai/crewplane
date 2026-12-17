@@ -1,6 +1,8 @@
 from __future__ import annotations
 
 import json
+import os
+import stat
 from collections.abc import Iterator, Mapping, Sequence
 from functools import partial
 from pathlib import Path
@@ -147,7 +149,19 @@ def _read_claude_settings_file(
         base_directory = Path.cwd() if working_directory is None else working_directory
         settings_path = base_directory / settings_path
     try:
-        return settings_path.read_text(encoding="utf-8")
+        # A reasoning check must not wait for or consume the provider's input stream.
+        with open(
+            settings_path,
+            encoding="utf-8",
+            opener=lambda path, flags: os.open(
+                path, flags | getattr(os, "O_NONBLOCK", 0)
+            ),
+        ) as settings_file:
+            if not stat.S_ISREG(os.fstat(settings_file.fileno()).st_mode):
+                raise ValueError(
+                    "Claude settings must be a regular file to inspect reasoning."
+                )
+            return settings_file.read()
     except (OSError, UnicodeError, ValueError) as exc:
         raise ValueError(
             "Cannot validate the Claude --settings file against the workflow "

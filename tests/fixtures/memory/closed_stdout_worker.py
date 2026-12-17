@@ -34,4 +34,4 @@ assert parent.can_learn
 assert receipt is not None and receipt.extraction_status == "succeeded"
 assert receipt.proposals[0].disposition == "saved"
 assert receipt.terminal_delivery == "failed"
-assert "terminal preparation" in receipt.delivery_errors
+assert "terminal finalization" in receipt.delivery_errors

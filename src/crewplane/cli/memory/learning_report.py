@@ -1,8 +1,6 @@
 """Presentation and independent delivery of one complete learning payload."""
 
-import json
 import os
-import re
 import stat
 import sys
 from io import TextIOWrapper
@@ -13,209 +11,58 @@ from rich.console import Console
 
 from crewplane.architecture.contracts.run_summary import LEARNING_END, LEARNING_START
 from crewplane.artifacts.memory.reports import merge_summary, save_outcome
-from crewplane.core.memory.learning import LearningOutcome, Proposal
+from crewplane.core.memory.learning import LearningOutcome
+from crewplane.observability.log_presentation.limits import (
+    DEFAULT_MAX_DISPLAY_CHARS_PER_RECORD,
+)
+from crewplane.observability.log_presentation.sanitize import sanitize_text
 
+from .learning_rendering import render_body
 from .rendering import terminal_text
 
-_RECOVERY_PREFIX = "<!-- receipt recovery "
 _RECEIPT_METADATA_FAILURE = "receipt delivery metadata"
-_SUMMARY_STATE = {
-    "organization_status",
-    "organization_reason",
-    "index_status",
-    "report_status",
-    "receipt_delivery",
-    "summary_delivery",
-    "prepared_copies",
-    "delivery_errors",
-    "delivery_revision",
-    "terminal_delivery",
-}
-_PROPOSAL_STATE = {"disposition", "reason", "actual_paths"}
-
-
-def _receipt_recovery_marker(outcome: LearningOutcome) -> str:
-    has_prepared_receipt = (
-        outcome.receipt_delivery == "failed" and "receipt" in outcome.prepared_copies
-    )
-    if outcome.report_status != "partial" or not (
-        has_prepared_receipt or _RECEIPT_METADATA_FAILURE in outcome.delivery_errors
-    ):
-        return ""
-    # The older receipt already holds the complete proposal payload.
-    state = outcome.model_dump(mode="json", include=_SUMMARY_STATE)
-    state["proposals"] = [
-        proposal.model_dump(mode="json", include=_PROPOSAL_STATE)
-        for proposal in outcome.proposals
-    ]
-    encoded = json.dumps(state, separators=(",", ":")).replace(">", r"\u003e")
-    return f"{_RECOVERY_PREFIX}{encoded} -->\n"
-
-
-def recover_summary_outcome(
-    section: str, receipt: LearningOutcome
-) -> LearningOutcome | None:
-    """Recover a candidate only if it reproduces the retained summary section."""
-    lines = section.removeprefix(LEARNING_START).split("\n", 3)
-    if len(lines) < 4 or not lines[2].startswith(_RECOVERY_PREFIX):
-        if receipt.delivery_revision != 1:
-            return None
-        # The first summary write only updates the summary delivery status.
-        finalized = receipt.model_copy(
-            update={"summary_delivery": "finalized", "delivery_revision": 2}
-        )
-        if render_learning(finalized, for_summary=True) == section:
-            return finalized
-        return None
-    recovered = _decode_summary_recovery(lines[2], receipt)
-    if recovered is None:
-        return None
-    # A failed final receipt can leave the summary as the only copy of the save outcome.
-    if recovered.receipt_delivery == "failed" and section.endswith(
-        LEARNING_END.removesuffix("\n")
-    ):
-        section += "\n"
-    return (
-        recovered if render_learning(recovered, for_summary=True) == section else None
-    )
-
-
-def _decode_summary_recovery(
-    marker: str, receipt: LearningOutcome
-) -> LearningOutcome | None:
-    try:
-        state = json.loads(marker.removeprefix(_RECOVERY_PREFIX).removesuffix(" -->"))
-        if not isinstance(state, dict):
-            return None
-        proposals = state.pop("proposals", None)
-        if (
-            state.keys() != _SUMMARY_STATE
-            or not isinstance(proposals, list)
-            or any(
-                not isinstance(fields, dict) or fields.keys() != _PROPOSAL_STATE
-                for fields in proposals
-            )
-        ):
-            return None
-        data = receipt.model_dump()
-        data.update(state)
-        data["proposals"] = [
-            {**proposal.model_dump(), **fields}
-            for proposal, fields in zip(receipt.proposals, proposals, strict=True)
-        ]
-        return LearningOutcome.model_validate(data)
-    except (ValueError, RecursionError):
-        return None
-
-
-def message(outcome: LearningOutcome) -> str:
-    counts = outcome.counts()
-    if outcome.extraction_status == "skipped":
-        return f"Learning skipped {outcome.extraction_reason}. 0 new proposals await review."
-    if outcome.extraction_status == "failed":
-        return (
-            f"Learning failed: {outcome.extraction_reason}. 0 new proposals await review. "
-            "No new validated proposals were produced. The workflow's recorded result is unchanged."
-        )
-    if not counts["new_proposal_count"]:
-        duplicate = (
-            " All extracted lessons were already present."
-            if counts["duplicate_count"]
-            else ""
-        )
-        return (
-            "Extraction completed. No new lesson proposed. 0 new proposals await review."
-            + duplicate
-        )
-    number = counts["new_proposal_count"]
-    locations = sorted(
-        {
-            path
-            for p in outcome.proposals
-            if p.disposition == "saved"
-            for path in p.actual_paths
-        }
-    )
-    if counts["saved_count"] == number:
-        if any(p.current_location_unconfirmed for p in outcome.proposals):
-            return f"{number} new proposals for review. {number} new lessons saved automatically. Some current locations could not be confirmed."
-        return f"{number} new proposals for review. {number} new lessons saved automatically to {', '.join(locations)} and active for future runs."
-    if outcome.report_status == "prepared":
-        return f"{number} new proposals for review. Saving is pending."
-    return f"{number} new proposals for review: {counts['saved_count']} saved, {counts['unsaved_count']} not saved, {counts['unconfirmed_count']} unconfirmed."
-
-
-def _proposal_lines(proposal: Proposal, prepared: bool) -> list[str]:
-    fence = "`" * max(
-        3,
-        1 + max((len(run) for run in re.findall(r"`+", proposal.markdown)), default=0),
-    )
-    lines = [
-        f"### {proposal.title}",
-        f"Proposal {proposal.proposal_id}",
-        f"Disposition: {proposal.disposition} {proposal.reason}".rstrip(),
-        f"Intended destination: {proposal.intended_path}",
-    ]
-    if proposal.duplicate_of is not None:
-        lines.append(f"Matches proposal {proposal.duplicate_of}")
-    location_label = (
-        "Baseline duplicate location"
-        if prepared and proposal.disposition == "duplicate"
-        else "Confirmed location"
-    )
-    lines.extend(f"{location_label}: {path}" for path in proposal.actual_paths)
-    if proposal.current_location_unconfirmed:
-        lines.extend(
-            (
-                f"Confirmed append: {proposal.intended_path}",
-                "Current location could not be confirmed.",
-            )
-        )
-    elif proposal.disposition == "save_unconfirmed":
-        lines.append(f"Inspect {proposal.intended_path} before copying this lesson.")
-    elif proposal.disposition == "unsaved":
-        lines.append(
-            f"To apply manually, review and copy the complete lesson to {proposal.intended_path}."
-        )
-    return [*lines, "", fence + "markdown", proposal.markdown, fence, ""]
 
 
 def render_learning(outcome: LearningOutcome, for_summary: bool = False) -> str:
-    counts = outcome.counts()
-    lines = [
-        message(outcome),
-        f"Validated lessons: {counts['validated_extracted_count']}. Duplicates: {counts['duplicate_count']}. Confirmed saves: {counts['saved_count']}. Unsaved: {counts['unsaved_count']}. Unconfirmed: {counts['unconfirmed_count']}. Manual actions: {counts['manual_action_count']}.",
-        f"Learning attempt: {outcome.identity.attempt_id}",
-        f"Report status: {outcome.report_status}",
-        f"Extraction: {outcome.extraction_status} ({outcome.extraction_reason_code})",
-        f"Organization: {outcome.organization_status} {outcome.organization_reason}".rstrip(),
-        f"Index: {outcome.index_status}",
-        f"Receipt: {outcome.receipt_delivery} {outcome.receipt_path}",
-        f"Summary: {outcome.summary_delivery} {outcome.summary_path}",
-        f"Terminal: {outcome.terminal_delivery}",
-    ]
-    if outcome.prepared_copies:
-        lines.append("Prepared copies: " + ", ".join(outcome.prepared_copies))
-    if outcome.delivery_errors:
-        lines.append("Delivery failures: " + ", ".join(outcome.delivery_errors))
-    if outcome.child_artifact:
-        lines.append(f"Extraction artifact: {outcome.child_artifact}")
-    for proposal in outcome.proposals:
-        lines.extend(
-            ("", *_proposal_lines(proposal, outcome.report_status == "prepared"))
-        )
+    body = render_body(outcome, for_summary)
+    if not for_summary:
+        return "## Project memory\n\n" + body
     return (
         LEARNING_START
         + f"<!-- attempt {outcome.identity.attempt_id} {outcome.report_status} -->\n"
+        + (
+            f"<!-- preparation revision {outcome.preparation_revision} -->\n"
+            if outcome.preparation_revision
+            else ""
+        )
         + (
             f"<!-- delivery revision {outcome.delivery_revision} -->\n"
             if outcome.delivery_revision
             else ""
         )
-        + (_receipt_recovery_marker(outcome) if for_summary else "")
-        + "\n".join(lines)
+        + "<!-- report format 2 -->\n"
+        + body
         + LEARNING_END
     )
+
+
+def emit_provider_diagnostic(console: Console, diagnostic: str | None) -> None:
+    """Show untrusted provider text only on the attached terminal."""
+    if (
+        not diagnostic
+        or console.quiet
+        or console.file.closed
+        or not console.file.isatty()
+    ):
+        return
+    text = sanitize_text(diagnostic).strip()
+    limit = DEFAULT_MAX_DISPLAY_CHARS_PER_RECORD
+    if len(text) > limit:
+        # Progress can fill the start of the capture before the actual error.
+        tail = text[-limit:]
+        text = tail.partition("\n")[2] or tail
+    if text:
+        emit(console, "Provider output: " + " ".join(text.splitlines()))
 
 
 def emit(console: Console, text: str) -> bool:
@@ -272,12 +119,16 @@ def persist_summary(stages: Path, outcome: LearningOutcome) -> bool:
 
 
 def prepare_delivery(
-    stages: Path, result_dir: Path, outcome: LearningOutcome, console: Console
+    stages: Path, result_dir: Path, outcome: LearningOutcome, _console: Console
 ) -> LearningOutcome:
-    """Attempt all three copies independently and return their observed state.
+    """Prepare receipt and summary independently and return their observed state.
 
     The receipt and summary can predate observations from later copies.
     """
+    del _console
+    outcome = outcome.model_copy(
+        update={"prepared_copies": (), "summary_delivery": "pending"}
+    )
     receipt_copy = outcome.model_copy(
         update={"prepared_copies": ("receipt",), "receipt_delivery": "prepared"}
     )
@@ -307,19 +158,7 @@ def prepare_delivery(
                 "delivery_errors": (*current.delivery_errors, "summary preparation"),
             }
         )
-    if emit(console, render_learning(current)):
-        return current.model_copy(
-            update={
-                "terminal_delivery": "emitted",
-                "prepared_copies": (*current.prepared_copies, "terminal"),
-            }
-        )
-    return current.model_copy(
-        update={
-            "terminal_delivery": "failed",
-            "delivery_errors": (*current.delivery_errors, "terminal preparation"),
-        }
-    )
+    return current
 
 
 def finalize_delivery(
@@ -401,10 +240,11 @@ def _reconcile_delivery_metadata(
                 ),
             }
         )
-        emit(
-            console,
-            f"Learning receipt delivery metadata could not be updated at {delivered.receipt_path}.",
-        )
+        if delivered.terminal_delivery != "failed":
+            emit(
+                console,
+                f"Learning receipt delivery metadata could not be updated at {delivered.receipt_path}.",
+            )
     if (
         summary_written
         and before_terminal != delivered
@@ -422,8 +262,9 @@ def _reconcile_delivery_metadata(
         )
         if receipt_written:
             persist_receipt(result_dir, delivered)
-        emit(
-            console,
-            f"Learning summary delivery metadata could not be updated at {delivered.summary_path}.",
-        )
+        if delivered.terminal_delivery != "failed":
+            emit(
+                console,
+                f"Learning summary delivery metadata could not be updated at {delivered.summary_path}.",
+            )
     return delivered

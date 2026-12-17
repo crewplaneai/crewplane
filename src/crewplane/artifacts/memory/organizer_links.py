@@ -1,62 +1,54 @@
 """Validate Markdown anchors and preserve link targets during topic moves."""
 
-import os
 import re
 from collections import Counter
-from collections.abc import Callable
+from collections.abc import Callable, Iterator
 from functools import cache
-from html.parser import HTMLParser
-from pathlib import Path, PurePosixPath
-from urllib.parse import quote, unquote, urlsplit
+from itertools import chain
+from urllib.parse import quote, urlsplit
 
 from markdown_it.common.utils import unescapeAll
 from markdown_it.token import Token
 
-from crewplane.architecture.safe_file_operations import safe_file_operations
-from crewplane.architecture.safe_file_paths import is_safe_path_component
 from crewplane.core.memory.generated_evidence import refresh_rebased_evidence
 from crewplane.core.memory.markdown import (
+    BoundedHTMLParser,
     check_css_relocation,
     map_markdown_links,
     parse_markdown,
 )
 from crewplane.core.memory.markdown_uri import (
+    decode_memory_fragment,
     decode_unreserved,
+    normalize_html_url,
     relative_uri_path,
     resolve_markdown_uri_path,
+    resolve_uri_path,
 )
-from crewplane.core.memory.project import MEMORY_ROOT, canonical_markdown
 from crewplane.core.memory.sections import MarkdownSection
 
-from .snapshot import SourceFile, directory_identity
+from .snapshot import SourceFile, SourceSnapshot, link_identity
 
 type FindMovedTarget = Callable[[str, str], str | None]
 
 
 def moved_target_lookup(
-    project: Path, source: SourceFile, moves: dict[tuple[str, str], str]
+    snapshot: SourceSnapshot, source: SourceFile, moves: dict[tuple[str, str], str]
 ) -> FindMovedTarget:
     source_uri = quote(source.path, safe="/")
 
-    def identity(path: str) -> tuple[int, int]:
-        with safe_file_operations().open_contained_file(
-            project, f"{MEMORY_ROOT}/{path}"
-        ) as descriptor:
-            return directory_identity(os.fstat(descriptor))
-
     @cache
     def is_source_alias(path: str) -> bool:
-        segments = tuple(unquote(part, errors="strict") for part in path.split("/"))
-        if not all(is_safe_path_component(part) for part in segments):
+        candidate = snapshot.link_path(path)
+        if candidate is None:
             return False
-        candidate = "/".join(segments)
-        if not canonical_markdown(candidate):
-            return False
+        if candidate == source.path:
+            return True
         try:
-            actual = identity(candidate)
+            actual = link_identity(snapshot.project_root, candidate)
         except FileNotFoundError:
             return False
-        if identity(source.path) != source.identity:
+        if link_identity(snapshot.project_root, source.path) != source.identity:
             raise ValueError("The captured Markdown link target changed.")
         return actual == source.identity
 
@@ -75,13 +67,17 @@ def heading_slug(title: str) -> str:
     return re.sub(r"[^\w -]", "", title.lower()).replace(" ", "-")
 
 
-def _heading_slugs(text: str) -> tuple[str, ...]:
+def _headings(text: str) -> list[tuple[int, str]]:
     tokens = parse_markdown(text)
-    return tuple(
-        heading_slug(_heading_text(title.children or []))
+    return [
+        (heading.map[0] + 1, heading_slug(_heading_text(title.children or [])))
         for heading, title in zip(tokens, tokens[1:], strict=False)
-        if heading.type == "heading_open" and title.type == "inline"
-    )
+        if heading.type == "heading_open" and heading.map and title.type == "inline"
+    ]
+
+
+def _heading_slugs(text: str) -> tuple[str, ...]:
+    return tuple(slug for _, slug in _headings(text))
 
 
 def _heading_anchors(slugs: tuple[str, ...]) -> tuple[str, ...]:
@@ -128,7 +124,7 @@ def rewrite_links(
         parsed = urlsplit(target)
         if target.startswith("/") or parsed.scheme:
             return None
-        return find_moved(path, unquote(parsed.fragment, errors="strict"))
+        return find_moved(path, decode_memory_fragment(parsed.fragment))
 
     def reference_unchanged(target: str) -> bool:
         path, _ = _resolved_target(source, target)
@@ -182,29 +178,45 @@ def rewrite_links(
     return refresh_rebased_evidence(text, rewritten)
 
 
-class _AnchorParser(HTMLParser):
+class _AnchorParser(BoundedHTMLParser):
     def __init__(self) -> None:
         super().__init__()
-        self.anchors: set[str] = set()
+        self.anchors: Counter[str] = Counter()
+        self.hrefs: list[str] = []
 
     def handle_starttag(self, tag: str, attrs: list[tuple[str, str | None]]) -> None:
-        del tag
-        self.anchors.update(
-            value for name, value in attrs if value and name in {"id", "name"}
-        )
+        anchors: set[str] = set()
+        for name, value in attrs:
+            if not value:
+                continue
+            if name == "id" or (tag == "a" and name == "name"):
+                anchors.add(value)
+            elif tag == "a" and name == "href":
+                self.hrefs.append(normalize_html_url(value))
+        self.anchors.update(anchors)
 
 
-def _explicit_anchors(text: str) -> set[str]:
-    if "<" not in text:
-        return set()
+def _html_anchors(blocks: list[Token]) -> _AnchorParser:
     parser = _AnchorParser()
-    for token in parse_markdown(text):
-        if token.type == "html_block":
-            parser.feed(token.content)
-        for child in token.children or ():
-            if child.type == "html_inline":
-                parser.feed(child.content)
-    return parser.anchors
+    for block in blocks:
+        for token in chain((block,), block.children or ()):
+            if token.type in {"html_block", "html_inline"}:
+                parser.feed(token.content)
+                parser.close()
+                parser.reset()
+    return parser
+
+
+def _explicit_anchors(text: str) -> Counter[str]:
+    if "<" not in text:
+        return Counter()
+    return _html_anchors(parse_markdown(text)).anchors
+
+
+def _anchor_counts(text: str) -> Counter[str]:
+    counts = _explicit_anchors(text)
+    counts.update(_heading_anchors(_heading_slugs(text)))
+    return counts
 
 
 def moved_link_targets(
@@ -219,16 +231,13 @@ def moved_link_targets(
         if _explicit_anchors(section.markdown):
             raise ValueError("An explicit HTML anchor cannot be safely relocated.")
         moved_anchors.update(_heading_slugs(section.markdown))
-    if not moved_anchors or any(
-        not anchor or count != 1 for anchor, count in moved_anchors.items()
-    ):
+    if not moved_anchors:
+        return {}
+    if any(not anchor or count != 1 for anchor, count in moved_anchors.items()):
         raise ValueError("Ambiguous destination headings.")
     source_slugs = _heading_slugs(original)
     source_counts = Counter(source_slugs)
-    destination_slugs = _heading_slugs(destination)
-    destination_anchors = set(_heading_anchors(destination_slugs)) | _explicit_anchors(
-        destination
-    )
+    destination_anchors = set(_anchor_counts(destination))
     source_ids = _heading_anchors(source_slugs)
     changed_ids = {
         slug
@@ -244,12 +253,151 @@ def moved_link_targets(
     if (
         any(source_counts[anchor] != 1 for anchor in moved_anchors)
         or moved_anchors.keys()
-        & (destination_anchors | changed_ids | _explicit_anchors(original))
+        & destination_anchors.union(changed_ids, _explicit_anchors(original))
         or remaining_ids != _heading_anchors(remaining_slugs)
     ):
         raise ValueError("A repeated heading would change a lesson anchor.")
     source_uri = quote(source_path, safe="/")
     return {(source_uri, anchor): destination_path for anchor in moved_anchors}
+
+
+def _heading_bindings(
+    data: bytes, edits: tuple[MarkdownSection, ...]
+) -> dict[str, tuple[str, int]]:
+    """Identify headings by edited span or by line outside all edited spans."""
+    headings = _headings(data.decode("utf-8-sig"))
+    anchors = _heading_anchors(tuple(slug for _, slug in headings))
+    bindings = {}
+    for anchor, (line, slug) in zip(anchors, headings, strict=True):
+        position = line
+        for index, section in enumerate(edits, start=1):
+            if section.line <= line <= section.end_line:
+                position = -index
+                break
+            if section.end_line < line:
+                position -= section.end_line - section.line + 1
+        bindings[anchor] = (slug, position)
+    return bindings
+
+
+def _internal_links(
+    snapshot: SourceSnapshot, path: str, text: str
+) -> Iterator[tuple[str, str]]:
+    if "[" not in text and "<" not in text:
+        return
+    blocks = parse_markdown(text)
+    markdown = (
+        str(child.attrs["href"])
+        for block in blocks
+        for child in block.children or ()
+        if child.type == "link_open"
+    )
+    html = _html_anchors(blocks).hrefs if "<" in text else ()
+    for href in chain(markdown, html):
+        parsed = urlsplit(href)
+        if not parsed.fragment or parsed.scheme or href.startswith("/"):
+            continue
+        destination = decode_unreserved(resolve_uri_path(path, parsed.path))
+        if not destination.casefold().endswith(".md"):
+            continue
+        if snapshot.link_path(destination) is not None:
+            yield destination, decode_memory_fragment(parsed.fragment)
+
+
+def verify_new_links(
+    snapshot: SourceSnapshot,
+    files: dict[str, bytes],
+    revisions: dict[int, MarkdownSection],
+) -> None:
+    """Exempt only links retained by the same lesson at this publication prefix."""
+    links: set[tuple[str, str]] = set()
+    for index, section in revisions.items():
+        introduced = Counter(_internal_links(snapshot, section.path, section.content))
+        previous = snapshot.sections_by_path.get(section.path, ())
+        if introduced and index < len(previous):
+            introduced -= Counter(
+                _internal_links(snapshot, section.path, previous[index].content)
+            )
+        links.update(introduced)
+    if not links:
+        return
+
+    @cache
+    def corpus_path(uri: str) -> str | None:
+        name = snapshot.link_path(uri)
+        if name is None or name in files:
+            return name
+        target = snapshot.link_target(name)
+        if target is None or target not in files:
+            raise ValueError("A new link requires a missing memory file.")
+        return target
+
+    @cache
+    def anchors(target: str) -> Counter[str]:
+        return _anchor_counts(files[target].decode("utf-8-sig"))
+
+    for destination, fragment in links:
+        target = corpus_path(destination)
+        if target is not None and anchors(target)[fragment] != 1:
+            raise ValueError("A new link requires a unique memory anchor.")
+
+
+def verify_revision_anchors(
+    snapshot: SourceSnapshot,
+    files: dict[str, bytes],
+    path: str,
+    revisions: dict[int, MarkdownSection],
+) -> None:
+    """Protect links against removal or reassignment anywhere in the combined file."""
+    if path not in snapshot.sections_by_path:
+        return
+    previous = snapshot.sections_by_path[path]
+    changed: set[str] = set()
+    introduced: set[str] = set()
+    ambiguous: set[str] = set()
+    headings_changed = False
+    for index, revised in revisions.items():
+        original = previous[index].markdown if index < len(previous) else ""
+        previous_ids = _explicit_anchors(original)
+        current_ids = _explicit_anchors(revised.markdown)
+        changed.update(previous_ids - current_ids)
+        introduced.update(current_ids - previous_ids)
+        before = _heading_slugs(original)
+        after = _heading_slugs(revised.markdown)
+        headings_changed |= before != after
+        ambiguous.update(
+            slug
+            for slug, count in (Counter(before) | Counter(after)).items()
+            if count > 1
+        )
+    source = next(file for file in snapshot.files if file.path == path)
+    if introduced:
+        changed.update(
+            introduced.intersection(_anchor_counts(source.data.decode("utf-8-sig")))
+        )
+    if headings_changed or ambiguous:
+        indices = sorted(revisions)
+        originals = tuple(previous[i] for i in indices if i < len(previous))
+        old = _heading_bindings(source.data, originals)
+        new = _heading_bindings(files[path], tuple(revisions[i] for i in indices))
+        if assigned := new.keys() - old.keys():
+            existing_ids = _explicit_anchors(source.data.decode("utf-8-sig"))
+            changed.update(assigned.intersection(existing_ids))
+        for key, (slug, position) in old.items():
+            if new.get(key) != (slug, position) or (position < 0 and slug in ambiguous):
+                changed.add(key)
+    if not changed:
+        return
+    uri = quote(source.path, safe="/")
+    affected = moved_target_lookup(
+        snapshot, source, {(uri, key): source.path for key in changed}
+    )
+    for path, content in files.items():
+        for destination, fragment in _internal_links(
+            snapshot, path, content.decode("utf-8-sig")
+        ):
+            if affected(destination, fragment):
+                raise ValueError("Publication would change a linked anchor.")
 
 
 def verify_destination_anchors(
@@ -265,8 +413,3 @@ def verify_destination_anchors(
         for _, anchor in moves
     ):
         raise ValueError("The destination would change a lesson anchor.")
-
-
-def navigation_link(path: str) -> str:
-    label = re.sub(r"([\\\[\]*_`<>!&])", r"\\\1", PurePosixPath(path).stem)
-    return f"- [{label}]({quote(path, safe='/')})"

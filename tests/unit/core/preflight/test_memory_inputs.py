@@ -7,7 +7,6 @@ from crewplane.adapters.artifacts.terminal_history import (
     FilesystemTerminalHistoryReader,
 )
 from crewplane.bootstrap import build_runtime_config_snapshot
-from crewplane.core.memory.candidates import LessonProposal
 from crewplane.core.memory.policy import MAX_QUERY_CHARS, MAX_QUERY_TERMS
 from crewplane.core.memory.query import LEXICAL_TERM_LIMIT_REASON
 from crewplane.core.preflight import (
@@ -17,6 +16,7 @@ from crewplane.core.preflight import (
 )
 from crewplane.core.prompt_segments import PromptSegment, PromptSegmentRole
 from crewplane.core.workflow.models import WorkflowPlan
+from tests.helpers.memory import compatible_lesson
 from tests.helpers.platforms import requires_workspace_support
 from tests.helpers.project_memory import (
     compile_memory_workflow,
@@ -127,8 +127,10 @@ def test_review_inherits_the_complete_identifier_from_executor_static_input(tmp_
         "Check the result.",
     )
     memory = markdown_memory(
-        LessonProposal(title="LedgerWireCodec", body="Use the current binary format."),
-        LessonProposal(title="LedgerCodec", body="Use the retired XML format."),
+        compatible_lesson(
+            title="LedgerWireCodec", body="Use the current binary format."
+        ),
+        compatible_lesson(title="LedgerCodec", body="Use the retired XML format."),
     )
     config = memory_config()
     config.settings.memory.max_records = 1
@@ -145,9 +147,10 @@ def test_review_inherits_the_complete_identifier_from_executor_static_input(tmp_
         )
         assert "ledgerwirecodec" in selection.query.identifiers
         assert "ledgercodec" not in selection.query.identifiers
-        assert [section.headings[-1] for section in selection.selected] == [
-            "LedgerWireCodec"
-        ]
+        assert [
+            section.markdown.removeprefix("- ").partition(":")[0]
+            for section in selection.selected
+        ] == ["LedgerWireCodec"]
 
 
 @pytest.mark.parametrize(
@@ -466,7 +469,9 @@ def test_retained_provider_outputs_never_supply_query_terms_through_file_or_inpu
         PreflightCompileOptions(
             tmp_path,
             tmp_path / ".crewplane",
-            memory_snapshot=markdown_memory(LessonProposal(title=title, body="lesson")),
+            memory_snapshot=markdown_memory(
+                compatible_lesson(title=title, body="lesson")
+            ),
             terminal_history_reader=FilesystemTerminalHistoryReader(
                 tmp_path / ".crewplane"
             ),
@@ -474,9 +479,10 @@ def test_retained_provider_outputs_never_supply_query_terms_through_file_or_inpu
     )
     assert not preview.has_errors(), preview.diagnostics
     selection = preview.memory_selections[0]
-    assert [section.headings[-1] for section in selection.selected] == (
-        ["work"] if title == "work" else []
-    )
+    assert [
+        section.markdown.removeprefix("- ").partition(":")[0]
+        for section in selection.selected
+    ] == (["work"] if title == "work" else [])
     assert "provider-generated-keyword" not in str(selection.query)
     assert len(selection.query.exclusions) == 2
     assert all(

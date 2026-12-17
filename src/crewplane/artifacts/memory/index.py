@@ -53,7 +53,7 @@ else:
 
 
 _SECTIONS = TypeAdapter(tuple[MarkdownSection, ...])
-_SCHEMA = 6
+_SCHEMA = 1
 
 
 class _CachedFile(NamedTuple):
@@ -237,6 +237,7 @@ def _prepare(
             tuple(sections),
             "fts5",
             root_path=snapshot.root_path,
+            matcher_for=snapshot.matcher_for,
         )
 
 
@@ -430,6 +431,7 @@ def _in_memory(
         sections,
         diagnostic=reason,
         root_path=snapshot.root_path,
+        matcher_for=snapshot.matcher_for,
     )
 
 
@@ -492,7 +494,7 @@ def _rank_view_keywords(
     ranked = tuple(
         row[0]
         for row in db.execute(
-            "SELECT id FROM keywords WHERE keywords MATCH ? ORDER BY bm25(keywords,0,4,2,0.5), id LIMIT 30",
+            "SELECT id FROM keywords WHERE keywords MATCH ? ORDER BY bm25(keywords,0,4,2,0.5), rowid LIMIT 30",
             (expression,),
         )
     )

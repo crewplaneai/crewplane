@@ -6,8 +6,9 @@ from collections.abc import Mapping
 from .limits import DEFAULT_LIMITS, LogPresentationLimits
 
 _ANSI_CSI_RE = re.compile(r"\x1b\[[0-?]*[ -/]*[@-~]")
-_ANSI_OSC_RE = re.compile(r"\x1b\][^\x07]*(?:\x07|\x1b\\)")
+_ANSI_OSC_RE = re.compile(r"\x1b\][^\x07\x1b]*(?:\x07|\x1b\\)")
 _CONTROL_RE = re.compile(r"[\x00-\x08\x0b\x0c\x0e-\x1f\x7f]")
+_TERMINAL_PATTERNS = (_ANSI_OSC_RE, _ANSI_CSI_RE, _CONTROL_RE)
 _SENSITIVE_KEYS = {
     "token",
     "secret",
@@ -28,9 +29,9 @@ def decode_sanitized(data: bytes) -> str:
 
 def sanitize_text(value: object) -> str:
     text = str(value)
-    text = _ANSI_OSC_RE.sub("", text)
-    text = _ANSI_CSI_RE.sub("", text)
-    return _CONTROL_RE.sub("", text)
+    for pattern in _TERMINAL_PATTERNS:
+        text = pattern.sub("", text)
+    return text
 
 
 def clip_text(

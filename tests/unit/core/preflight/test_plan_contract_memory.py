@@ -3,9 +3,9 @@ from pathlib import Path
 import pytest
 from pydantic import ValidationError
 
-from crewplane.core.memory.candidates import LessonProposal
 from crewplane.core.preflight.models import PreflightCompilationPreview
 from crewplane.core.preflight.plan_contract_memory import validate_memory_contract
+from tests.helpers.memory import compatible_lesson
 from tests.helpers.project_memory import (
     compile_memory_workflow,
     markdown_memory,
@@ -19,7 +19,7 @@ def recall_preview(tmp_path: Path) -> PreflightCompilationPreview:
         tmp_path,
         memory_workflow("protected reads", "protected reads"),
         markdown_memory(
-            LessonProposal(title="Protected reads", body="Use verified bytes.")
+            compatible_lesson(title="Protected reads", body="Use verified bytes.")
         ),
     )
     assert not preview.has_errors(), preview.diagnostics
@@ -114,7 +114,7 @@ def test_memory_contract_accepts_frozen_recall_without_mutating_inputs(
 ) -> None:
     snapshot = (
         markdown_memory(
-            LessonProposal(title="Protected reads", body="Use verified bytes.")
+            compatible_lesson(title="Protected reads", body="Use verified bytes.")
         )
         if has_recall
         else markdown_memory()

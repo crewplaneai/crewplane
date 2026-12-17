@@ -438,6 +438,13 @@ def test_file_token_allows_user_authored_crewplane_inputs(tmp_path: Path) -> Non
             True,
         ),
         (
+            ".crewplane/memory-state/permissions.json",
+            b"{}",
+            "FILE-POLICY",
+            "Template access denied for Crewplane runtime-owned path: .crewplane/memory-state/permissions.json",
+            True,
+        ),
+        (
             ".crewplane/execution-stages/missing.md",
             None,
             "FILE-POLICY",
@@ -485,6 +492,7 @@ def test_static_file_diagnostic_contract(
     project = tmp_path / "project"
     project.mkdir()
     if payload is not None:
+        (project / raw_path).parent.mkdir(parents=True, exist_ok=True)
         (project / raw_path).write_bytes(payload)
 
     result = resolve_static_file(raw_path, project, project, (project,))

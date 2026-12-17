@@ -64,12 +64,16 @@ def test_workspace_enabled_missing_project_initial_file_locator_fails(
     assert "does not resolve" in preview.diagnostics[0].message
 
 
-def test_workspace_enabled_file_locator_rejects_preflight_runtime_root(
+@pytest.mark.parametrize(
+    "locator", ["preflight/fingerprint.key", "memory-state/permissions.json"]
+)
+def test_workspace_enabled_file_locator_rejects_runtime_root(
     tmp_path: Path,
+    locator: str,
 ) -> None:
     preview = compile_workflow_with_source_snapshot(
         tmp_path,
-        workspace_workflow("Read {{file:.crewplane/preflight/fingerprint.key}}"),
+        workspace_workflow("Read {{file:.crewplane/" + locator + "}}"),
         workspace_source_snapshot("a" * 40),
     )
 

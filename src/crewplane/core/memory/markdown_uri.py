@@ -1,10 +1,15 @@
 """Resolve and compare source-relative URI paths in Markdown evidence."""
 
 import re
-from collections.abc import Mapping
+from collections.abc import Callable
 from itertools import chain
+from pathlib import Path
 from string import ascii_letters, digits
 from urllib.parse import quote, unquote, urlsplit
+
+from crewplane.architecture.safe_file_paths import is_safe_path_component
+
+from .project import canonical_markdown
 
 _PERCENT_ESCAPE = re.compile(r"%[0-9a-fA-F]{2}")
 _UNRESERVED = frozenset(ascii_letters + digits + "-._~")
@@ -25,19 +30,58 @@ def target_depends_on_source(target: str, directory_changed: bool) -> bool:
 
 
 def decode_unreserved(path: str) -> str:
-    """Decode percent escapes that cannot introduce URI delimiters."""
+    """Decode unreserved characters and uppercase the remaining percent escapes."""
 
     def replace(match: re.Match[str]) -> str:
         decoded = chr(int(match[0][1:], 16))
-        return decoded if decoded in _UNRESERVED else match[0]
+        return decoded if decoded in _UNRESERVED else match[0].upper()
 
     return _PERCENT_ESCAPE.sub(replace, path)
+
+
+def linked_path(uri: str) -> str | None:
+    """Decode a memory-relative URI without admitting encoded path separators."""
+    if uri.startswith("../") or not decode_unreserved(uri).casefold().endswith(".md"):
+        return None
+    segments = tuple(unquote(part, errors="strict") for part in uri.split("/"))
+    if not all(is_safe_path_component(part) for part in segments):
+        return None
+    path = "/".join(segments)
+    return path if canonical_markdown(path) else None
+
+
+def decode_memory_fragment(fragment: str) -> str:
+    """Match the decoded anchor name without treating plus as a space."""
+    return unquote(fragment, errors="strict")
 
 
 def resolve_markdown_uri_path(source: str, path: str) -> str:
     # Validate the escapes without changing the URI octets or empty segments.
     unquote(path, errors="strict")
     return resolve_uri_path(source, path)
+
+
+def memory_relative_uri(
+    memory_root: Path,
+    uri: str,
+    is_directory_alias: Callable[[tuple[str, ...]], bool] | None = None,
+) -> str:
+    """Fold resolved parent paths back into memory only when they re-enter it."""
+    if not uri.startswith("../"):
+        return uri
+    root = memory_root.as_posix() + "/"
+    *directories, relative = resolve_uri_path(root, uri).split("/", root.count("/"))
+    # Decode only after splitting so encoded separators cannot add components.
+    try:
+        candidate = tuple(unquote(part, errors="strict") for part in directories)
+    except UnicodeDecodeError:
+        # An opaque directory prefix cannot identify the checkout's memory root.
+        return uri
+    if candidate != tuple(memory_root.as_posix().split("/")) and (
+        is_directory_alias is None or not is_directory_alias(candidate)
+    ):
+        return uri
+    return relative_uri_path(relative, "")
 
 
 def relative_uri_path(path: str, destination: str) -> str:
@@ -88,14 +132,12 @@ def resolve_uri_path(source: str, path: str) -> str:
 
 
 def markdown_link_destination(
-    source: str, target: str, link_aliases: Mapping[str, str] | None
+    source: str, target: str
 ) -> str | tuple[str, str, str, str, str]:
     if urlsplit(target).scheme or target.startswith("/"):
         return target
     path_and_query, fragment_marker, fragment = target.partition("#")
     path, query_marker, query = path_and_query.partition("?")
     resolved = resolve_markdown_uri_path(source, path)
-    if link_aliases:
-        resolved = link_aliases.get(resolved, resolved)
-    unquote(fragment, errors="strict")
+    decode_memory_fragment(fragment)
     return resolved, query_marker, query, fragment_marker, fragment

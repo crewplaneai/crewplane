@@ -6,8 +6,9 @@ import sys
 from pathlib import Path
 
 from crewplane.artifacts.locks import acquire_same_context_lock
+from crewplane.artifacts.memory.publication_io import writer_lock
 from crewplane.artifacts.memory.snapshot import capture_snapshot
-from crewplane.artifacts.memory.writer import save_lessons, writer_lock
+from crewplane.artifacts.memory.writer import save_lessons
 from tests.helpers.memory import learning_outcome
 
 

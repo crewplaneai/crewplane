@@ -22,7 +22,6 @@ from crewplane.artifacts.run_history import RunHistoryRecord
 from crewplane.cli.app import app
 from crewplane.cli.run.resume import artifact_valid_history_plan
 from crewplane.core.execution_state import RunManifest
-from crewplane.core.memory.candidates import LessonProposal
 from crewplane.core.preflight.foreach.expansion import expansion_directory
 from crewplane.core.preflight.foreach.models import ExpansionBatch
 from crewplane.core.preflight.models import PreflightExecutionPlan
@@ -38,7 +37,7 @@ from tests.helpers.foreach import (
     write_workflow_document,
 )
 from tests.helpers.hybrid_memory import install_cli_fixture
-from tests.helpers.memory import initialize_memory
+from tests.helpers.memory import compatible_lesson, initialize_memory
 from tests.helpers.mock_resume import write_executor_fixture, write_mock_config
 from tests.helpers.platforms import requires_resume_support
 
@@ -235,7 +234,7 @@ def test_generated_review_checkpoint_resumes_only_unfinished_phases(
         config.write_text(yaml.safe_dump(settings), encoding="utf-8", newline="\n")
         initialize_memory(
             root,
-            LessonProposal(
+            compatible_lesson(
                 title="Review chunks",
                 body="Check each chunk using the concise style.",
             ),

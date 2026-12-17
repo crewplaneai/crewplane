@@ -127,6 +127,6 @@ def _build_invoke_callback(
                 raise cleanup_error from None
             if isinstance(exc, InvocationFailureError):
                 raise
-            raise build_adapter_invocation_failure_error(exc, log_file) from exc
+            raise build_adapter_invocation_failure_error(str(exc), log_file) from exc
 
     return invoke

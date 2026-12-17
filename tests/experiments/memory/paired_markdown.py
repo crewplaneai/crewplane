@@ -190,7 +190,7 @@ def run(policy, comparison, output):
                     for v in lessons
                 ),
                 "flagged_conflicts": sum(
-                    v.conflicts_with_current_memory for v in lessons
+                    v.comparison.decision == "conflict" for v in lessons
                 ),
                 "repeated_titles": len(lessons) - len({v.title for v in lessons}),
             }

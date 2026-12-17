@@ -39,7 +39,7 @@ def fuse_candidates(
     candidates = []
     for key in left.keys() | right.keys():
         section = role.corpus.by_id[key]
-        text = admission_text(section, role.corpus.root_path)
+        text = admission_text(section)
         identifiers = set(tokens(text, explicit_identifiers=explicit_identifiers)[1])
         candidates.append(
             CandidateRank(
@@ -64,7 +64,12 @@ def fuse_candidates(
 def select_lexical_sections(
     role: RoleRetrieval, candidates: tuple[str, ...], diagnostic: str = ""
 ) -> MemorySelection:
-    ranks = fuse_candidates(role, candidates, ())
+    ranks = tuple(
+        sorted(
+            fuse_candidates(role, candidates, ()),
+            key=lambda rank: (not rank.identifier, rank.lexical or len(candidates) + 1),
+        )
+    )
     admitted = tuple(
         rank.section_id
         for rank in ranks
@@ -72,7 +77,6 @@ def select_lexical_sections(
             role.corpus.by_id[rank.section_id],
             role.query,
             rank.identifier,
-            role.corpus.root_path,
         )
     )
     return select_sections(role, ranks, admitted, "lexical", diagnostic=diagnostic)
@@ -89,13 +93,16 @@ def select_sections(
     chosen: list[MarkdownSection] = []
     duplicates: list[str] = []
     budget: list[str] = []
-    meanings: set[str] = set()
+    matcher = role.corpus.lesson_matcher
+    selected_advice: set[str] = set()
     incomplete: set[str] = set()
     for key in admitted:
         section = role.corpus.by_id[key]
         if not section.checks_complete:
             incomplete.add(key)
-        elif section.meaning in meanings:
+            continue
+        advice = matcher.advice_key(section)
+        if advice in selected_advice:
             duplicates.append(key)
         elif (
             len(chosen) >= min(5, role.max_records)
@@ -104,7 +111,7 @@ def select_sections(
             budget.append(key)
         else:
             chosen.append(section)
-            meanings.add(section.meaning)
+            selected_advice.add(advice)
     return MemorySelection(
         node_id=role.node_id,
         role=role.role,

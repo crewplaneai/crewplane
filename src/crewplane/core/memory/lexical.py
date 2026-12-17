@@ -5,28 +5,17 @@ from collections import Counter
 from dataclasses import dataclass
 from functools import cached_property
 
-from .generated_evidence import generated_lesson_admission_text
-from .project import MEMORY_FILE, MEMORY_TITLE
 from .query import MemoryQuery, tokens
-from .section_scope import without_project_title
 from .sections import MarkdownSection
 
 
 def section_fields(section: MarkdownSection) -> tuple[str, str, str]:
-    body, _, evidence = section.content.partition("\nEvidence:")
-    return " ".join((*section.headings, section.path)), body, evidence
+    # Locations and filing metadata are not advice and must not create matches.
+    return "", admission_text(section), ""
 
 
-def admission_text(section: MarkdownSection, root_path: str = MEMORY_FILE) -> str:
-    markdown = generated_lesson_admission_text(section.markdown)
-    headings, path, scope = section.headings, section.path, section.scope
-    if path == root_path:
-        path = ""
-    if headings[:1] == (MEMORY_TITLE,):
-        headings = headings[1:]
-        scope = without_project_title(scope)
-        markdown = without_project_title(markdown)
-    return " ".join((*headings, path, scope, markdown))
+def admission_text(section: MarkdownSection) -> str:
+    return section.search_text
 
 
 @dataclass(frozen=True)
@@ -59,10 +48,11 @@ class LexicalCorpus:
             )
             for key, fields in self.fields.items()
         }
+        # Stable sorting preserves source traversal when lexical scores tie.
         return tuple(
             sorted(
                 (key for key, score in scores.items() if score > 0),
-                key=lambda key: (-scores[key], key),
+                key=lambda key: -scores[key],
             )[:30]
         )
 
@@ -71,9 +61,8 @@ def lexically_relevant(
     section: MarkdownSection,
     query: MemoryQuery,
     identifier_match: bool,
-    root_path: str = MEMORY_FILE,
 ) -> bool:
-    found = set(tokens(admission_text(section, root_path))[0])
+    found = set(tokens(admission_text(section))[0])
     task_terms = query.task_terms
     return identifier_match or (
         bool(task_terms)

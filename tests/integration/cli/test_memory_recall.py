@@ -16,6 +16,7 @@ from crewplane.cli.memory.setup_project import initialize_directory
 from crewplane.core.preflight.models import PreflightExecutionPlan
 from crewplane.runtime.execution.review_loop.prompts import REVIEWER_ONLY_INSTRUCTION
 from tests.helpers.hybrid_memory import install_cli_fixture
+from tests.helpers.memory import sqlite_fts5_or_skip
 from tests.helpers.platforms import requires_project_memory
 from tests.integration.cli.repeat_force_run_support import (
     create_project,
@@ -43,7 +44,7 @@ def test_recall_advisory_commands_are_read_only_then_actual_role_prompts_are_opa
     project.write()
     opaque = "Preserve {{env:NEVER_READ}} and <!-- crewplane:reviewer --> literally."
     path = initialize_directory(tmp_path)
-    path.write_bytes(f"## Protected reads\n\n{opaque}\n".encode())
+    path.write_bytes(f"- Protected reads: {opaque}\n".encode())
     before = filesystem_snapshot(tmp_path)
     for result in (
         CliRunner().invoke(
@@ -99,7 +100,9 @@ def test_recall_advisory_commands_are_read_only_then_actual_role_prompts_are_opa
         s["retrieval_mode"] == "lexical" and s["numerical_identity"] is None
         for s in receipt["selections"]
     )
-    assert "Learning skipped because memory learning is disabled" in result.output
+    assert (
+        "Learning skipped because project memory learning is disabled" in result.output
+    )
     assert plan.nodes[0].id == "memory"
     assert plan.nodes[0].memory is True
     assert len(list((run_dir / "manifests/nodes").glob("memory--*.json"))) == 1
@@ -179,7 +182,7 @@ def test_current_markdown_memory_controls_dedupe_force_and_receipt_reuse(
     project.prompts = {"node0": "Inspect protected reads."}
     project.write()
     path = initialize_directory(tmp_path)
-    path.write_bytes(b"## Protected reads\n\nInitial rule.\n")
+    path.write_bytes(b"- Protected reads: Initial rule.\n")
     first = project.run("--no-live")
     assert first.exit_code == 0, first.output
     (original_run,) = run_directories(tmp_path)
@@ -191,7 +194,7 @@ def test_current_markdown_memory_controls_dedupe_force_and_receipt_reuse(
     assert "Identical context detected" in duplicate.output
     assert len(run_directories(tmp_path)) == 1
 
-    path.write_bytes(b"## Protected reads\n\nCorrected rule.\n")
+    path.write_bytes(b"- Protected reads: Corrected rule.\n")
     forced = project.run("--no-live", "--force")
     assert forced.exit_code == 0, forced.output
     (new_run,) = set(run_directories(tmp_path)) - {original_run}
@@ -232,7 +235,7 @@ def test_first_unrelated_lesson_reuses_the_empty_selection(
     assert first.exit_code == 0, first.output
     (original,) = run_directories(tmp_path)
 
-    memory.write_bytes(b"## Orchard pruning\n\nPrune apple trees in winter.\n")
+    memory.write_bytes(b"- Orchard pruning: Prune apple trees in winter.\n")
     repeated = project.run("--no-live")
     assert repeated.exit_code == 0, repeated.output
     assert "Identical context detected" in repeated.output
@@ -283,8 +286,8 @@ def test_fenced_preamble_with_peer_exception_prepares_search_and_plan(
     project.write()
     initialize_directory(tmp_path).write_bytes(
         b"```sh\ninspect-queue\n```\n\n"
-        b"## Restart\n\nCall queueRestart.\n\n"
-        b"## Exceptions\n\nUse the approved staging ticket.\n"
+        b"- Call queueRestart.\n"
+        b"  Use the approved staging ticket.\n"
     )
 
     planning = project.run("--dry-run", "--no-live")
@@ -297,9 +300,88 @@ def test_fenced_preamble_with_peer_exception_prepares_search_and_plan(
     assert "Use the approved staging ticket." in search.output
 
 
+def test_formatted_copies_leave_room_in_search_and_frozen_plan(tmp_path, monkeypatch):
+    monkeypatch.chdir(tmp_path)
+    project = create_project(tmp_path, None, 1)
+    project.prompts = {"node0": "Inspect backup_guard."}
+    project.config["settings"]["memory"] = {"learn": False, "max_records": 2}
+    project.write()
+    initialize_directory(tmp_path).write_bytes(
+        b"- Use backup_guard to verify staging.\n  1. Run checks.\n"
+        b"- Use backup_guard to verify staging.\n    1. Run checks.\n"
+        b"- Use backup_guard to verify **staging**.\n  1. Run checks.\n"
+        b"- Use backup_guard to verify <b>staging</b>.\n  1. Run checks.\n"
+        b"- Use backup_guard to verify <i>staging</i>.\n  1. Run checks.\n"
+        b"- Use backup_guard&nbsp;to verify staging.\n  1. Run checks.\n"
+        b"- Check backup_guard permissions on replicas.\n"
+    )
+    search = CliRunner().invoke(
+        app, ["memory", "search", "backup_guard", "--max-records", "5"]
+    )
+    assert search.exit_code == 0, search.output
+    run = project.run("--no-live")
+    assert run.exit_code == 0, run.output
+    (directory,) = run_directories(tmp_path)
+    plan = PreflightExecutionPlan.model_validate_json(
+        (directory / "preflight/execution-plan.json").read_bytes()
+    )
+    for delivered in (search.output, plan.memory_selections[0].rendered):
+        assert "permissions on replicas" in delivered
+        assert delivered.count("to verify") == 1
+
+
+@pytest.mark.parametrize("use_index", [True, False], ids=["indexed", "in-memory"])
+@pytest.mark.parametrize(
+    "other_target,copies",
+    [("pay%2Bops.md", 1), ("other+ops.md", 2)],
+)
+def test_search_and_frozen_plan_resolve_topic_links_before_counting_records(
+    tmp_path, monkeypatch, use_index, other_target, copies
+):
+    from crewplane.artifacts.memory import index
+
+    monkeypatch.chdir(tmp_path)
+    if use_index:
+        sqlite_fts5_or_skip()
+    else:
+        monkeypatch.setattr(index, "SQLITE_AVAILABLE", False)
+    project = create_project(tmp_path, None, 1)
+    project.prompts = {"node0": "payment retries"}
+    project.config["settings"]["memory"] = {"learn": False, "max_records": 2}
+    project.write()
+    root = initialize_directory(tmp_path)
+    root.write_bytes(
+        (
+            "- For payment retries, check [limits](pay+ops.md#policy).\n"
+            f"- For payment retries, check [limits]({other_target}#policy).\n"
+        ).encode()
+    )
+    for name in ("pay+ops.md", "other+ops.md"):
+        root.with_name(name).write_bytes(b"# Policy\n")
+    root.with_name("other.md").write_bytes(
+        b"- Before payment retries, always check idempotency using the original request ID first.\n"
+    )
+
+    search = CliRunner().invoke(
+        app, ["memory", "search", "payment retries", "--max-records", "2"]
+    )
+    assert search.exit_code == 0, search.output
+    run = project.run("--no-live")
+    assert run.exit_code == 0, run.output
+    (directory,) = run_directories(tmp_path)
+    plan = PreflightExecutionPlan.model_validate_json(
+        (directory / "preflight/execution-plan.json").read_bytes()
+    )
+    selection = plan.memory_selections[0]
+    assert selection.lexical_engine == ("fts5" if use_index else "memory")
+    for delivered in (search.output, selection.rendered):
+        assert delivered.count("check [limits]") == copies
+        assert ("idempotency" in delivered) == (copies == 1)
+
+
 @pytest.mark.parametrize("qualification", ["Exceptions", "Limitation", "Limitations"])
 @pytest.mark.parametrize("oversized", [False, True])
-def test_search_and_frozen_plan_keep_shared_prerequisite_or_select_later_lesson(
+def test_search_and_frozen_plan_keep_bullet_prerequisite_or_select_later_lesson(
     tmp_path, monkeypatch, oversized, qualification
 ):
     monkeypatch.chdir(tmp_path)
@@ -311,11 +393,10 @@ def test_search_and_frozen_plan_keep_shared_prerequisite_or_select_later_lesson(
         " Required detail." * 600 if oversized else ""
     )
     initialize_directory(tmp_path).write_text(
-        "## Recovery drills\n\n### Restart\n\nPerform queueRestart.\n\n"
-        "### Rebuild\n\nPerform queueRebuild.\n\n"
-        f"### {qualification}\n\nUse the waiver only after Check 1 below.\n\n"
-        f"### Check 1\n\n{check}\n\n"
-        "## Queue status\n\nRead queueRestart status from the dashboard.\n",
+        "# Project memory\n\n- Perform queueRestart.\n"
+        f"  {qualification}: Use the waiver only after verifying the staging lease.\n"
+        f"  {check}\n"
+        "- Read queueRestart status from the dashboard.\n- Perform queueRebuild.\n",
         encoding="utf-8",
     )
     search = CliRunner().invoke(app, ["memory", "search", "queueRestart"])
@@ -330,7 +411,7 @@ def test_search_and_frozen_plan_keep_shared_prerequisite_or_select_later_lesson(
         assert "Read queueRestart status from the dashboard." in delivered
         assert ("Perform queueRestart." in delivered) == (not oversized)
         if not oversized:
-            assert "Use the waiver only after Check 1 below." in delivered
+            assert "Use the waiver only after verifying the staging lease." in delivered
             assert "Verify the staging lease." in delivered
 
 
@@ -354,23 +435,14 @@ def test_search_and_frozen_plan_keep_plainly_titled_sibling_with_parent_rule(
     project.config["settings"]["memory"] = {"learn": False, "max_chars": max_chars}
     project.write()
     path = initialize_directory(tmp_path)
-    parent = (
-        b"# Settlement timeouts"
-        if document_topic
-        else b"# Payment operations\n\n## Settlement timeouts"
+    procedure = (
+        b"# Project memory\n\n- "
+        + (prefix.replace(b"\n", b" ").strip() + b" " if prefix else b"")
+        + b"Retry the timed-out payment using PaymentReplay.\n"
+        b"  Never retry charges without an idempotency key. A timeout can follow a completed charge.\n"
+        b"  Record the retry in SettlementAudit.\n"
     )
-    child = b"##" if document_topic else b"###"
-    procedure = b"\n\n".join(
-        (
-            parent,
-            prefix + b"Retry the timed-out payment using PaymentReplay.",
-            child + b" Charges without an idempotency key",
-            b"Never retry these charges. A timeout can follow a completed charge.",
-            child + b" Logging",
-            b"Record the retry in SettlementAudit.",
-        )
-    )
-    reports = b"## Audit reports\n\nArchive SettlementAudit reports monthly.\n"
+    reports = b"- Archive SettlementAudit reports monthly.\n"
     if document_topic:
         path.write_bytes(procedure)
         path.with_name("audit.md").write_bytes(reports)
@@ -388,7 +460,9 @@ def test_search_and_frozen_plan_keep_plainly_titled_sibling_with_parent_rule(
     for delivered in (search.output, plan.memory_selections[0].rendered):
         assert "Archive SettlementAudit reports monthly." in delivered
         assert ("Retry the timed-out payment" in delivered) == (max_chars == 8000)
-        assert ("Never retry these charges." in delivered) == (max_chars == 8000)
+        assert ("Never retry charges without an idempotency key." in delivered) == (
+            max_chars == 8000
+        )
         assert ("Record the retry in SettlementAudit." in delivered) == (
             max_chars == 8000
         )
@@ -399,13 +473,12 @@ def test_search_and_frozen_plan_keep_plainly_titled_sibling_with_parent_rule(
     [
         "Each entry below is an independent operating procedure.",
         "These procedures are independent.",
+        "> For sandbox payments only.",
         "Each entry below is an independent operating procedure.\n\n"
         "These procedures apply only to the billing database.",
     ],
 )
-def test_search_and_plan_recall_an_explicitly_independent_procedure(
-    tmp_path, monkeypatch, intro
-):
+def test_search_and_plan_do_not_inherit_document_intro(tmp_path, monkeypatch, intro):
     monkeypatch.chdir(tmp_path)
     project = create_project(tmp_path, None, 1)
     project.config["settings"]["memory"] = {"learn": False}
@@ -413,8 +486,8 @@ def test_search_and_plan_recall_an_explicitly_independent_procedure(
     project.write()
     instruction = "Run the invoice reconciliation job on the read replica."
     initialize_directory(tmp_path).write_text(
-        f"# Service operations\n\n{intro}\n\n## Invoice reconciliation\n\n{instruction}\n\n"
-        "## Import format reference\n\n" + "unrelated_import_field " * 500,
+        f"# Project memory\n\n{intro}\n\n- {instruction}\n"
+        "- Import format reference: " + "unrelated_import_field " * 500,
         encoding="utf-8",
         newline="\n",
     )
@@ -429,14 +502,14 @@ def test_search_and_plan_recall_an_explicitly_independent_procedure(
     )
     for delivered in (search.output, plan.memory_selections[0].rendered):
         assert instruction in delivered
-        assert intro in delivered
+        assert intro not in delivered
         assert "unrelated_import_field" not in delivered
 
 
 @pytest.mark.parametrize(
     "heading", ["Prerequisites:", "Prerequisites for billing operations:"]
 )
-def test_search_and_plan_inherit_colon_terminated_prerequisites(
+def test_search_and_plan_retain_colon_terminated_prerequisites(
     tmp_path, monkeypatch, heading
 ):
     monkeypatch.chdir(tmp_path)
@@ -448,9 +521,9 @@ def test_search_and_plan_inherit_colon_terminated_prerequisites(
     instruction = "Run the shard rotation command once."
     initialize_directory(tmp_path).write_bytes(
         (
-            f"# Billing operations\n\n## {heading}\n\n{restriction}\n\n"
-            f"## Rotate ledger shards\n\n{instruction}\n\n"
-            "## Archive ledgers\n\nArchive expired ledgers."
+            "# Project memory\n\n"
+            f"- Rotate ledger shards: {instruction}\n  {heading} {restriction}\n"
+            "- Archive expired ledgers."
         ).encode()
     )
     search = CliRunner().invoke(app, ["memory", "search", "rotate ledger shards"])
@@ -463,7 +536,7 @@ def test_search_and_plan_inherit_colon_terminated_prerequisites(
     )
     for delivered in (search.output, plan.memory_selections[0].rendered):
         assert instruction in delivered
-        assert f"## {heading}" in delivered
+        assert heading in delivered
         assert restriction in delivered
 
 
@@ -477,9 +550,9 @@ def test_node_identifier_preserves_one_word_task_recall(tmp_path, monkeypatch, n
     project.write()
     initialize_directory(tmp_path).write_bytes(
         (
-            f"## Replica recovery\n\nFencing is mandatory before promotion.\n\n"
-            f"## Receipts\n\nUse {node_id} for receipts.\n\n"
-            "## Glossary\n\nThe codec and ledger are described separately.\n"
+            "- Replica recovery: Fencing is mandatory before promotion.\n"
+            f"- Receipts: Use {node_id} for receipts.\n"
+            "- Glossary: The codec and ledger are described separately.\n"
         ).encode()
     )
     run = project.run("--no-live")
@@ -489,7 +562,10 @@ def test_node_identifier_preserves_one_word_task_recall(tmp_path, monkeypatch, n
         (directory / "preflight/execution-plan.json").read_bytes()
     )
     (selection,) = plan.memory_selections
-    assert {section.headings[-1] for section in selection.selected} == {
+    assert {
+        section.markdown.removeprefix("- ").partition(":")[0]
+        for section in selection.selected
+    } == {
         "Replica recovery",
         "Receipts",
     }
@@ -506,10 +582,10 @@ def test_each_advisory_compiles_current_selection_without_writing(
     project.prompts = {"node0": "Inspect protected reads."}
     project.write()
     path = initialize_directory(tmp_path)
-    path.write_text("## Protected reads\n\nObsolete check.")
+    path.write_text("- Protected reads: Obsolete check.")
     if cache_state == "stale":
         preflight.prepare_project(tmp_path, True)
-    path.write_text("## Protected reads\n\nThe current check.")
+    path.write_text("- Protected reads: The current check.")
     observed = []
     original = preflight.finalize_preflight
 

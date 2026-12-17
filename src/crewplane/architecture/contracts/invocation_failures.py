@@ -60,7 +60,9 @@ class InvocationFailureError(RuntimeError):
         prefix: str,
         summary: InvocationFailureSummary,
         log_file: Path | None,
+        returncode: int | None = None,
     ) -> None:
+        self.returncode = returncode
         self.summary = summary
         self.kind = summary.kind
         self.phase = summary.phase

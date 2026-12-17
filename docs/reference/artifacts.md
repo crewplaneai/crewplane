@@ -185,12 +185,43 @@ for editing and recovery.
 | --- | --- |
 | `.crewplane/memory/MEMORY.md` and allowed topic Markdown | Current editable project lessons |
 | `.crewplane/cache/memory-index.sqlite3` | Disposable derived search data |
+| `.crewplane/memory-state/permissions.json` | Private local permissions for current revisions |
 | `.crewplane/execution-stages/<run>/preflight/` | Frozen context, source fingerprints and selection receipts |
 | `.crewplane/execution-stages/<run>/manifests/completion.json` | Completion evidence |
 | `.crewplane/execution-stages/<run>/manifests/memory/` | Retained evidence and extraction attempt bookkeeping |
 | `.crewplane/execution-stages/<run>/logs/summary.md` | Execution summary, complete proposals and their dispositions |
-| `.crewplane/execution-results/<run>/memory-learning.json` | Structured per-run learning outcome and delivery counts |
-| `.crewplane/execution-results/<run>/memory-write.json` | Expected and observed canonical publication fingerprints |
+| `.crewplane/execution-results/<run>/memory-learning.json` | Learning outcome and delivery counts for successful or skipped extraction |
+| `.crewplane/execution-results/<run>/memory-write.json` | Expected and observed publication fingerprints for this attempt |
+
+The permission file holds one active checkout scope, the memory directory
+identity and current entries. Each records the observed relative path, a
+digest of the authored bullet with its scope, headings and bound references,
+a unique issuance ID and an optional topic. A replacement can also retain
+one digest identifying the replaced snapshot and target for reporting a
+concurrent result. Line numbers locate bullets within a snapshot. A line
+shift alone preserves permission.
+
+This local file is limited to 1 MiB. Crewplane first removes permissions for
+lost or ambiguous revisions. If new permissions do not fit, it keeps the
+remaining entries and reports the omitted grants. The file must be a regular,
+single-link file in a real directory. Never commit it or copy an old version
+back. Restoring old permission state is unsupported. See the
+[project memory guide](../guides/project-memory.md#local-permissions-and-filing)
+for checkout scope and recovery.
+
+Learning receipt format 2 records proposal IDs, add or update operations,
+comparisons, exact targets, observed permission IDs, file fingerprints,
+preparation and delivery revisions, save outcomes and permission problems.
+The journal records the order of this attempt's file operations, expected
+digests and observed readbacks. They support reporting and immediate
+inspection of interrupted writes. Earlier runs never authorize a new edit or
+filing operation. Crewplane never replays their writes.
+
+The receipt and pending summary must both fit their read limits and be written
+before a canonical write. A confirmed write remains confirmed if later summary
+delivery or organization fails. A pending historical receipt records the state
+before write confirmation. The `memory report` command reads these artifacts
+without changing them, the canonical Markdown, the index or permissions.
 
 ## Manifests
 
@@ -200,8 +231,9 @@ and Workspace descriptors when applicable.
 
 For memory-enabled nodes, a result or findings descriptor can include `quote_spans`.
 Each pair gives the start and exclusive end in Unicode characters within the verified excerpt.
-Crewplane uses these ranges to quote provider text, attribution, and file links in a lesson.
-The learning receipt keeps the original excerpt and its digest.
+Crewplane uses these ranges to capture provider text and its file-link context for
+extraction. The learning receipt keeps the original excerpt and its digest; new
+compact Markdown bullets do not embed those audit records.
 
 Terminal fields in `manifests/run.json` depend on the run status. Failed and
 cancelled runs include a nonblank reason, while successful runs include neither

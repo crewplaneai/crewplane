@@ -10,6 +10,9 @@ from crewplane.architecture.contracts.artifacts import QuoteSpans
 
 Digest = Annotated[str, Field(pattern=r"^[0-9a-f]{64}$")]
 Nonempty = Annotated[str, Field(min_length=1)]
+PARTIAL_VERIFICATION = (
+    "Verify this guidance independently because a contributing invocation failed."
+)
 
 
 def digest_payload(payload: object) -> str:
@@ -69,6 +72,14 @@ class EvidenceReceipt(FrozenModel):
         if self.quote_spans is None:
             return self.excerpt
         return "\n\n".join(self.excerpt[start:end] for start, end in self.quote_spans)
+
+    def contains_quote(self, quote: str) -> bool:
+        """Check that the quote occurs in one contiguous, quotable source span."""
+        if not quote:
+            return False
+        if self.quote_spans is None:
+            return quote in self.excerpt
+        return any(quote in self.excerpt[start:end] for start, end in self.quote_spans)
 
     def semantic_payload(self) -> dict[str, object]:
         return self.model_dump(mode="json", exclude={"observed_at", "captured_at"})

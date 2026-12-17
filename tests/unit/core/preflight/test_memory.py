@@ -2,7 +2,6 @@ from pathlib import Path
 
 import pytest
 
-from crewplane.core.memory.candidates import LessonProposal
 from crewplane.core.preflight import compiler
 from crewplane.core.preflight.source import (
     PreflightWorkflowSource,
@@ -10,6 +9,7 @@ from crewplane.core.preflight.source import (
 )
 from crewplane.core.workflow.models import WorkflowNode, WorkflowPlan
 from crewplane.version import SCHEMA_VERSION
+from tests.helpers.memory import compatible_lesson
 from tests.helpers.project_memory import (
     compile_memory_workflow,
     markdown_memory,
@@ -50,11 +50,11 @@ def test_source_preserves_workflow_identity_when_memory_is_unchanged(
 
 def test_recall_is_role_scoped_and_appended_as_opaque_literal(tmp_path: Path) -> None:
     memory = markdown_memory(
-        LessonProposal(
+        compatible_lesson(
             title="Implementation repair",
             body="implementation {{env:NEVER}} <!-- crewplane:reviewer -->",
         ),
-        LessonProposal(title="Audit checks", body="audit qualification"),
+        compatible_lesson(title="Audit checks", body="audit qualification"),
     )
     preview = compile_memory_workflow(
         tmp_path, memory_workflow("implementation", "audit"), memory
@@ -62,10 +62,12 @@ def test_recall_is_role_scoped_and_appended_as_opaque_literal(tmp_path: Path) ->
     assert not preview.has_errors(), preview.diagnostics
     assert len(preview.memory_selections) == 2
     executor, reviewer = preview.memory_selections
-    assert [item.headings[-1] for item in executor.selected] == [
-        "Implementation repair"
-    ]
-    assert {item.headings[-1] for item in reviewer.selected} == {
+    assert [
+        item.markdown.removeprefix("- ").partition(":")[0] for item in executor.selected
+    ] == ["Implementation repair"]
+    assert {
+        item.markdown.removeprefix("- ").partition(":")[0] for item in reviewer.selected
+    } == {
         "Audit checks",
         "Implementation repair",
     }
@@ -91,7 +93,7 @@ def test_only_scheduled_roles_receive_memory_even_when_both_streams_exist(
         tmp_path,
         memory_workflow("protected reads"),
         markdown_memory(
-            LessonProposal(title="Protected reads", body="Use verified bytes."),
+            compatible_lesson(title="Protected reads", body="Use verified bytes."),
         ),
     )
     assert not preview.has_errors()
@@ -234,10 +236,10 @@ def test_declared_node_id_supplies_an_identifier_and_workflow_path_is_excluded(
         newline="\n",
     )
     memory = markdown_memory(
-        LessonProposal(
+        compatible_lesson(
             title="Specific safety", body=f"{exact_identifier} needs protected access."
         ),
-        LessonProposal(
+        compatible_lesson(
             title="Naming guidance", body="Generic recommendation.", tags=("file",)
         ),
     )
@@ -253,9 +255,10 @@ def test_declared_node_id_supplies_an_identifier_and_workflow_path_is_excluded(
 
     assert not preview.has_errors(), preview.diagnostics
     selection = preview.memory_selections[0]
-    assert [section.headings[-1] for section in selection.selected] == (
-        ["Specific safety"] if match else []
-    )
+    assert [
+        section.markdown.removeprefix("- ").partition(":")[0]
+        for section in selection.selected
+    ] == (["Specific safety"] if match else [])
     assert (exact_identifier in selection.query.identifiers) == match
     if not match:
         assert "file" not in selection.query.terms
@@ -282,10 +285,12 @@ def test_authored_complete_filename_outranks_nonexact_tag(
         newline="\n",
     )
     memory = markdown_memory(
-        LessonProposal(
+        compatible_lesson(
             title="Specific safety", body=f"{filename} needs protected access."
         ),
-        LessonProposal(title="Generic guidance", body="Unrelated advice.", tags=(tag,)),
+        compatible_lesson(
+            title="Generic guidance", body="Unrelated advice.", tags=(tag,)
+        ),
     )
     config = memory_config()
     config.settings.memory.max_records = 1
@@ -299,7 +304,10 @@ def test_authored_complete_filename_outranks_nonexact_tag(
 
     assert not preview.has_errors(), preview.diagnostics
     selection = preview.memory_selections[0]
-    assert [item.headings[-1] for item in selection.selected] == ["Specific safety"]
+    assert [
+        item.markdown.removeprefix("- ").partition(":")[0]
+        for item in selection.selected
+    ] == ["Specific safety"]
     assert filename in selection.query.identifiers
     assert tag not in selection.query.identifiers
     assert component in selection.query.terms
@@ -319,10 +327,10 @@ def test_authored_multilevel_relative_path_outranks_different_location(
         newline="\n",
     )
     memory = markdown_memory(
-        LessonProposal(
+        compatible_lesson(
             title="Required target", body="../../src/file.py needs protected access."
         ),
-        LessonProposal(title="../src/file.py", body="This is a different location."),
+        compatible_lesson(title="../src/file.py", body="This is a different location."),
     )
     config = memory_config()
     config.settings.memory.max_records = 1
@@ -336,7 +344,10 @@ def test_authored_multilevel_relative_path_outranks_different_location(
 
     assert not preview.has_errors(), preview.diagnostics
     selection = preview.memory_selections[0]
-    assert [item.headings[-1] for item in selection.selected] == ["Required target"]
+    assert [
+        item.markdown.removeprefix("- ").partition(":")[0]
+        for item in selection.selected
+    ] == ["Required target"]
     assert "../../src/file.py" in selection.query.identifiers
     assert "../src/file.py" not in selection.query.identifiers
     assert "file" in selection.query.terms

@@ -316,19 +316,16 @@ def _sensitive_argv_indices(
         return set()
 
     sensitive_indices: set[int] = set()
-    previous_was_sensitive_split_flag = False
     for index, child in enumerate(value):
-        if previous_was_sensitive_split_flag:
-            sensitive_indices.add(index)
-        previous_was_sensitive_split_flag = False
         if not isinstance(child, str):
             continue
-        if _SENSITIVE_ARGV_PATTERN.search(child) is None:
+        option, separator, _ = child.partition("=")
+        if _SENSITIVE_ARGV_PATTERN.search(option + separator) is None:
             continue
-        if "=" in child:
+        if separator:
             sensitive_indices.add(index)
-            continue
-        previous_was_sensitive_split_flag = True
+        elif index + 1 < len(value):
+            sensitive_indices.add(index + 1)
     return sensitive_indices
 
 

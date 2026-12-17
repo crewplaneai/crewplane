@@ -43,7 +43,7 @@ def test_lexical_compilation_stops_before_the_next_role_at_deadline(
     else:
         monkeypatch.setattr(index, "SQLITE_AVAILABLE", False)
     path = initialize_directory(tmp_path)
-    path.write_bytes(b"## Protected reads\n\nKeep reads inside the project root.\n")
+    path.write_bytes(b"- Protected reads: Keep reads inside the project root.\n")
     snapshot = preflight.prepare_project(tmp_path, True)
     assert snapshot.engine == engine
     monkeypatch.setattr(preflight, "prepare_project", Mock(return_value=snapshot))
@@ -99,7 +99,7 @@ def test_memory_compilation_stops_before_hashing_the_next_role_query(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     path = initialize_directory(tmp_path)
-    path.write_bytes(b"## Protected reads\n\nKeep reads inside the project root.\n")
+    path.write_bytes(b"- Protected reads: Keep reads inside the project root.\n")
     snapshot = preflight.prepare_project(tmp_path, True)
     monkeypatch.setattr(preflight, "prepare_project", Mock(return_value=snapshot))
     clock = _memory_compilation_clock(monkeypatch)
