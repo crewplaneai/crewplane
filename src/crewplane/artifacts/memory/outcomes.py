@@ -20,6 +20,7 @@ from crewplane.artifacts.results.review_loop_status import (
     validate_status_metadata,
 )
 from crewplane.core.execution_state import NodeState, RunManifest
+from crewplane.core.memory.models import PARTIAL_VERIFICATION
 from crewplane.core.preflight.compiled_records import PreflightExecutionNode
 from crewplane.core.provider_process_state import ProviderProcessState
 
@@ -106,8 +107,8 @@ def node_invocation_qualifiers(
 
     A capture limitation takes precedence over retained events; absent node
     events produce an unknown-outcome qualification. Otherwise return terminal
-    outcome counts followed by start/terminal counts, without pairing events or
-    claiming that tests passed.
+    outcome counts followed by start/terminal counts. A recorded failure also
+    qualifies guidance drawn from this node.
     """
     events = tuple(item for item in evidence.events if item.get("node_id") == node_id)
     if evidence.limitation is not None:
@@ -119,10 +120,11 @@ def node_invocation_qualifiers(
     failed = sum(item.get("event_type") == "invocation_failed" for item in events)
     finished = sum(item.get("event_type") == "invocation_finished" for item in events)
     started = sum(item.get("event_type") == "invocation_started" for item in events)
-    return (
+    qualifications = (
         f"Framework recorded {finished} successful and {failed} failed invocations for this node, including partial failures; this is not proof that tests passed.",
         f"Invocation lifecycle completeness: {started} starts and {finished + failed} terminal events; unmatched events are unknown outcomes.",
     )
+    return (*qualifications, PARTIAL_VERIFICATION) if failed else qualifications
 
 
 def has_new_execution(

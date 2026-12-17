@@ -1,9 +1,11 @@
 from __future__ import annotations
 
 from asyncio import CancelledError, create_task, sleep, to_thread
+from collections.abc import Iterator
+from contextlib import contextmanager
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Never, assert_never
+from typing import assert_never
 
 from crewplane.architecture.contracts import (
     ChildProcessEnvironment,
@@ -15,12 +17,13 @@ from crewplane.architecture.contracts import (
     UsageDecodeResult,
 )
 from crewplane.architecture.contracts.invocation_failures import (
+    InvocationFailureError,
     InvocationFailureSummary,
 )
 from crewplane.core.config import AgentConfig
 
 from ..failures import (
-    build_invocation_failure_error,
+    build_adapter_invocation_failure_error,
     build_output_extraction_failure_error,
     build_quota_failure_error,
 )
@@ -151,16 +154,17 @@ async def _run_attempt_cycle(
         state.usage_state.accumulator.record_provider_usage(
             _decode_provider_usage(context.plan, result)
         )
-        attempt_result = build_invocation_attempt_result(context.plan, result)
-        transition = select_attempt_transition(
-            config=context.config,
-            plan=context.plan,
-            attempt_result=attempt_result,
-            cursor=state.cursor,
-            quota_retry_wait_seconds=state.quota_retry_wait_seconds,
-            built_in_retry_used=state.built_in_retry_used,
-        )
-        _remember_non_quota_failure(context.plan, state, attempt_result, transition)
+        with _preserve_failed_exit(context, result):
+            attempt_result = build_invocation_attempt_result(context.plan, result)
+            transition = select_attempt_transition(
+                config=context.config,
+                plan=context.plan,
+                attempt_result=attempt_result,
+                cursor=state.cursor,
+                quota_retry_wait_seconds=state.quota_retry_wait_seconds,
+                built_in_retry_used=state.built_in_retry_used,
+            )
+        _remember_non_quota_failure(context, state, attempt_result, transition)
         return await _execute_transition_action(
             transition, context, attempt_result, state
         )
@@ -196,16 +200,41 @@ async def _run_attempt_command(
 
 
 def _remember_non_quota_failure(
-    plan: InvocationPlan,
+    context: _InvocationLoopContext,
     state: _InvocationLoopState,
     attempt_result: InvocationAttemptResult,
     transition: InvocationAttemptTransition,
 ) -> None:
     if not _is_non_quota_retry(transition):
         return
-    failure_summary = plan.failure_classifier(attempt_result.result)
+    failure_summary = _classify_failure(context, attempt_result.result)
     if failure_summary.kind != "quota_or_rate_limit":
         state.last_non_quota_failure = failure_summary
+
+
+def _classify_failure(
+    context: _InvocationLoopContext, result: CommandResult
+) -> InvocationFailureSummary:
+    with _preserve_failed_exit(context, result):
+        return context.plan.failure_classifier(result)
+
+
+@contextmanager
+def _preserve_failed_exit(
+    context: _InvocationLoopContext, result: CommandResult
+) -> Iterator[None]:
+    """Keep a failed command's exit code even if the adapter cannot classify it."""
+    try:
+        yield
+    except RuntimeError as exc:
+        if not result.returncode:
+            raise
+        raise build_adapter_invocation_failure_error(
+            "Provider diagnostic unavailable.",
+            context.log_file,
+            result.returncode,
+            exc.summary if isinstance(exc, InvocationFailureError) else None,
+        ) from exc
 
 
 def _is_non_quota_retry(transition: InvocationAttemptTransition) -> bool:
@@ -290,25 +319,26 @@ async def _execute_transition_action(
                 usage_state=state.usage_state,
             )
             return None
-        case RaiseRetryExhaustedAttemptTransition():
-            _raise_retry_exhausted(
-                plan=plan,
-                result=attempt_result.result,
-                retry_count=transition.retry_count,
-                log_file=context.log_file,
+        case RaiseRetryExhaustedAttemptTransition(retry_count=retry_count):
+            raise InvocationFailureError(
+                f"Command output matched retry conditions after {retry_count} retries",
+                _classify_failure(context, attempt_result.result),
+                context.log_file,
+                returncode=attempt_result.result.returncode,
             )
         case RaiseFailedExitAttemptTransition():
-            _raise_failed_exit(
-                plan=plan,
-                result=attempt_result.result,
-                log_file=context.log_file,
+            raise InvocationFailureError(
+                f"Exit code {attempt_result.result.returncode}",
+                _classify_failure(context, attempt_result.result),
+                context.log_file,
+                returncode=attempt_result.result.returncode,
             )
         case RaiseQuotaFailureAttemptTransition(message=message):
-            _raise_quota_failure(
-                plan=plan,
-                result=attempt_result.result,
-                message=message,
-                last_non_quota_failure=state.last_non_quota_failure,
+            raise build_quota_failure_error(
+                message,
+                _classify_failure(context, attempt_result.result),
+                attempt_result.result.returncode,
+                state.last_non_quota_failure,
             )
         case RaiseOutputExtractionFailureAttemptTransition(
             extracted_output=extracted_output
@@ -353,45 +383,3 @@ def _finalize_successful_invocation(
 ) -> None:
     write_extracted_invocation_output(extracted_output, output_file)
     record_usage_from_state_once(invocation_context, config, usage_state)
-
-
-def _raise_retry_exhausted(
-    plan: InvocationPlan,
-    result: CommandResult,
-    retry_count: int,
-    log_file: Path | None,
-) -> Never:
-    raise build_invocation_failure_error(
-        f"Command output matched retry conditions after {retry_count} retries",
-        plan.failure_classifier,
-        result,
-        log_file,
-    )
-
-
-def _raise_failed_exit(
-    plan: InvocationPlan,
-    result: CommandResult,
-    log_file: Path | None,
-) -> Never:
-    raise build_invocation_failure_error(
-        f"Exit code {result.returncode}",
-        plan.failure_classifier,
-        result,
-        log_file,
-    )
-
-
-def _raise_quota_failure(
-    plan: InvocationPlan,
-    result: CommandResult,
-    message: str,
-    last_non_quota_failure: InvocationFailureSummary | None = None,
-) -> Never:
-    raise build_quota_failure_error(
-        message,
-        plan.failure_classifier,
-        result,
-        None,
-        last_non_quota_failure,
-    )

@@ -19,8 +19,8 @@ from crewplane.architecture.safe_files import (
 )
 from crewplane.artifacts.atomic import (
     atomic_write_bytes,
-    atomic_write_json,
     atomic_write_json_if_absent,
+    json_bytes,
 )
 from crewplane.core.memory.learning import LearningIdentity, LearningOutcome
 
@@ -64,17 +64,18 @@ def bind_summary_path(stages: Path, relative: str) -> None:
 
 
 def retained_summary_path(stages: Path) -> Path:
-    """Resolve the saved locator or use the default if its metadata is absent.
+    """Resolve the saved locator or use the default if its metadata is absent."""
+    return recorded_summary_path(stages) or stages / run_summary_relative_path()
 
-    An invalid locator raises ValueError rather than falling back. The returned
-    path is not checked for existence.
-    """
+
+def recorded_summary_path(stages: Path) -> Path | None:
+    """Return the recorded path without inferring a default or checking existence."""
     try:
         locator = json.loads(
             read_contained_bytes(stages, _SUMMARY_LOCATOR, _METADATA_LIMIT_BYTES)
         )
     except FileNotFoundError:
-        return stages / run_summary_relative_path()
+        return None
     if not isinstance(locator, str):
         raise ValueError("Malformed learning summary locator.")
     _check_summary_locator(locator)
@@ -102,7 +103,12 @@ def read_attempt(stages: Path) -> LearningIdentity:
 
 def save_outcome(result_dir: Path, outcome: LearningOutcome) -> None:
     """Atomically write or replace the learning receipt in the existing result directory."""
-    atomic_write_json(result_dir / RECEIPT, outcome.payload(), ensure_parent=False)
+    payload = json_bytes(outcome.payload())
+    if len(payload) > REPORT_LIMIT:
+        raise ValueError(
+            f"Learning receipt exceeds the {REPORT_LIMIT}-byte read limit."
+        )
+    atomic_write_bytes(result_dir / RECEIPT, payload, ensure_parent=False)
 
 
 def read_outcome(result_dir: Path) -> LearningOutcome | None:
@@ -112,9 +118,15 @@ def read_outcome(result_dir: Path) -> LearningOutcome | None:
     ValueError instead of being treated as absent.
     """
     try:
-        data = json.loads(read_contained_bytes(result_dir, RECEIPT, REPORT_LIMIT))
+        payload = read_contained_bytes(result_dir, RECEIPT, REPORT_LIMIT)
     except FileNotFoundError:
         return None
+    return decode_outcome(payload)
+
+
+def decode_outcome(payload: bytes) -> LearningOutcome:
+    """Validate the receipt and its derived fields from protected bytes."""
+    data = json.loads(payload)
     if not isinstance(data, dict):
         raise ValueError("Malformed learning receipt.")
     fields = {k: v for k, v in data.items() if k in LearningOutcome.model_fields}

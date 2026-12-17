@@ -6,7 +6,13 @@ from unittest.mock import Mock
 
 import pytest
 
-from crewplane.artifacts.memory import organizer, publication_recovery, writer
+from crewplane.artifacts.memory import (
+    organizer,
+    publication_io,
+    publication_recovery,
+    writer,
+)
+from crewplane.artifacts.memory.lesson_metadata import verified_section_topics
 from crewplane.artifacts.memory.locking import memory_lock
 from crewplane.artifacts.memory.organizer_links import rewrite_links
 from crewplane.artifacts.memory.organizer_plan import Move, choose_move, plan_move
@@ -18,12 +24,10 @@ from crewplane.cli.memory.preflight import search_memory
 from crewplane.cli.memory.setup_project import initialize_directory
 from crewplane.core.config import MemorySettings
 from crewplane.core.memory.markdown import parse_markdown
-from crewplane.core.memory.sections import (
-    LESSON_END,
-    LESSON_START,
-    section_markdown,
-)
-from tests.helpers.memory import learning_outcome
+from crewplane.core.memory.models import digest_payload
+from crewplane.core.memory.sections import section_markdown
+from tests.helpers.memory import learning_outcome, memory_bullet
+from tests.helpers.memory_publication import save_topic
 from tests.helpers.platforms import requires_project_memory
 
 pytestmark = requires_project_memory
@@ -39,51 +43,52 @@ def test_rewriting_relative_links_preserves_the_commonmark_title():
     assert rewritten == 'See [runbook](../checks/log.txt "Queue\noperations").\n'
 
 
-def test_saved_topic_hint_applies_only_to_the_matching_lesson(tmp_path):
+def inventory_for(snapshot):
+    return {
+        file.path: section_markdown(file.path, file.data) for file in snapshot.files
+    }
+
+
+def topic_key(section):
+    return section.path, digest_payload(section.content)
+
+
+def saved_move(snapshot, inventory):
+    from crewplane.artifacts.memory.permissions import Permissions
+
+    topics = verified_section_topics(
+        snapshot, Permissions.read(snapshot).matching(snapshot)
+    )
+    return choose_move(snapshot, inventory, snapshot.root_path, topics)
+
+
+def test_existing_topic_accepts_only_exact_verified_revision(tmp_path):
     root = initialize_directory(tmp_path)
     destination = root.with_name("thumbnails.md")
     destination.write_bytes(b"# Thumbnails\n")
-    outcome = learning_outcome(
-        capture_snapshot(tmp_path), tmp_path, "Expiration", "Thumbnails"
-    )
-    (proposal,) = outcome.proposals
-    saved = proposal.model_copy(
-        update={
-            "disposition": "saved",
-            "markdown": proposal.markdown.replace("Topic: Thumbnails", "Topic: Other"),
-        }
-    )
     root.write_bytes(
-        b"# Project memory\n\n## Expiration\n\nExpire idle logins after twelve hours.\n\n"
-        + saved.markdown.encode()
-        + b"\n"
+        root.read_bytes() + b"\n- Expire idle logins after twelve hours.\n"
+    )
+    results, saved = save_topic(
+        tmp_path, "Expiration", "Thumbnails", "Keep image previews for one week."
     )
     snapshot = capture_snapshot(tmp_path)
-    sections = {f.path: section_markdown(f.path, f.data) for f in snapshot.files}
 
-    move = choose_move(
-        snapshot,
-        outcome.model_copy(update={"proposals": (saved,)}),
-        sections,
-        root.name,
-    )
+    move = saved_move(snapshot, inventory_for(snapshot))
 
-    assert move.destination == destination.name
-    assert [section.markdown for section in move.sections] == [saved.markdown]
+    assert move is not None and move.destination == destination.name
+    assert [section.markdown for section in move.sections] == [
+        saved.proposals[0].markdown
+    ]
 
 
 def test_move_ignores_project_memory_title_as_parent_topic_regardless_of_case(tmp_path):
     root = initialize_directory(tmp_path)
-    root.write_bytes(b"# pRoJeCt MeMoRy\n\n## Independent lesson\n\nKeep this here.\n")
+    root.write_bytes(b"# pRoJeCt MeMoRy\n\n- Keep this here.\n")
     root.with_name("project-memory.md").write_bytes(b"# Existing topic\n")
     snapshot = capture_snapshot(tmp_path)
-    inventory = {f.path: section_markdown(f.path, f.data) for f in snapshot.files}
 
-    move = choose_move(
-        snapshot, learning_outcome(snapshot, tmp_path), inventory, root.name
-    )
-
-    assert move is None
+    assert choose_move(snapshot, inventory_for(snapshot), root.name, {}) is None
 
 
 def test_move_skips_ambiguous_destination_and_keeps_equal_groups_in_source_order(
@@ -91,61 +96,64 @@ def test_move_skips_ambiguous_destination_and_keeps_equal_groups_in_source_order
 ):
     root = initialize_directory(tmp_path)
     root.write_bytes(
-        b"# Project memory\n\n## Blocked\n\n### Ambiguous lesson\n\nCheck both.\n\n"
-        b"## Parent\n\n### First lesson\n\nTopic: Zeta\n\nCheck first.\n\n"
-        b"### Second lesson\n\nTopic: Alpha\n\nCheck second.\n"
+        b"# Project memory\n\n- Check both.\n- Check first.\n- Check second.\n"
     )
-    for path, heading in (
-        ("blocked.md", "Blocked"),
-        ("alternate.md", "Blocked"),
-        ("parent.md", "Parent"),
-        ("zeta.md", "Zeta"),
-        ("alpha.md", "Alpha"),
-    ):
-        root.with_name(path).write_bytes(
-            f"# {heading}\n\nExisting procedure.\n".encode()
-        )
+    for path in ("blocked.md", "alt/blocked.md", "zeta.md", "alpha.md"):
+        destination = root.parent / path
+        destination.parent.mkdir(exist_ok=True)
+        destination.write_bytes(b"- Existing procedure.\n")
     snapshot = capture_snapshot(tmp_path)
-    inventory = {f.path: section_markdown(f.path, f.data) for f in snapshot.files}
+    inventory = inventory_for(snapshot)
+    topics = {
+        topic_key(section): topic
+        for section, topic in zip(
+            inventory[root.name], ("Blocked", "Zeta", "Alpha"), strict=True
+        )
+    }
 
-    move = choose_move(
-        snapshot, learning_outcome(snapshot, tmp_path), inventory, root.name
-    )
+    move = choose_move(snapshot, inventory, root.name, topics)
 
-    assert move is not None
-    assert move.destination == "zeta.md"
-    assert [section.headings[-1] for section in move.sections] == ["First lesson"]
+    assert move is not None and move.destination == "zeta.md"
+    assert [section.markdown for section in move.sections] == ["- Check first."]
 
 
 @pytest.mark.parametrize(
-    ("source", "characters", "sections", "group_size", "moves"),
+    ("source", "characters", "sections", "group_size", "existing", "moves"),
     [
-        ("MEMORY.md", 12_000, 4, 4, False),
-        ("MEMORY.md", 12_001, 4, 4, True),
-        ("MEMORY.md", 1_000, 19, 4, False),
-        ("MEMORY.md", 1_000, 20, 4, True),
-        ("MEMORY.md", 12_001, 3, 3, False),
-        ("notes.md", 28_000, 4, 4, False),
-        ("notes.md", 28_001, 4, 4, True),
+        ("MEMORY.md", 12_000, 4, 4, False, False),
+        ("MEMORY.md", 12_001, 4, 4, False, True),
+        ("MEMORY.md", 1_000, 19, 4, False, False),
+        ("MEMORY.md", 1_000, 20, 4, False, True),
+        ("MEMORY.md", 12_001, 3, 3, False, False),
+        ("MEMORY.md", 200, 1, 1, True, True),
+        ("notes.md", 28_000, 4, 4, False, False),
+        ("notes.md", 28_001, 4, 4, False, True),
+        ("notes.md", 28_000, 1, 1, True, False),
+        ("notes.md", 28_001, 1, 1, True, True),
+        ("topics/queues.md", 28_001, 1, 1, True, False),
+        ("topics/queues.md", 28_001, 4, 4, False, False),
     ],
 )
-def test_new_topic_uses_character_section_and_group_thresholds(
-    tmp_path, source, characters, sections, group_size, moves
+def test_topic_filing_uses_exact_character_item_and_group_thresholds(
+    tmp_path, source, characters, sections, group_size, existing, moves
 ):
     root = initialize_directory(tmp_path)
-    lessons = "\n\n".join(
-        f"## Lesson {index}\n\nRemember this."
-        + ("\n\nTopic: Queues" if index < group_size else "")
-        for index in range(sections)
+    text = (
+        "\n".join(f"- Lesson {index}: remember this." for index in range(sections))
+        + " "
     )
-    text = f"{lessons}\n\n"
-    root.with_name(source).write_bytes((text + "é" * (characters - len(text))).encode())
+    source_path = root.parent / source
+    source_path.parent.mkdir(exist_ok=True)
+    source_path.write_bytes((text + "é" * (characters - len(text))).encode())
+    if existing:
+        root.with_name("queues.md").write_bytes(b"- Existing procedure.\n")
     snapshot = capture_snapshot(tmp_path)
-    inventory = {f.path: section_markdown(f.path, f.data) for f in snapshot.files}
+    inventory = inventory_for(snapshot)
+    topics = {
+        topic_key(section): "Queues" for section in inventory[source][:group_size]
+    }
 
-    move = choose_move(
-        snapshot, learning_outcome(snapshot, tmp_path), inventory, root.name
-    )
+    move = choose_move(snapshot, inventory, root.name, topics)
 
     assert (move is not None) is moves
     if move is not None:
@@ -153,11 +161,28 @@ def test_new_topic_uses_character_section_and_group_thresholds(
         assert len(move.sections) == group_size
 
 
+def test_distinct_verified_labels_with_the_same_slug_cannot_pool_the_threshold(
+    tmp_path,
+):
+    root = initialize_directory(tmp_path)
+    root.write_bytes("".join(f"- Action {index}.\n" for index in range(20)).encode())
+    snapshot = capture_snapshot(tmp_path)
+    inventory = inventory_for(snapshot)
+    topics = {
+        topic_key(section): topic
+        for section, topic in zip(
+            inventory[root.name][:4], ("C++", "C++", "C#", "C#"), strict=True
+        )
+    }
+
+    assert choose_move(snapshot, inventory, root.name, topics) is None
+
+
 @pytest.mark.parametrize("repair_destination", [False, True])
 def test_plan_only_reuses_destination_parse_when_final_bytes_match(
     tmp_path, repair_destination
 ):
-    root, guide, inbound, _, saved, _ = setup_move(tmp_path)
+    root, guide, inbound, results, saved, _ = setup_move(tmp_path)
     if repair_destination:
         guide.write_bytes(
             guide.read_bytes() + b"\nSee [stop](../MEMORY.md#graceful-stop).\n"
@@ -165,20 +190,20 @@ def test_plan_only_reuses_destination_parse_when_final_bytes_match(
     snapshot = capture_snapshot(tmp_path)
     inventory = {f.path: section_markdown(f.path, f.data) for f in snapshot.files}
     original_inventory = inventory.copy()
-    move = choose_move(snapshot, saved, inventory, root.name)
+    move = saved_move(snapshot, inventory)
     assert move is not None
     parsed = {}
 
-    replacements, find_moved = plan_move(snapshot, move, inventory, parsed, root.name)
+    replacements, find_moved = plan_move(snapshot, move, inventory, parsed)
 
     assert inventory == original_inventory
     assert list(replacements) == [file.path for file in snapshot.files]
     assert find_moved(root.name, "graceful-stop") == move.destination
     assert b"### Graceful stop" not in replacements[move.source]
     assert b"### Graceful stop" in replacements[move.destination]
-    assert b"topics/renamed.md?view=" in replacements[inbound.name]
+    assert b"topics/queues.md?view=" in replacements[inbound.name]
     if repair_destination:
-        assert b"[stop](renamed.md#graceful-stop)" in replacements[move.destination]
+        assert b"[stop](queues.md#graceful-stop)" in replacements[move.destination]
         assert parsed == {}
     else:
         assert parsed == {
@@ -189,13 +214,30 @@ def test_plan_only_reuses_destination_parse_when_final_bytes_match(
     assert capture_snapshot(tmp_path) == snapshot
 
 
+def test_move_preserves_utf8_signatures_without_copying_them_into_bullets(tmp_path):
+    root = initialize_directory(tmp_path)
+    root.write_bytes("- Move this.\n- Keep this.\n".encode("utf-8-sig"))
+    topic = root.with_name("topic.md")
+    topic.write_bytes("- Existing rule.\n".encode("utf-8-sig"))
+    snapshot = capture_snapshot(tmp_path)
+    inventory = inventory_for(snapshot)
+    move = Move(root.name, topic.name, inventory[root.name][:1])
+    parsed = {}
+
+    replacements, _ = plan_move(snapshot, move, inventory, parsed)
+
+    assert replacements[root.name] == "- Keep this.\n".encode("utf-8-sig")
+    assert replacements[topic.name] == topic.read_bytes() + b"\n\n- Move this.\n"
+    assert parsed[topic.name] == section_markdown(topic.name, replacements[topic.name])
+
+
 def test_plan_validates_destination_before_removal_and_does_not_publish_failed_parse(
     tmp_path,
 ):
-    root, _, _, _, saved, _ = setup_move(tmp_path)
+    root, _, _, results, saved, _ = setup_move(tmp_path)
     snapshot = capture_snapshot(tmp_path)
     inventory = {f.path: section_markdown(f.path, f.data) for f in snapshot.files}
-    move = choose_move(snapshot, saved, inventory, root.name)
+    move = saved_move(snapshot, inventory)
     assert move is not None
     unremovable = replace(
         move, sections=tuple(s.model_copy(update={"line": 1}) for s in move.sections)
@@ -210,70 +252,62 @@ def test_plan_validates_destination_before_removal_and_does_not_publish_failed_p
             unremovable,
             {**inventory, move.destination: ()},
             parsed,
-            root.name,
         )
     with pytest.raises(ValueError, match="Section boundaries cannot be preserved"):
-        plan_move(snapshot, unremovable, inventory, parsed, root.name)
+        plan_move(snapshot, unremovable, inventory, parsed)
     assert parsed == {}
     assert capture_snapshot(tmp_path) == snapshot
 
 
-def test_move_cannot_detach_platform_restriction_from_existing_topic(tmp_path):
+def test_move_to_existing_topic_keeps_distinct_platform_qualifications(tmp_path):
     root = initialize_directory(tmp_path)
-    root.unlink()
     topic = root.with_name("queues.md")
-    original = (
-        b"## Step 1\n\nDrain the queue.\n\n"
-        b"## Step 2\n\nCall queueRestart.\n\n"
-        b"## Only on Linux\n\nUse the Linux service manager.\n"
-    )
+    original = b"- Only on Linux, use the Linux service manager.\n"
     topic.write_bytes(original)
-    results = tmp_path / "results"
-    results.mkdir()
-    snapshot = capture_snapshot(tmp_path)
-    pending = learning_outcome(snapshot, results, "Only on macOS", "Queues")
-    (proposal,) = pending.proposals
-    proposal = proposal.model_copy(
-        update={
-            "markdown": '## Only on macOS\n\nSee [runbook](/ops "Operations").',
-        },
+    results, saved = save_topic(
+        tmp_path,
+        "macos-queue",
+        "Queues",
+        "Use the macOS queue service.\n  Never use it on Linux.",
     )
-    pending = pending.model_copy(update={"proposals": (proposal,)})
 
-    saved = asyncio.run(writer.save_lessons(snapshot, pending, results))
-    after_append = root.read_bytes()
     report = asyncio.run(organizer.organize_lessons(tmp_path, results, saved))
 
-    assert topic.read_bytes() == original
-    assert root.read_bytes() == after_append
-    assert report.proposals[0].disposition == "saved"
-    assert report.proposals[0].actual_paths == (str(root),)
-    assert [op.stage for op in read_journal(results).operations] == ["append"]
+    assert report.organization_status == "succeeded"
+    assert report.proposals[0].actual_paths == (str(topic),)
+    assert topic.read_bytes().startswith(original)
+    assert "Never use it on Linux." in topic.read_text()
+    assert "macOS" not in root.read_text()
 
 
-def setup_move(root, include_duplicate=False):
+def setup_move(root, include_duplicate=False, source_transform=None, current_body=None):
     path = initialize_directory(root)
-    guide = path.parent / "topics/renamed.md"
+    guide = path.parent / "topics/queues.md"
     guide.parent.mkdir()
-    guide.write_text("# Queues\n\nExisting authored procedure.\n")
-    path.write_text(
-        "# Project memory\n\n## Platform\n\n### Graceful stop\n\n"
-        "Topic: Queues\n\nLinux only. Use `items[0]` and read [proof](checks/log.txt).\n\n"
-        "```md\n[example](unchanged)\n[example]: literal.md\n```\n"
-    )
+    guide.write_bytes(b"# Queues\n\n- Existing authored procedure.\n")
+    body = (
+        "Linux only. Use \x60items[0]\x60 and read [proof](checks/log.txt).\n\n"
+        "### Graceful stop\n\n~~~md\n[example](unchanged)\n[example]: literal.md\n~~~"
+    ).replace(r"\x60", chr(96))
+    if source_transform:
+        body = source_transform(body)
+    save_topic(root, "graceful-stop", "Queues", body)
     if include_duplicate:
-        path.write_text(
-            path.read_text()
-            + "\n## Existing cleanup\n\nKeep this complete lesson.\n\nTopic: Queues\n"
-        )
+        _, existing = save_topic(root, "Existing cleanup", "Queues")
     inbound = path.with_name("handbook.md")
-    inbound.write_text("See [stop](MEMORY.md?view=docs:full%20page#graceful-stop).\n")
+    inbound.write_bytes(
+        b"- See [stop](MEMORY.md?view=docs:full%20page#graceful-stop).\n"
+    )
     results = root / "results"
     results.mkdir()
     snapshot = capture_snapshot(root)
     pending = learning_outcome(snapshot, results, "Queue cleanup", "Queues")
+    if current_body:
+        proposal = pending.proposals[0].model_copy(
+            update={"markdown": memory_bullet(current_body)}
+        )
+        pending = pending.model_copy(update={"proposals": (proposal,)})
     if include_duplicate:
-        existing = learning_outcome(snapshot, results, "Existing cleanup", "Queues")
         duplicate = existing.proposals[0].model_copy(
             update={"disposition": "duplicate", "actual_paths": (str(path),)}
         )
@@ -281,14 +315,339 @@ def setup_move(root, include_duplicate=False):
             update={"proposals": (*pending.proposals, duplicate)}
         )
     saved = asyncio.run(writer.save_lessons(snapshot, pending, results))
+    assert saved.proposals[0].disposition == "saved"
     return path, guide, inbound, results, saved, pending
 
 
-@pytest.mark.parametrize("fail_before_removal", [False, True])
-def test_move_preserves_inherited_scope_code_and_links_and_recovers_actual_locations(
-    tmp_path, monkeypatch, fail_before_removal
+@pytest.mark.parametrize("stage", ["copy", "links", "remove"])
+def test_interruption_after_each_move_write_never_grants_from_a_partial_move(
+    tmp_path, monkeypatch, stage
 ):
-    path, guide, inbound, results, saved, pending = setup_move(tmp_path)
+    from crewplane.artifacts.memory.permissions import Permissions
+
+    root, destination, inbound, results, saved, _ = setup_move(tmp_path)
+    original = root.read_bytes()
+    publish = organizer.publish_operation
+
+    def interrupt(fd, snapshot, operation, payload, enabled):
+        publish(fd, snapshot, operation, payload, enabled)
+        if operation.stage == stage:
+            raise OSError("Interrupted before observation.")
+
+    monkeypatch.setattr(organizer, "publish_operation", interrupt)
+    result = asyncio.run(organizer.organize_lessons(tmp_path, results, saved))
+    assert result.proposals[0].disposition == "saved"
+    assert result.organization_status == (
+        "succeeded" if stage == "remove" else "unconfirmed"
+    )
+    assert result.permission_issue == "interrupted"
+    assert "issued no new permissions" in render_learning(result)
+    assert saved.proposals[0].markdown.encode() in destination.read_bytes()
+    assert (b"topics/queues.md" in inbound.read_bytes()) == (stage != "copy")
+    assert (root.read_bytes() == original) == (stage != "remove")
+    assert not Permissions.read(capture_snapshot(tmp_path)).entries
+    destination.unlink()
+    root.write_bytes(original)
+    assert not Permissions.read(capture_snapshot(tmp_path)).entries
+
+
+@pytest.mark.race
+@pytest.mark.parametrize(
+    "change", ["delete", "rename", "disable", "prune-delete", "retirement-denied"]
+)
+def test_filing_revocation_rechecks_saved_location(tmp_path, monkeypatch, change):
+    from crewplane.artifacts.memory import permissions
+    from crewplane.artifacts.memory.lesson_update import authorize_updates
+    from crewplane.core.memory.lesson_comparison import SectionRevision
+
+    root, destination, _, results, saved, pending = setup_move(tmp_path)
+    before = destination.read_bytes()
+    original = root.read_bytes()
+    snapshot = capture_snapshot(tmp_path)
+    section = next(
+        s for s in snapshot.sections_by_path[root.name] if "Queue cleanup" in s.markdown
+    )
+    update = pending.proposals[0].model_copy(
+        update={
+            "operation": "update",
+            "target": SectionRevision.capture(section),
+            "markdown": "- Drain queues.",
+        }
+    )
+    batch = pending.model_copy(update={"proposals": (update,)})
+
+    def authorize(current):
+        matching = permissions.Permissions.read(current).matching(current)
+        return authorize_updates(batch, matching).proposals[0]
+
+    issued = authorize(snapshot).permission_id
+    assert issued is not None
+    if change == "prune-delete":
+        root.write_bytes(root.read_bytes().replace(b"Linux only.", b"On Linux."))
+    moved = root.with_name("renamed.md")
+    persist = permissions.guarded_write_bytes
+    enabled = True
+
+    def change_source(fd, name, data, replace, guard):
+        nonlocal enabled
+        retry = (
+            Mock(side_effect=PermissionError)
+            if change == "retirement-denied"
+            else persist
+        )
+        monkeypatch.setattr(permissions, "guarded_write_bytes", retry)
+        if change == "disable":
+            enabled = False
+        elif change == "rename":
+            root.rename(moved)
+        else:
+            root.unlink()
+        persist(fd, name, data, replace, guard)
+
+    monkeypatch.setattr(permissions, "guarded_write_bytes", change_source)
+    report = asyncio.run(
+        organizer.organize_lessons(tmp_path, results, saved, lambda: enabled)
+    )
+    assert destination.read_bytes() == before
+    assert report.counts()["saved_count"] == 1
+    (lesson,) = report.proposals
+    if change == "disable":
+        assert report.organization_status == "deferred"
+        assert "disabled" in report.organization_reason
+        assert lesson.actual_paths == (str(root),)
+    elif change == "rename":
+        assert lesson.actual_paths == lesson.last_confirmed_paths == (str(moved),)
+    else:
+        assert lesson.actual_paths == ()
+        assert lesson.last_confirmed_paths == (str(root),)
+        assert lesson.reason == "current_location_unconfirmed"
+    assert report.permission_issue is None
+    assert report.permission_retirement_failed is (change == "retirement-denied")
+    if change == "retirement-denied":
+        assert issued in {
+            p.issuance_id for p in permissions.Permissions.read(snapshot).entries
+        }
+        return
+    if change == "disable":
+        assert authorize(capture_snapshot(tmp_path)).permission_id == issued
+        return
+    if change == "rename":
+        moved.rename(root)
+    else:
+        root.write_bytes(original)
+    restored = authorize(capture_snapshot(tmp_path))
+    assert restored.reason == "replacement_permission_unavailable"
+    assert restored.permission_id is None
+
+
+@pytest.mark.race
+@pytest.mark.parametrize(
+    "change", ["delete", "rename", "unrelated", "retirement-denied"]
+)
+def test_filing_grant_failure_refreshes_destination(tmp_path, monkeypatch, change):
+    import json
+
+    from crewplane.artifacts.memory import permissions
+    from crewplane.artifacts.memory.lesson_update import authorize_updates
+    from crewplane.core.memory.lesson_comparison import SectionRevision
+
+    topic = initialize_directory(tmp_path).with_name("checks.md")
+    topic.write_bytes(b"# Checks\n")
+    prior, lesson = save_topic(tmp_path, "checks", "Checks", "Verify the lease.")
+    filed = asyncio.run(organizer.organize_lessons(tmp_path, prior, lesson))
+    assert filed.proposals[0].actual_paths == (str(topic),)
+    original = topic.read_bytes()
+    _, destination, _, results, saved, pending = setup_move(tmp_path)
+    moved = destination.with_name("renamed.md")
+    persist = permissions.guarded_write_bytes
+    denied = change == "retirement-denied"
+
+    def change_before_grant(fd, name, data, replace, guard):
+        entries = json.loads(data)["permissions"]
+        if any(entry["path"] == "topics/queues.md" for entry in entries):
+            assert saved.proposals[0].markdown.encode() in destination.read_bytes()
+            topic.unlink()
+            if change == "rename":
+                destination.rename(moved)
+            elif change == "delete":
+                destination.unlink()
+            if denied:
+                monkeypatch.setattr(
+                    permissions,
+                    "guarded_write_bytes",
+                    Mock(side_effect=PermissionError),
+                )
+        persist(fd, name, data, replace, guard)
+
+    monkeypatch.setattr(permissions, "guarded_write_bytes", change_before_grant)
+    report = asyncio.run(organizer.organize_lessons(tmp_path, results, saved))
+    assert report.permission_issue == "grant_failed"
+    assert report.organization_status == "succeeded"
+    assert report.counts()["saved_count"] == 1
+    (lesson,) = report.proposals
+    location = moved if change == "rename" else destination
+    assert lesson.actual_paths == (() if change == "delete" else (str(location),))
+    assert lesson.last_confirmed_paths == (str(location),)
+    if change == "delete":
+        assert lesson.reason == "current_location_unconfirmed"
+    assert not topic.exists()
+    assert report.permission_retirement_failed is denied
+    if denied:
+        rendered = render_learning(report)
+        assert "could not save new permissions" in rendered
+        assert "could not retire old permissions" in rendered
+        return
+
+    topic.write_bytes(original)
+    restored = capture_snapshot(tmp_path)
+    (section,) = restored.sections_by_path[topic.name]
+    update = pending.proposals[0].model_copy(
+        update={
+            "operation": "update",
+            "target": SectionRevision.capture(section),
+            "intended_path": str(topic),
+            "markdown": "- Verify both leases.",
+        }
+    )
+    batch = pending.model_copy(update={"proposals": (update,)})
+    matching = permissions.Permissions.read(restored).matching(restored)
+    blocked = authorize_updates(batch, matching).proposals[0]
+    assert blocked.reason == "replacement_permission_unavailable"
+    assert blocked.permission_id is None
+
+
+@pytest.mark.race
+@pytest.mark.parametrize("filing", [False, True], ids=["publication", "filing"])
+@pytest.mark.parametrize("unrelated", [False, True])
+def test_deleted_grant_after_sync_failure_stays_retired(
+    tmp_path, monkeypatch, filing, unrelated
+):
+    import json
+
+    from crewplane.artifacts.memory import permissions
+    from crewplane.artifacts.memory.lesson_update import authorize_updates
+    from crewplane.core.memory.lesson_comparison import SectionRevision
+
+    root = initialize_directory(tmp_path)
+    if unrelated:
+        topic = root.with_name("checks.md")
+        topic.write_bytes(b"# Checks\n")
+        prior, lesson = save_topic(tmp_path, "checks", "Checks", "Verify the lease.")
+        filed = asyncio.run(organizer.organize_lessons(tmp_path, prior, lesson))
+        assert filed.proposals[0].actual_paths == (str(topic),)
+    baseline = capture_snapshot(tmp_path)
+    untouched = permissions.Permissions.read(baseline).matching(baseline)
+    assert len(untouched) == int(unrelated)
+    if filing:
+        _, destination, _, results, saved, pending = setup_move(tmp_path)
+        operation = organizer.organize_lessons(tmp_path, results, saved)
+    else:
+        destination = root
+        results = tmp_path / "results"
+        results.mkdir()
+        pending = learning_outcome(baseline, results)
+        operation = writer.save_lessons(baseline, pending, results)
+
+    path = destination.relative_to(root.parent).as_posix()
+    persist = permissions.guarded_write_bytes
+    confirmed = b""
+
+    def fail_after_replace(fd, name, data, replace, guard):
+        nonlocal confirmed
+        persist(fd, name, data, replace, guard)
+        if any(entry["path"] == path for entry in json.loads(data)["permissions"]):
+            confirmed = destination.read_bytes()
+            destination.unlink()
+            raise OSError("Directory synchronization failed")
+
+    monkeypatch.setattr(permissions, "guarded_write_bytes", fail_after_replace)
+    report = asyncio.run(operation)
+    assert report.permission_issue == "grant_sync_failed"
+    assert "durability is uncertain" in render_learning(report)
+    assert report.counts()["saved_count"] == 1
+    if filing:
+        assert report.organization_status == "succeeded"
+    (proposal,) = report.proposals
+    assert proposal.actual_paths == ()
+    assert proposal.last_confirmed_paths == (str(destination),)
+    assert proposal.markdown.encode() in confirmed
+    assert not report.permission_retirement_failed
+
+    destination.write_bytes(confirmed)
+    restored = capture_snapshot(tmp_path)
+    matching = permissions.Permissions.read(restored).matching(restored)
+    assert matching == untouched
+    section = next(
+        item
+        for item in restored.sections_by_path[path]
+        if item.markdown == proposal.markdown
+    )
+    update = pending.proposals[0].model_copy(
+        update={
+            "operation": "update",
+            "target": SectionRevision.capture(section),
+            "intended_path": str(destination),
+            "markdown": "- Verify both leases.",
+        }
+    )
+    batch = pending.model_copy(update={"proposals": (update,)})
+    blocked = authorize_updates(batch, matching).proposals[0]
+    assert blocked.reason == "replacement_permission_unavailable"
+    assert blocked.permission_id is None
+
+
+@pytest.mark.parametrize("failure", ["revoke", "grant"])
+def test_organizer_permission_failure_is_separate_from_the_save(
+    tmp_path, monkeypatch, failure
+):
+    from crewplane.artifacts.memory import permissions
+
+    root, destination, inbound, results, saved, _ = setup_move(tmp_path)
+    before = [path.read_bytes() for path in (root, destination, inbound)]
+    persist = permissions.guarded_write_bytes
+
+    def fail_state(fd, name, data, replace, guard):
+        import json
+
+        if bool(json.loads(data)["permissions"]) == (failure == "grant"):
+            raise PermissionError
+        persist(fd, name, data, replace, guard)
+
+    monkeypatch.setattr(permissions, "guarded_write_bytes", fail_state)
+    result = asyncio.run(organizer.organize_lessons(tmp_path, results, saved))
+    assert result.counts()["added_count"] == 1
+    if failure == "revoke":
+        assert result.permission_issue == "revocation_failed"
+        assert result.organization_status == "deferred"
+        assert [path.read_bytes() for path in (root, destination, inbound)] == before
+    else:
+        assert result.permission_issue == "grant_failed"
+        assert result.organization_status == "succeeded"
+        assert result.proposals[0].actual_paths == (str(destination),)
+        assert not permissions.Permissions.read(capture_snapshot(tmp_path)).entries
+
+
+@pytest.mark.parametrize(
+    "interruption",
+    [
+        None,
+        "denied",
+        pytest.param("rename", marks=pytest.mark.race),
+        pytest.param("relocate", marks=pytest.mark.race),
+    ],
+)
+def test_move_preserves_bullet_scope_code_and_links_and_recovers_actual_locations(
+    tmp_path, monkeypatch, interruption
+):
+    fail_before_removal = interruption is not None
+    path, guide, inbound, results, saved, pending = setup_move(
+        tmp_path, current_body="Keep [proof](checks/log.txt) for cleanup."
+    )
+    destination = guide
+    if interruption == "rename":
+        destination = guide.with_name("renamed.md")
+    elif interruption == "relocate":
+        destination = path.with_name("relocated.md")
     original = organizer.publish_operation
 
     def publish(fd, snapshot, operation, payload, learning_enabled):
@@ -299,8 +658,11 @@ def test_move_preserves_inherited_scope_code_and_links_and_recovers_actual_locat
         assert [op.observed for op in checkpoints] == [
             index < next_index for index in range(len(stages))
         ]
-        if fail_before_removal and operation.stage == "remove":
-            raise PermissionError("blocked removal")
+        if operation.stage == "remove":
+            if interruption == "denied":
+                raise PermissionError("blocked removal")
+            if destination != guide:
+                guide.rename(destination)
         original(fd, snapshot, operation, payload, learning_enabled)
 
     monkeypatch.setattr(organizer, "publish_operation", publish)
@@ -308,22 +670,31 @@ def test_move_preserves_inherited_scope_code_and_links_and_recovers_actual_locat
     assert report.organization_status == (
         "unconfirmed" if fail_before_removal else "succeeded"
     )
-    assert "[proof](../checks/log.txt)" in guide.read_text()
-    assert "[example](unchanged)" in guide.read_text()
-    assert "[example]: literal.md" in guide.read_text()
-    assert "`items[0]`" in guide.read_text()
+    text = destination.read_text()
+    assert "[proof](../checks/log.txt)" in text
+    assert "[example](unchanged)" in text
+    assert "[example]: literal.md" in text
+    assert "`items[0]`" in text
     moved = next(
         s
-        for s in section_markdown("topics/renamed.md", guide.read_bytes())
-        if s.headings[-1] == "Graceful stop"
+        for s in section_markdown(
+            destination.relative_to(path.parent).as_posix(), destination.read_bytes()
+        )
+        if "### Graceful stop" in s.markdown
     )
-    assert "## Platform" in moved.scope
+    assert moved.scope == ""
     assert "Linux only." in moved.markdown
     assert (
-        "[stop](topics/renamed.md?view=docs:full%20page#graceful-stop)"
+        "[stop](topics/queues.md?view=docs:full%20page#graceful-stop)"
         in inbound.read_text()
     )
-    expected = {str(guide), str(path)} if fail_before_removal else {str(guide)}
+    expected = {str(path)} if fail_before_removal else set()
+    if interruption != "relocate":
+        expected.add(str(destination))
+    if fail_before_removal:
+        assert (
+            destination.relative_to(tmp_path).as_posix() in report.organization_reason
+        )
     assert set(report.proposals[0].actual_paths) == expected
     assert ("### Graceful stop" in path.read_text()) == fail_before_removal
     recovered = publication_recovery.reconcile_append(
@@ -355,6 +726,10 @@ def test_unreadable_recovery_journal_leaves_partial_move_unverified(
     report = asyncio.run(organizer.organize_lessons(tmp_path, results, saved))
 
     assert report.organization_status == "failed"
+    assert report.permission_issue == "interrupted"
+    assert "issued no new permissions" in render_learning(report)
+    for affected in (path, guide):
+        assert affected.relative_to(tmp_path).as_posix() in report.organization_reason
     appended, duplicate = report.proposals
     assert appended.disposition == "saved"
     assert appended.current_location_unconfirmed
@@ -413,13 +788,11 @@ def test_organizer_cancellation_drains_publication_under_writer_lock(
 
 
 def test_explicit_anchors_keep_incoming_links_and_their_targets_in_place(tmp_path):
-    path, guide, inbound, results, saved, _ = setup_move(tmp_path)
-    path.write_text(
-        path.read_text().replace(
-            "Topic: Queues", '<a name="legacy-stop"></a>\n\nTopic: Queues', 1
-        )
+    path, guide, inbound, results, saved, _ = setup_move(
+        tmp_path,
+        source_transform=lambda body: body + '\n\n<a name="legacy-stop"></a>',
     )
-    inbound.write_text("See [stop](MEMORY.md#legacy-stop).\n")
+    inbound.write_bytes(b"- See [stop](MEMORY.md#legacy-stop).\n")
     before = {file: file.read_bytes() for file in (path, guide, inbound)}
 
     report = asyncio.run(organizer.organize_lessons(tmp_path, results, saved))
@@ -429,30 +802,31 @@ def test_explicit_anchors_keep_incoming_links_and_their_targets_in_place(tmp_pat
     assert {file: file.read_bytes() for file in before} == before
 
 
-def test_sole_exception_stays_with_its_inherited_instruction(tmp_path):
-    path, guide, inbound, results, saved, _ = setup_move(tmp_path)
-    path.write_text(
-        path.read_text().replace(
-            "## Platform\n\n### Graceful stop\n\n",
-            "## Payment retry\n\nRetry all charges.\n\n### Exceptions\n\n"
-            "Never retry without an idempotency key.\n\n",
-        )
+def test_sole_exception_moves_with_its_complete_instruction(tmp_path):
+    path, guide, _, results, saved, _ = setup_move(
+        tmp_path,
+        source_transform=lambda body: (
+            "Payment retry: retry charges only with an idempotency key.\n\n"
+            "Never retry without an idempotency key.\n\n" + body
+        ),
     )
-    before = {file: file.read_bytes() for file in (path, guide, inbound)}
 
     report = asyncio.run(organizer.organize_lessons(tmp_path, results, saved))
     recall = asyncio.run(search_memory(tmp_path, "payment retry", MemorySettings()))
 
-    assert report.organization_status == "failed"
-    assert {file: file.read_bytes() for file in before} == before
-    instructions = [s for s in recall.selected if "Retry all charges." in s.content]
-    assert [s.path for s in instructions] == [path.name]
-    assert "Never retry without an idempotency key." in instructions[0].content
+    assert report.organization_status == "succeeded"
+    assert "Payment retry" not in path.read_text()
+    (lecture,) = recall.selected
+    assert lecture.path == guide.relative_to(path.parent).as_posix()
+    assert "Never retry without an idempotency key." in lecture.content
 
 
 @pytest.mark.parametrize("attribute", ['ID="queue-cleanup"', "name=queue-cleanup"])
 def test_destination_explicit_anchor_defers_move(tmp_path, attribute):
-    path, guide, inbound, results, saved, _ = setup_move(tmp_path)
+    path, guide, inbound, results, saved, _ = setup_move(
+        tmp_path,
+        current_body="Keep cleanup safe.\n\n### Queue cleanup\n\nCheck the lease.",
+    )
     guide.write_text(guide.read_text() + f"\nExisting <a {attribute}></a> target.\n")
     inbound.write_text("See [cleanup](MEMORY.md#queue-cleanup).\n")
     before = {file: file.read_bytes() for file in (path, guide, inbound)}
@@ -481,7 +855,7 @@ def test_interrupted_removal_reports_no_active_location_after_checkout_switch(
         "initial",
     )
     path, guide, _, results, saved, pending = setup_move(tmp_path)
-    read = writer.read_contained_bytes
+    read = publication_io.read_contained_bytes
     switched_topic = b"# Queues\n\nDifferent checkout procedure.\n"
 
     def switch_during_readback(root, relative, limit):
@@ -491,7 +865,7 @@ def test_interrupted_removal_reports_no_active_location_after_checkout_switch(
             guide.write_bytes(switched_topic)
         return read(root, relative, limit)
 
-    monkeypatch.setattr(writer, "read_contained_bytes", switch_during_readback)
+    monkeypatch.setattr(publication_io, "read_contained_bytes", switch_during_readback)
     report = asyncio.run(organizer.organize_lessons(tmp_path, results, saved))
     journal = read_journal(results)
     recovered = publication_recovery.reconcile_append(pending, tmp_path, journal)
@@ -530,7 +904,7 @@ def test_stationary_unrelated_references_do_not_block_organization(tmp_path):
 
     assert outcome.organization_status == "succeeded"
     assert outcome.proposals[0].actual_paths == (str(guide),)
-    assert "topics/renamed.md?" in inbound.read_text()
+    assert "topics/queues.md?" in inbound.read_text()
     assert notes.read_bytes() == content
 
 
@@ -568,32 +942,31 @@ def test_move_repairs_incoming_link_using_case_insensitive_file_identity(tmp_pat
     assert outcome.organization_status == "succeeded"
     assert "### Graceful stop" in guide.read_text()
     assert "### Graceful stop" not in path.read_text()
-    assert inbound.read_bytes() == b"See [stop](topics/renamed.md#graceful-stop).\n"
+    assert inbound.read_bytes() == b"See [stop](topics/queues.md#graceful-stop).\n"
 
 
-def test_move_repairs_incoming_link_with_literal_plus_in_topic_path(tmp_path):
-    path, guide, inbound, results, saved, _ = setup_move(tmp_path)
+def test_plan_repairs_incoming_link_with_literal_plus_in_topic_path(tmp_path):
+    path, guide, inbound, _, saved, _ = setup_move(tmp_path)
     source = path.with_name("ops+jobs.md")
-    data = path.read_bytes()
-    first = data.index(b"## Platform")
-    lesson = saved.proposals[0].markdown.encode()
-    end = data.index(lesson)
     source.write_bytes(
-        data[:first]
-        + data[first:end].replace(b"Topic: Queues", b"Topic: Workers")
-        + b"\n## Independent\n\n"
-        + b"Unrelated details. " * 1500
+        path.read_bytes().replace(saved.proposals[0].markdown.encode(), b"")
     )
-    guide.write_bytes(guide.read_bytes().replace(b"# Queues", b"# Workers"))
-    path.write_bytes(data[:first] + data[end:])
-    inbound.write_bytes(b"See [stop](ops+jobs.md#graceful-stop).\n")
+    path.write_bytes(b"# Project memory\n")
+    inbound.write_bytes(b"- See [stop](ops+jobs.md#graceful-stop).\n")
+    snapshot = capture_snapshot(tmp_path)
+    inventory = inventory_for(snapshot)
+    move = Move(
+        source.name, guide.relative_to(path.parent).as_posix(), inventory[source.name]
+    )
 
-    outcome = asyncio.run(organizer.organize_lessons(tmp_path, results, saved))
+    replacements, _ = plan_move(snapshot, move, inventory, {})
 
-    assert outcome.organization_status == "succeeded"
-    assert b"### Graceful stop" in guide.read_bytes()
-    assert b"### Graceful stop" not in source.read_bytes()
-    assert inbound.read_bytes() == b"See [stop](topics/renamed.md#graceful-stop).\n"
+    assert b"### Graceful stop" in replacements[move.destination]
+    assert b"### Graceful stop" not in replacements[move.source]
+    assert (
+        replacements[inbound.name] == b"- See [stop](topics/queues.md#graceful-stop).\n"
+    )
+    assert capture_snapshot(tmp_path) == snapshot
 
 
 @pytest.mark.race
@@ -607,7 +980,11 @@ def test_recovery_clears_interrupted_source_copy_when_its_scope_changes(
         if operation.stage == "remove":
             current = path.read_bytes()
             lesson = saved.proposals[0].markdown.encode()
-            path.write_bytes(current.replace(lesson, b"# Production only\n\n" + lesson))
+            path.write_bytes(
+                current.replace(
+                    lesson, b"- Production only: " + lesson.removeprefix(b"- ")
+                )
+            )
             raise PermissionError("blocked removal")
         publish(fd, snapshot, operation, payload, learning_enabled)
 
@@ -637,7 +1014,7 @@ def test_recovery_checks_exact_moved_lesson_after_destination_edit(
     if changed_lesson:
         before = before.replace(
             proposal.markdown.encode(),
-            b"# Production only\n\nAffected scope.\n\n" + proposal.markdown.encode(),
+            b"- Production only: " + proposal.markdown.encode().removeprefix(b"- "),
         )
     guide.write_bytes(
         before.replace(b"Existing authored procedure.", b"Edited authored procedure.")
@@ -681,32 +1058,29 @@ def test_directory_deleted_before_organizer_lock_clears_reported_locations(
 
 def test_organizer_preserves_literal_navigation_example(tmp_path):
     path, _, _, results, saved, _ = setup_move(tmp_path)
-    example = "\n\n```md\n<!-- crewplane:topics -->\nexample text\n<!-- /crewplane:topics -->\n```\n"
-    path.write_text(path.read_text() + "\n## Navigation syntax\n" + example)
+    example = "~~~md\n<!-- crewplane:topics -->\nexample text\n<!-- /crewplane:topics -->\n~~~"
+    lesson = memory_bullet("Keep the literal navigation example.\n\n" + example)
+    path.write_bytes(path.read_bytes() + ("\n" + lesson + "\n").encode())
     report = asyncio.run(organizer.organize_lessons(tmp_path, results, saved))
     assert report.organization_status == "succeeded"
-    assert example in path.read_text()
+    assert lesson.encode() in path.read_bytes()
+    assert path.read_bytes().count(b"<!-- crewplane:topics -->") == 1
 
 
-def test_navigation_regeneration_preserves_procedure_after_unicode_separators(tmp_path):
+def test_organization_preserves_procedure_after_unicode_separators(tmp_path):
     path, guide, _, results, saved, _ = setup_move(tmp_path)
     procedure = (
-        "## Retained procedure\n\nKeep this sentence.\u2028\u2028\u2028\u2028\u2028Still here.\n\n"
-        + "~~~text\nStep one\nStep two\nStep three\n~~~\n"
+        "- Retained procedure: keep this sentence.\u2028\u2028\u2028\u2028\u2028Still here.\n\n"
+        + "  ~~~text\n  Step one\n  Step two\n  Step three\n  ~~~\n"
     ).encode()
-    navigation = (
-        b"<!-- crewplane:topics -->\n- old navigation\n<!-- /crewplane:topics -->\n"
-    )
-    path.write_bytes(path.read_bytes() + b"\n" + procedure + b"\n" + navigation)
+    path.write_bytes(path.read_bytes() + b"\n" + procedure)
 
     report = asyncio.run(organizer.organize_lessons(tmp_path, results, saved))
 
     assert report.organization_status == "succeeded"
     assert procedure in path.read_bytes()
-    assert (
-        f"]({guide.relative_to(path.parent).as_posix()})".encode() in path.read_bytes()
-    )
-    assert b"old navigation" not in path.read_bytes()
+    assert b"<!-- crewplane:topics -->" not in path.read_bytes()
+    assert b"<!-- crewplane:topics -->" not in guide.read_bytes()
 
 
 def test_post_save_editor_removal_defers_organization(tmp_path):
@@ -724,8 +1098,8 @@ def test_post_save_editor_removal_defers_organization(tmp_path):
     assert proposal.disposition == "saved"
     assert not proposal.actual_paths
     rendered = render_learning(reopened)
-    assert f"Confirmed append: {path}" in rendered
-    assert "Current location could not be confirmed." in rendered
+    assert f"Saved in {path}" in rendered
+    assert "its current location is uncertain." in rendered
     assert "active for future runs" not in rendered
     recall = asyncio.run(
         search_memory(tmp_path, "queue cleanup complete lesson", MemorySettings())
@@ -756,6 +1130,12 @@ def test_renamed_append_keeps_confirmed_location(tmp_path, recreate_root):
         assert saved_lesson.actual_paths == duplicate.actual_paths == (str(renamed),)
     assert (renamed.read_bytes(), guide.read_bytes()) == previous
     assert path.exists() == recreate_root
+
+    from crewplane.artifacts.memory.permissions import Permissions
+
+    renamed.replace(path)
+    restored = capture_snapshot(tmp_path)
+    assert not Permissions.read(restored).matching(restored)
 
 
 @pytest.mark.parametrize(
@@ -800,16 +1180,12 @@ def test_renamed_append_verifies_each_lessons_resolved_evidence(
     baseline = capture_snapshot(tmp_path)
     pending = learning_outcome(baseline, results, "Relative")
     relative = pending.proposals[0].model_copy(
-        update={"markdown": f"## Relative\n\nSee {evidence.rstrip()}"}
+        update={"markdown": memory_bullet(f"See {evidence.rstrip()}")}
     )
     absolute = (
         learning_outcome(baseline, results, "Absolute")
         .proposals[0]
-        .model_copy(
-            update={
-                "markdown": "## Absolute\n\nSee [trace](https://example.org/run.txt)."
-            }
-        )
+        .model_copy(update={"markdown": "- See [trace](https://example.org/run.txt)."})
     )
     pending = pending.model_copy(update={"proposals": (relative, absolute)})
     saved = asyncio.run(writer.save_lessons(baseline, pending, results))
@@ -840,7 +1216,7 @@ def test_edited_append_verifies_reference_bindings(tmp_path, shadow_binding):
     baseline = capture_snapshot(tmp_path)
     draft = learning_outcome(baseline, results, "Relative")
     lesson = draft.proposals[0].model_copy(
-        update={"markdown": "## Relative\n\nRead [proof].\n\n[proof]: original.log"}
+        update={"markdown": memory_bullet("Read [proof].\n\n[proof]: original.log")}
     )
     duplicate = lesson.model_copy(
         update={
@@ -857,7 +1233,7 @@ def test_edited_append_verifies_reference_bindings(tmp_path, shadow_binding):
     before = target.read_bytes()
     proof = "edited.log" if shadow_binding else "original.log"
     updated = before.replace(
-        b"## Relative", f"## Collected logs\n\n[proof]: {proof}\n\n## Relative".encode()
+        b"- Read [proof].", f"[proof]: {proof}\n\n- Read [proof].".encode()
     )
     target.write_bytes(updated)
 
@@ -885,7 +1261,7 @@ def test_edited_append_verifies_reference_bindings(tmp_path, shadow_binding):
 def test_append_without_move_verifies_duplicate_topic_location(tmp_path, delete_topic):
     path = initialize_directory(tmp_path)
     topic = path.with_name("known.md")
-    topic.write_bytes(b"## Existing cleanup\n\nKeep this complete lesson.\n")
+    topic.write_bytes(b"- Keep this complete lesson about Existing cleanup.\n")
     results = tmp_path / "results"
     results.mkdir()
     snapshot = capture_snapshot(tmp_path)
@@ -984,11 +1360,11 @@ def test_interrupted_report_recovers_move_with_a_duplicate_proposal(
     )
 
 
-def test_copied_project_title_does_not_admit_unrelated_memory_query(tmp_path):
+def test_organization_does_not_copy_a_title_or_admit_an_unrelated_query(tmp_path):
     _, guide, _, results, saved, _ = setup_move(tmp_path)
     report = asyncio.run(organizer.organize_lessons(tmp_path, results, saved))
     assert report.organization_status == "succeeded"
-    assert "# Project memory" in guide.read_text()
+    assert "# Project memory" not in guide.read_text()
 
     recall = asyncio.run(
         search_memory(tmp_path, "reduce project memory consumption", MemorySettings())
@@ -1014,8 +1390,12 @@ def test_copied_project_title_does_not_admit_unrelated_memory_query(tmp_path):
     ],
 )
 def test_document_relative_html_defers_move(tmp_path, html):
-    path, guide, inbound, results, saved, _ = setup_move(tmp_path)
-    path.write_text(path.read_text().replace("Linux only.", f"Linux only. {html}"))
+    path, guide, inbound, results, saved, _ = setup_move(
+        tmp_path,
+        source_transform=lambda body: body.replace(
+            "Linux only.", f"Linux only. {html}"
+        ),
+    )
     before = {file: file.read_bytes() for file in (path, guide, inbound)}
     report = asyncio.run(organizer.organize_lessons(tmp_path, results, saved))
 
@@ -1025,8 +1405,10 @@ def test_document_relative_html_defers_move(tmp_path, html):
 
 
 def test_non_utf8_percent_encoded_path_defers_move(tmp_path):
-    path, guide, inbound, results, saved, _ = setup_move(tmp_path)
-    path.write_bytes(path.read_bytes().replace(b"checks/log.txt", b"log%FF.txt"))
+    path, guide, inbound, results, saved, _ = setup_move(
+        tmp_path,
+        source_transform=lambda body: body.replace("checks/log.txt", "log%FF.txt"),
+    )
     before = {file: file.read_bytes() for file in (path, guide, inbound)}
 
     report = asyncio.run(organizer.organize_lessons(tmp_path, results, saved))
@@ -1048,8 +1430,10 @@ def test_non_utf8_percent_encoded_path_defers_move(tmp_path):
     ],
 )
 def test_rebased_evidence_preserves_uri_path_boundaries(tmp_path, target, expected):
-    path, guide, _, results, saved, _ = setup_move(tmp_path)
-    path.write_bytes(path.read_bytes().replace(b"checks/log.txt", target))
+    path, guide, _, results, saved, _ = setup_move(
+        tmp_path,
+        source_transform=lambda body: body.replace("checks/log.txt", target.decode()),
+    )
 
     report = asyncio.run(organizer.organize_lessons(tmp_path, results, saved))
 
@@ -1074,18 +1458,15 @@ def test_fenced_html_example_does_not_block_a_move(tmp_path):
     assert "### Graceful stop" in guide.read_text()
     assert example in inbound.read_text()
     assert (
-        "](topics/renamed.md?view=docs:full%20page#graceful-stop)"
-        in inbound.read_text()
+        "](topics/queues.md?view=docs:full%20page#graceful-stop)" in inbound.read_text()
     )
 
 
 @pytest.mark.parametrize("attribute", ['id="graceful-stop"', 'name="graceful-stop"'])
 def test_retained_source_anchor_keeps_incoming_links_in_place(tmp_path, attribute):
     path, guide, inbound, results, saved, _ = setup_move(tmp_path)
-    path.write_text(
-        path.read_text().replace(
-            "## Platform", f"## Retained\n\n<a {attribute}></a>\n\n## Platform"
-        )
+    path.write_bytes(
+        path.read_bytes() + f"\n- Retained <a {attribute}></a> target.\n".encode()
     )
     before = {file: file.read_bytes() for file in (path, guide, inbound)}
     report = asyncio.run(organizer.organize_lessons(tmp_path, results, saved))
@@ -1105,46 +1486,7 @@ def test_repeated_heading_keeps_incoming_link_and_lesson_in_place(tmp_path, coll
     assert before == {p: p.read_bytes() for p in before}
 
 
-@pytest.mark.parametrize(
-    "covering_section",
-    [False, True],
-    ids=["section-inside-proposal", "proposal-inside-section"],
-)
-def test_move_rejects_proper_overlap_before_planning(
-    tmp_path, monkeypatch, covering_section
-):
-    path, guide, inbound, results, saved, _ = setup_move(tmp_path)
-    (proposal,) = saved.proposals
-    before = {file: file.read_bytes() for file in (path, guide, inbound)}
-    section = next(
-        section
-        for section in section_markdown(path.name, before[path])
-        if section.markdown == proposal.markdown
-    )
-    overlap = (
-        f"{section.markdown}\n\nAdditional note."
-        if covering_section
-        else section.markdown.split("\n\n", 1)[1]
-    )
-    move = Move(
-        path.name,
-        guide.relative_to(path.parent).as_posix(),
-        (section.model_copy(update={"markdown": overlap}),),
-    )
-    monkeypatch.setattr(organizer, "choose_move", Mock(return_value=move))
-    monkeypatch.setattr(
-        organizer, "plan_move", Mock(side_effect=AssertionError("Unexpected planning"))
-    )
-
-    report = asyncio.run(organizer.organize_lessons(tmp_path, results, saved))
-
-    assert report.organization_status == "failed"
-    assert report.proposals[0].actual_paths == (str(path),)
-    assert [op.stage for op in read_journal(results).operations] == ["append"]
-    assert {file: file.read_bytes() for file in before} == before
-
-
-def test_proposal_with_multiple_peer_headings_stays_complete(tmp_path):
+def test_proposal_with_nested_headings_stays_complete(tmp_path):
     path = initialize_directory(tmp_path)
     topic = path.with_name("queues.md")
     topic.write_text("# Queues\n\nExisting topic.\n")
@@ -1153,8 +1495,9 @@ def test_proposal_with_multiple_peer_headings_stays_complete(tmp_path):
     snapshot = capture_snapshot(tmp_path)
     pending = learning_outcome(snapshot, results, "Graceful stop", "Queues")
     proposal = pending.proposals[0]
-    head, body = proposal.markdown.split("\n\n", 1)
-    payload = f"{head}\n\n{LESSON_START}\n\n{body}\n\n## Additional condition\n\nOnly on Linux.\n\n{LESSON_END}"
+    payload = memory_bullet(
+        "Stop gracefully.\n\n### When busy\n\nWait for completion.\n\n### Additional condition\n\nOnly on Linux."
+    )
     pending = pending.model_copy(
         update={"proposals": (proposal.model_copy(update={"markdown": payload}),)}
     )
@@ -1168,11 +1511,47 @@ def test_proposal_with_multiple_peer_headings_stays_complete(tmp_path):
     )
 
 
+def test_filing_repairs_introductory_links_and_refreshes_only_existing_permissions(
+    tmp_path,
+):
+    from crewplane.artifacts.memory.permissions import Permissions
+
+    intro = b"See [stop](MEMORY.md#graceful-stop).\n\n"
+    handbook = initialize_directory(tmp_path).with_name("logs.md")
+    handbook.write_bytes(intro + b"- Keep logs.\n")
+    results, saved = save_topic(tmp_path, "retained", "Logs", "Archive logs.")
+    filed = asyncio.run(organizer.organize_lessons(tmp_path, results, saved))
+    assert filed.organization_status == "succeeded"
+    _, destination, _, results, saved, _ = setup_move(tmp_path)
+    original = handbook.read_bytes()
+    before = capture_snapshot(tmp_path)
+    retained = before.sections_by_path[handbook.name][-1]
+    previous = Permissions.read(before).matching(before)[retained.identity]
+
+    report = asyncio.run(organizer.organize_lessons(tmp_path, results, saved))
+
+    assert report.organization_status == "succeeded"
+    assert report.permission_issue is None
+    repaired = intro.replace(b"MEMORY.md", b"topics/queues.md")
+    assert handbook.read_bytes() == original.replace(intro, repaired)
+    assert b"### Graceful stop" in destination.read_bytes()
+    after = capture_snapshot(tmp_path)
+    permissions = Permissions.read(after).matching(after)
+    manual, updated = after.sections_by_path[handbook.name]
+    assert updated.content == retained.content
+    assert updated.context_digest != retained.context_digest
+    assert permissions[updated.identity].issuance_id != previous.issuance_id
+    assert manual.identity not in permissions
+    assert permissions[updated.identity].topic == previous.topic
+
+
 @pytest.mark.parametrize("source_ref", ["MEMORY.md", "MEMORY%2Emd"])
 def test_move_repairs_links_to_a_heading_with_inline_markup(tmp_path, source_ref):
-    path, guide, inbound, results, saved, _ = setup_move(tmp_path)
-    path.write_text(
-        path.read_text().replace("### Graceful stop", "### [Queue](queue.md) shutdown")
+    path, guide, inbound, results, saved, _ = setup_move(
+        tmp_path,
+        source_transform=lambda body: body.replace(
+            "### Graceful stop", "### [Queue](queue.md) shutdown"
+        ),
     )
     inbound.write_text(f"See [stop]({source_ref}#queue-shutdown).\n")
     report = asyncio.run(organizer.organize_lessons(tmp_path, results, saved))
@@ -1184,12 +1563,13 @@ def test_move_repairs_links_to_a_heading_with_inline_markup(tmp_path, source_ref
         for token in parse_markdown(inbound.read_text())
         for child in token.children or ()
         if child.type == "link_open"
-    ] == ["topics/renamed.md#queue-shutdown"]
+    ] == ["topics/queues.md#queue-shutdown"]
 
 
 def test_destination_generated_suffix_is_reserved_for_existing_heading(tmp_path):
-    path, guide, inbound, results, saved, _ = setup_move(tmp_path)
-    path.write_text(path.read_text().replace("Graceful stop", "Queue-1"))
+    path, guide, inbound, results, saved, _ = setup_move(
+        tmp_path, source_transform=lambda body: body.replace("Graceful stop", "Queue-1")
+    )
     guide.write_text(guide.read_text() + "\n## Queue\n\nA\n\n## Queue\n\nB\n")
     inbound.write_text("See [stop](MEMORY.md#queue-1).\n")
     before = {p: p.read_bytes() for p in (path, guide, inbound)}
@@ -1198,26 +1578,29 @@ def test_destination_generated_suffix_is_reserved_for_existing_heading(tmp_path)
     assert before == {p: p.read_bytes() for p in before}
 
 
-def test_regenerated_navigation_encodes_renamed_topic_path_and_label(tmp_path):
+def test_manual_topic_rename_does_not_route_by_display_heading_or_generate_navigation(
+    tmp_path,
+):
     path, guide, _, results, saved, _ = setup_move(tmp_path)
     renamed = guide.with_name("Release [Notes] #2.md")
     guide.rename(renamed)
+    before = path.read_bytes(), renamed.read_bytes()
+
     report = asyncio.run(organizer.organize_lessons(tmp_path, results, saved))
-    assert report.organization_status == "succeeded"
-    assert (
-        r"[Release \[Notes\] #2](topics/Release%20%5BNotes%5D%20%232.md)"
-        in path.read_text()
-    )
+
+    assert report.proposals[0].actual_paths == (str(path),)
+    assert before == (path.read_bytes(), renamed.read_bytes())
+    assert b"<!-- crewplane:topics -->" not in path.read_bytes()
 
 
 def test_moving_many_sections_sections_source_once_per_version(tmp_path, monkeypatch):
+    from crewplane.artifacts.memory import snapshot
+
     path, guide, _, results, saved, _ = setup_move(tmp_path)
-    root = path.read_text() + "".join(
-        f"\n## Shutdown {index}\n\nTopic: Queues\n\nProcedure {index}.\n"
-        for index in range(40)
-    )
-    path.write_text(root)
-    original = organizer.section_markdown
+    for index in range(40):
+        save_topic(tmp_path, f"shutdown-{index}", "Queues", f"Procedure {index}.")
+    root = path.read_text()
+    original = snapshot.section_markdown
     source_reads = []
 
     def parse(name, data, budget=None):
@@ -1225,7 +1608,7 @@ def test_moving_many_sections_sections_source_once_per_version(tmp_path, monkeyp
             source_reads.append(name)
         return original(name, data, budget)
 
-    monkeypatch.setattr(organizer, "section_markdown", parse)
+    monkeypatch.setattr(snapshot, "section_markdown", parse)
     report = asyncio.run(organizer.organize_lessons(tmp_path, results, saved))
     assert report.organization_status == "succeeded"
     assert "Procedure 39." in guide.read_text()
@@ -1243,7 +1626,7 @@ def test_copy_before_removal_cannot_exceed_shared_preparation_budget(
     for file in capture_snapshot(tmp_path).files:
         section_markdown(file.path, file.data, budget)
     used = SectionBudget().remaining - budget.remaining
-    monkeypatch.setattr(writer, "SectionBudget", lambda: SectionBudget(used))
+    monkeypatch.setattr(publication_io, "SectionBudget", lambda: SectionBudget(used))
 
     outcome = asyncio.run(organizer.organize_lessons(tmp_path, results, saved))
     assert outcome.organization_status == "failed"

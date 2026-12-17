@@ -2,7 +2,6 @@ from pathlib import Path
 
 import pytest
 
-from crewplane.core.memory.candidates import LessonProposal
 from crewplane.core.preflight.foreach.expansion import instantiate_foreach
 from crewplane.core.preflight.foreach.reconstruction import apply_expansion
 from crewplane.core.preflight.models import PreflightExecutionPlan
@@ -12,6 +11,7 @@ from tests.helpers.foreach import (
     workflow_document,
     write_workflow_document,
 )
+from tests.helpers.memory import compatible_lesson
 from tests.helpers.project_memory import (
     compile_memory_workflow,
     markdown_memory,
@@ -29,7 +29,9 @@ def test_foreach_freezes_recall_once_and_only_remaps_selection_ownership(
     write_workflow_document(path, authored, body)
     source = load_workflow_source_for_preflight(path, tmp_path)
     snapshot = markdown_memory(
-        LessonProposal(title="Review chunks", body="Review the captured chunk bytes.")
+        compatible_lesson(
+            title="Review chunks", body="Review the captured chunk bytes."
+        )
     )
     config = memory_config()
     preview = compile_memory_workflow(tmp_path, source, snapshot, config)

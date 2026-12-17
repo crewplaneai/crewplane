@@ -10,106 +10,194 @@ Accepted
 
 ## Context
 
-Project lessons can change between workflow compilation and provider invocation.
-Crewplane uses the compiled workflow signature to decide whether to reuse an
-earlier run. Looking up a lesson at invocation time would allow two runs with
-the same signature to receive different versions of that lesson.
+Project lessons can change during a workflow. Reading them at invocation
+could give runs with the same signature different instructions. Using the
+preflight copy for learning would overlook edits made during the run.
 
-Run artifacts can supply evidence for new lessons. Even a successful workflow
-can contain partial failures or unresolved review findings. A lesson drawn
-from its output must retain those qualifications. An edit to project memory
-during extraction may invalidate a proposal before it can be saved.
+Run evidence can include both approved and rejected proposals. Even explicit
+approval to change a rule cannot establish which copy Crewplane may edit.
 
 ## Decision
 
-Use eligible Markdown files under `.crewplane/memory/` as the authoritative
-source of project lessons. The directory's presence enables memory by default
-for the checkout. Workflow and provider-node settings can override that
-default. A separate setting controls post-run learning.
+Keep project lessons in editable Markdown. Freeze recall in the compiled plan
+and run learning separately after the parent workflow finishes.
+
+| Record | Purpose |
+| --- | --- |
+| Markdown under `.crewplane/memory/` | Source of truth for current lessons, one per top-level list item. |
+| Plan and selection receipts | Exact text and source locations selected for each provider role. |
+| `.crewplane/memory-state/permissions.json` | Bounded local record of the revisions Crewplane may edit or move. |
+| Run evidence, learning receipt and write journal | Proposal sources, attempted writes and confirmed saves. |
 
 ### Preflight recall
 
-During preflight, the artifact layer captures one snapshot of the eligible
-files. For each participating provider role, lexical retrieval matches terms
-and identifiers from the node ID, task text, and static inputs against sections
-in that snapshot. The search index is a cache derived from Markdown. If the
-index is missing or stale, Crewplane can rebuild it or search the captured
-sections in memory.
+The memory directory enables recall by default. Workflows and provider nodes
+can override participation. A separate setting controls learning.
 
-The execution plan stores the selected lessons as literal prompt text. The
-lesson identities and rendered text contribute to the workflow signature.
-Generated `foreach` instances inherit their template's selection. Before
-execution or reuse, Crewplane verifies the saved selection receipts against
-the plan.
+The artifact layer captures one Markdown snapshot. Core matches each role’s
+task, node ID and static inputs against whole lessons, including their
+conditions and exceptions. The lexical index is a disposable cache.
+
+Lesson identities and literal prompt text contribute to the workflow signature.
+Crewplane verifies selection receipts before execution or reuse. Generated
+`foreach` instances inherit their template’s selection.
 
 ### Post-run learning
 
-The CLI starts learning only after it records and displays the parent result,
-confirms cleanup, and verifies release of the execution lock. It records
-those facts in `manifests/completion.json` for successful and failed
-memory-enabled runs, including recall-only runs.
+The CLI starts learning after it records and displays the parent result,
+confirms cleanup and verifies execution lock release. It records completion
+in `manifests/completion.json` even for recall-only runs.
 
-The CLI takes a fresh snapshot of the Markdown as the baseline for extraction.
-It compiles a separate, packaged extraction workflow with recall and learning
-disabled. Extraction uses Crewplane's standard invocation, retry, quota,
-artifact, and cleanup mechanisms. Crewplane assigns identifiers to bounded
-excerpts from verified run artifacts and preserves the qualifications on
-provider claims.
+```mermaid
+flowchart TD
+    snapshot["Fresh Markdown snapshot"] --> extract["One extraction pass"]
+    evidence["Verified run evidence"] --> extract
+    extract -->|Failure| stop["Show the error and stop"]
+    extract -->|Success| batch["Classify the whole batch"]
+    batch --> prepare["Prepare file revisions"]
+    prepare --> publish["Publish eligible changes"]
+    publish -->|Confirmed saves| file["Consider topic filing"]
+    publish -->|No filing| report["Finalize the learning report"]
+    file --> report
+    batch -.->|Duplicates and conflicts| report
+```
 
-The artifact layer automatically saves compatible proposals. Before writing,
-it takes the memory writer lock and checks the current files against the
-extraction baseline. A mismatch stops automatic saving. The run report
-records each proposal, its evidence, confirmed save locations, and any manual
-action required. The CLI reports ordinary learning failures separately from
-the recorded parent outcome. Unconfirmed cleanup fails the command.
+Successful and failed runs can supply evidence. The packaged extraction
+workflow uses standard invocation, retry and quota policies with recall and
+learning disabled. The model judges scope and approval from bounded excerpts
+that preserve qualifications on provider claims.
+
+Core evaluates the whole batch regardless of proposal order.
+
+- Save compatible additions and verified replacements automatically.
+- Report equivalent advice as already present.
+- Leave disputed rules unchanged. A blocked replacement also blocks a
+  matching addition. For an unresolved conflict, report both rules, the file
+  and line, and the decision needed for a manual edit.
+
+Failed extraction leaves memory and the parent summary unchanged. The CLI
+retains the attempt records and publishes no learning receipt. Unconfirmed
+cleanup fails the command.
+
+### Publication and filing
+
+The CLI saves a preliminary receipt and summary before publication. The
+writer and topic organizer acquire the same lock in separate phases. Each
+rechecks its own snapshot against all eligible files.
+
+```mermaid
+flowchart TD
+    subgraph lock["Memory writer lock"]
+        direction TB
+        losses["Previously observed edits and removals"] --> retire["Retire invalid permissions"]
+        state["Current Markdown and permissions"] --> retire
+        retire --> current{"Snapshot current?"}
+        current -->|No| skip["Skip pending writes"]
+        current -->|Yes| verify["Recheck each change"]
+        verify -->|None eligible| skip
+        verify -->|Eligible| revoke["Revoke affected grants"]
+        revoke --> write["Write and verify Markdown"]
+        write --> grant["Issue new grants"]
+    end
+```
+
+Crewplane issues a grant only after reading back and verifying the written
+bytes. Each grant covers one exact bullet, its path, enclosing guidance and
+reference definitions.
+If extraction, preparation or filing observes a changed, missing or ambiguous
+revision, the writer retires that grant even if the text returns before
+locking. This check runs even if the snapshot is stale or the batch is empty.
+Using the grant ID preserves any newer permission for identical text.
+
+Replacement requires explicit approval for the same scope. Under lock, the
+writer verifies the original target and grant ID, the evidence ID, a
+contiguous verbatim quote and the source digest. An equivalent copy anywhere
+in memory blocks replacement. Recall and publication share matching rules
+for Markdown formatting and resolved links.
+
+After a confirmed save, the organizer can copy a lesson to a topic file.
+It repairs links and confirms source removal before granting permission at
+the destination. Each intermediate revision must preserve incoming links
+and fit the byte limits for source Markdown and expanded lessons.
+
+### Interrupted writes
+
+Before unlocking, both phases use a final snapshot to reconcile permissions
+and verify current locations. A confirmed save stands even if its location
+can no longer be verified.
+
+```mermaid
+flowchart TD
+    save["Interrupted save"] --> inspect["Check files and permissions"]
+    move["Interrupted move"] --> inspect
+    inspect --> complete{"State verified?"}
+    complete -->|Yes| retire["Retire invalid permissions"]
+    retire --> locate["Verify current locations"]
+    complete -->|No| partial["Flag unverified results"]
+    locate --> report["Report saves and permission issues separately"]
+    partial --> report
+```
+
+Current Markdown can confirm a change another writer applied. Reports
+distinguish verified locations from those recorded at extraction and flag
+failed permission retirement even on empty passes. Reopening a report
+never replays writes or restores permissions.
 
 ## Rationale
 
-When the Markdown files are versioned, a repository diff captures both direct
-edits and automatically saved lessons. The execution plan preserves the text
-selected for each role even after the source files change.
+Separate snapshots preserve execution identity and let extraction account
+for intervening edits. The writer lock serializes file changes while leaving
+provider calls outside the lock.
 
-Checking proposed writes against the preflight snapshot would treat edits made
-during the parent run as conflicts, even if extraction could incorporate them.
-The post-run baseline includes those edits. Checking it at publication limits
-the writer lock to file operations.
+A maintainer can restore an earlier bullet word for word. A replacement
+requires the same grant observed before extraction. Matching text, run
+history and the index cannot restore a retired grant.
+
+A new commit invalidates a prepared write. An unchanged revision retains its
+grant across commits on the same named branch in the same worktree. With
+detached HEAD, both checks require the same commit.
 
 ## Rejected Alternatives
 
-- A JSON store with immutable revisions would preserve lesson history at the
-  cost of dedicated tooling to create a valid revision for each edit.
-- Mandatory review could catch unsupported claims before they enter recall,
-  at the cost of delaying every compatible addition until approval.
-- Unconditional writes could overwrite intervening edits or save conflicting
-  advice without flagging it for review.
-- Retrieving lessons at runtime or for each generated item would make execution
-  and reuse depend on changing project files.
-- A final node in the parent workflow would couple learning failures to its
-  outcome. A background observer would give a second component ownership of
-  completion.
-- Provider-native memory would give each invoker a different source of project
-  knowledge and leave Crewplane unable to verify the context used for reuse.
+- **Retrieve lessons at invocation time.** Edits could change prompts without
+  invalidating reuse.
+- **Store lessons in a revision database or provider-native memory.** Direct
+  edits would require special tooling or depend on the provider.
+- **Reconstruct permissions from history.** Restoring old run records could
+  reinstate a permission invalidated by a manual edit.
+- **Require review of every proposal.** Independent additions would also
+  have to wait for approval.
+- **Make learning a final parent node.** Extraction failure could change the
+  parent outcome.
 
 ## Consequences
 
-- Edits and deletions affect future plans. Earlier plans, logs, and backups can
-  retain the text they used.
-- Lexical retrieval avoids model inference during preflight. It can miss a
-  relevant lesson when the task and the lesson use different terms. Inputs
-  produced during execution cannot influence the frozen selection.
-- Extraction can send task and output excerpts, memory paths and headings, and
-  selected lessons to a provider. Evidence references trace a claim to its
-  source. Automatic saving can carry an incorrect claim or a malicious
-  instruction into later prompts.
-- The writer lock coordinates Crewplane processes. An external edit between
-  the final check and file replacement can escape conflict detection. Later
-  edits can move or remove a lesson from its recorded location.
+### Positive
+
+- A fresh checkout can recall lessons without run history. Versioning the
+  Markdown makes direct edits and automatic saves reviewable.
+- Maintainers can audit what each role received and resolve disputed rules
+  without delaying independent saves.
+
+### Negative
+
+- Lexical recall can miss paraphrases. Inputs generated at runtime cannot
+  influence the frozen selection.
+- Extraction can send tasks, outputs, paths and lessons to a provider. Incorrect
+  advice or malicious instructions can enter future prompts. Earlier plans
+  and logs can retain deleted text.
+- External edits can escape the final write check. Changes reversed between
+  observations are invisible. If retirement fails, restoring old text can
+  reactivate a permission.
+- There is no multi-file rollback. An interrupted move can leave two copies.
+  Failed revocation stops the affected write. Failed grants leave confirmed
+  saves intact.
 
 ## Related Decisions
 
-- [ADR 0010: Core Positioning](0010-core-positioning-infrastructure-as-code.md)
+- [ADR 0010: Core Positioning - Infrastructure as Code](0010-core-positioning-infrastructure-as-code.md)
 - [ADR 0011: Review Execution Workflow Optimization](0011-review-execution-workflow-optimization.md)
-- [ADR 0012: Preflight Compiled Runtime Execution Plan](0012-preflight-compiled-runtime-execution-plan.md)
-- [ADR 0014: Artifact-Backed Node-Boundary Resume](0014-artifact-backed-node-boundary-resume.md)
+- [ADR 0012: Preflight-Compiled Runtime Execution Plan](0012-preflight-compiled-runtime-execution-plan.md)
+- [ADR 0014: Artifact-Backed Resume](0014-artifact-backed-node-boundary-resume.md)
 - [ADR 0019: Explicit Plugin System](0019-explicit-plugin-system.md)
 - [ADR 0020: Bounded Workflow Iteration](0020-bounded-workflow-iteration.md)

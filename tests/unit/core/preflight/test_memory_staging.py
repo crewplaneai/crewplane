@@ -8,7 +8,6 @@ from rich.console import Console
 
 from crewplane.bootstrap import build_runtime_config_snapshot
 from crewplane.core.memory import policy
-from crewplane.core.memory.candidates import LessonProposal
 from crewplane.core.memory.lexical import LexicalCorpus
 from crewplane.core.memory.query import MemoryQuery, token_edge, trailing_token_context
 from crewplane.core.preflight import (
@@ -24,6 +23,7 @@ from crewplane.core.preflight.compiler import (
     finalize_preflight,
 )
 from crewplane.core.preflight.staging import CapturedCompilation
+from tests.helpers.memory import compatible_lesson
 from tests.helpers.project_memory import (
     markdown_memory,
     memory_config,
@@ -42,7 +42,7 @@ def capture(tmp_path):
         tmp_path,
         tmp_path / ".crewplane",
         memory_snapshot=markdown_memory(
-            LessonProposal(
+            compatible_lesson(
                 title="protected reads", body="Retain the existing protected reads."
             )
         ),
@@ -211,7 +211,7 @@ def test_finalization_rejects_results_from_another_snapshot(tmp_path, selected):
     other = replace(
         role,
         corpus=markdown_memory(
-            LessonProposal(title="Protected reads", body="Different file.")
+            compatible_lesson(title="Protected reads", body="Different file.")
         ),
     )
     wrong = select_role_sections(other) if selected else select_sections(other)

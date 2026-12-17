@@ -84,12 +84,12 @@ def test_doctor_missing_release_is_read_only_and_reports_default_mode(
 def test_doctor_reports_current_sectioning_error_without_writing(tmp_path, monkeypatch):
     initialize_memory(tmp_path)
     path = tmp_path / ".crewplane/memory/MEMORY.md"
-    path.write_text("# Project memory\n\n<!-- crewplane:topics -->\n")
+    path.write_text("- " + "*x* " * 100_000)
     monkeypatch.chdir(tmp_path)
     before = filesystem_snapshot(tmp_path)
     result = CliRunner().invoke(app, ["memory", "doctor"])
     assert result.exit_code == 0, result.output
-    assert "Managed navigation markers are ambiguous" in result.output
+    assert "per-file" in result.output
     assert "Canonical Markdown: ready" not in result.output
     assert filesystem_snapshot(tmp_path) == before
 
@@ -99,12 +99,12 @@ def test_init_checks_existing_markdown_before_announcing_readiness(
 ):
     initialize_memory(tmp_path)
     path = tmp_path / ".crewplane/memory/MEMORY.md"
-    path.write_text("# Project memory\n\n<!-- crewplane:topics -->\n")
+    path.write_text("- " + "*x* " * 100_000)
     monkeypatch.chdir(tmp_path)
     before = filesystem_snapshot(tmp_path)
     result = CliRunner().invoke(app, ["memory", "init"])
     assert result.exit_code != 0
-    assert "Managed navigation markers are ambiguous" in result.output
+    assert "per-file" in result.output
     assert "Project memory ready" not in result.output
     assert filesystem_snapshot(tmp_path) == before
 

@@ -7,7 +7,7 @@ Keyword search works immediately and needs no downloads.
 
 The directory enables memory by default for the checkout, and learning is on by
 default. After an eligible run, learning sends retained task and output evidence,
-a catalog of memory paths and headings, and selected existing lesson text to a
+a catalog of memory paths, and selected existing lesson text to a
 provider. It can automatically save compatible lessons. Before running a workflow,
 set `settings.memory.learn: false` in `.crewplane/config.yml` for recall only:
 
@@ -27,16 +27,22 @@ Recalled and learned lessons can be wrong; verify them before use. Memory is not
 a security boundary or a defense against malicious instructions in recalled text.
 A provider may also have its own memory and filesystem access.
 
-Give each lesson a heading and write its fact or procedure in the body. Include
-the conditions that make it applicable. A bare topic heading has no lesson text
-to recall. You can add topic files using the
-[supported paths](../reference/artifacts.md#project-memory).
+Write one top-level Markdown bullet per lesson. Put its conditions and
+exceptions on indented continuation lines so they stay with the advice. Prose
+outside bullets, including text under headings, is not recalled. The main
+`MEMORY.md` file may start with an optional `# Project memory` title; other
+top-level content can prevent automatic additions. If saving is refused, put
+the guidance and its conditions inside bullets, then use the run report to
+recover the proposal. Use the same bullet format for
+[supported topic files](../reference/artifacts.md#project-memory).
 
 ```markdown
-## Payment timeouts
+# Project memory
 
-Retry a timed-out charge only when the request has an idempotency key.
-A charge may have completed before the client timed out.
+- Retry a timed-out charge only when the request has an idempotency key.
+  A charge may have completed before the client timed out.
+- Use `save_unconfirmed` when a write may have started and readback
+  cannot establish the outcome.
 ```
 
 ## Recall and edit lessons
@@ -50,26 +56,17 @@ Each new execution plan captures current Markdown once. Recall uses each role’
 task text and checks for exact matches to its node ID. Reviewers also inherit
 the executor’s task and its eligible static inputs, including referenced files.
 
-Recall carries introductory text before the first heading into the sections it
-governs. A `Prerequisite` or `Prerequisites` heading applies to the procedures
-under the same parent heading. You can also name the parent, as in
-`Prerequisites for billing maintenance` under `Billing maintenance`.
-Use a sibling `Scope`, `Limitation`, or `Limitations` heading for conditions
-shared by procedures under the same parent. These headings can end with a colon,
-as in `Prerequisites:`. Keep each rule and its exceptions under a single heading.
-For a procedure with numbered steps, use a parent heading such as
-`## Replica upgrade procedure` with child headings such as `### 1. Drain traffic`
-and `### 2. Apply the upgrade`. Recall keeps the steps together.
-
-For independent procedures, put their shared scope in its own paragraph, for
-example “These procedures apply only to the billing database.” You can declare
-independence with “Each entry below is an independent operating procedure.” or
-“The tasks below are independent.” Put the declaration in its own paragraph.
-Each selected procedure carries the full introduction. When a procedure and its
-qualifications exceed the recall budget, Crewplane skips it.
+Workflow recall and `memory search` match words and identifiers in bullets.
+Exact identifier matches come first among keyword candidates. Copies that
+differ only in formatting, such as emphasis, share one recall slot. Each provider
+role gets at most five matching bullets. The default character budget is 8,000
+rendered characters. A bullet that cannot fit with its complete qualifications
+is omitted. An unrelated query adds no memory to the prompt. A link can point
+to longer instructions; keep any condition needed to use the advice in the
+bullet itself.
 
 The plan retains the source paths and exact text it delivers. Relative links in
-search results and recalled sections resolve from `.crewplane/memory/`. Edits
+search results and recalled bullets resolve from `.crewplane/memory/`. Edits
 and deletions take effect with the next plan. An active run and its `foreach`
 instances keep their frozen selections. Current workflow instructions govern
 the task.
@@ -82,7 +79,6 @@ You may delete this cache. If Markdown is unreadable or unstable, exceeds the
 limits, the plan records a diagnostic and the run continues without recalled
 context.
 
-Crewplane matches words and identifiers for workflow recall and `memory search`.
 `crewplane memory doctor` shows search readiness and the installation status
 of any assets prepared for maintainer evaluation.
 
@@ -91,46 +87,173 @@ of any assets prepared for maintainer evaluation.
 After recording the parent result, completing cleanup and releasing the
 execution lock, Crewplane sends bounded retained evidence to the first
 participating executor. An explicitly configured `settings.memory.extractor`
-selects another agent. Agent reports, partial failures and unverified claims
-retain their qualifications. A failed workflow can still supply evidence.
+selects another agent. With the built-in CLI invoker, Codex and Claude extractors
+default to `high` reasoning independently of the parent workflow. Commands that
+already set reasoning or cannot accept the extra argument use their native settings.
+Agent reports, partial failures and unverified claims retain their qualifications.
+A failed workflow can still supply evidence.
 
-Crewplane reports up to five complete proposals and automatically appends
-compatible new lessons to Markdown. Different topics can use the same lesson
-heading, such as `Expiration` for login sessions and cached thumbnails. When a
-title matches and the topic is unclear, the proposal stays in the run report
-for manual review. Lessons remain eligible for future recall while present in
-canonical Markdown. Crewplane can group related sections into
-topic files. If a concurrent edit removes a lesson after its append was
-confirmed, the report retains the append confirmation and marks the current
-location unconfirmed. Edit or delete Markdown to correct the project’s knowledge.
+Crewplane validates up to five proposals. Saved lessons contain reusable advice,
+including applicability, exceptions and required checks, rather than pasted run
+logs. Source excerpts, hashes and provider attribution stay in the run receipt.
+Successful extraction can produce no lessons.
 
-The terminal and `.crewplane/execution-stages/<artifact-key>/logs/summary.md`
-show the complete lessons, their evidence, actual save locations and any manual
-work. An artifact adapter can choose a different summary path inside the same
-run. The structured receipt is
-`.crewplane/execution-results/<artifact-key>/memory-learning.json`. Long evidence
-quotes are marked `Excerpt shortened.` in the lesson. The receipt keeps the full
-retained excerpt for each citation. Relative links in a saved excerpt resolve to
-the same targets as in the original report, including references defined later
-in that report. If the report or its reference definitions exceed processing
-limits, the receipt directs you to the original for reference links. For an
-unsaved lesson, inspect the destination and check its qualifications. If it
-conflicts with an existing lesson, reconcile the claims before editing. Add the
-appropriate text and retain its generated HTML comment delimiters so recall
-delivers the lesson, qualifications and evidence together. For an unconfirmed
-save or changed evidence, inspect the destination before retrying. Historical
-reports are excluded from recall.
+The extractor compares each rule and its scope with current memory. Crewplane appends
+compatible advice and reports equivalent advice as already present. Repeated
+proposals for the same advice and scope produce at most one save. If a
+contributing invocation failed, Crewplane keeps a reminder to verify the advice
+independently. The reminder cannot override a conflict on that advice.
 
-Reopen the original report using the `Artifact key` printed by `crewplane run`.
+Crewplane can update a bullet automatically when the extractor finds an
+explicit project decision that supersedes it for the same scope. For example,
+“Staging deployments now require two backups instead of one” can update an
+existing staging rule. The extractor reads the decision in context, including
+any conditions and later review outcomes. No particular phrasing is required.
+
+The writer verifies that the extractor received the complete bullet, quoted
+one contiguous passage from the cited evidence and targeted a unique current
+revision with local permission. It rechecks the source under the writer lock.
+A successful learning pass removes permission for a changed, missing or
+ambiguous revision even when the pass saves nothing. Pasting the old text
+back or rebuilding the index cannot restore that permission.
+If a manual copy or an interrupted move leaves two live
+copies, Crewplane leaves the replacement for review. The copy check accounts
+for Markdown formatting and resolved link destinations across all memory files.
+If another writer moves the original rule while extraction runs, adding the
+proposed rule elsewhere still leaves the change for review.
+
+When the extractor cannot resolve a conflict, the run report shows the current
+guidance with its file and line, the proposed rule, why they disagree and the
+decision needed. The report follows line shifts and links rewritten during
+filing. If the rule can no longer be verified, the report labels the earlier
+text and location as unconfirmed. Resolve the conflict by editing the Markdown
+directly. A conflict blocks replacement of the disputed bullet. It also blocks
+any addition or replacement that repeats the disputed advice in that extraction.
+Independent proposals can still be saved.
+
+If the target is ambiguous or the replacement would duplicate another bullet,
+Crewplane leaves the complete proposal in the run report. The check includes
+bullets in the extraction snapshot even if another proposal would change them.
+If several replacements would turn different bullets into the same rule,
+Crewplane leaves all of them for review.
+Crewplane also leaves a replacement for review if it would remove or redirect
+a Markdown link from elsewhere in project memory to a heading in the file.
+When a new link depends on a heading proposed for another memory file,
+Crewplane confirms the heading was saved before publishing the link.
+
+### Local permissions and filing
+
+On first use or in a fresh checkout, Crewplane can recall all eligible
+Markdown. Existing bullets remain yours to edit. A confirmed new save creates
+local permission to update or file that exact bullet. Changing an enclosing
+heading or the introductory prose in its section invalidates the permission,
+even though recall still uses the standalone bullet. A duplicate proposal
+cannot grant permission for a manual bullet. Deleting run artifacts has no
+effect on permissions.
+
+Deleting `.crewplane/memory-state/permissions.json` protects all existing
+bullets from automatic edits and filing. Future additions can still earn
+permission. If this file is unreadable or unsafe, Crewplane defers writes.
+Inspect the path, correct access problems or remove the damaged state to
+start with no permissions. Restoring an old permission file is unsupported.
+Review any unsaved proposal against the current Markdown and edit it directly
+if you accept it.
+
+After a confirmed save, Crewplane can file root bullets with a verified topic in
+one unambiguous existing topic file at any root size. A non-root source must
+contain more than 28,000 characters before any of its bullets can move, even
+to an existing topic file. Creating a new topic file also requires at least four
+bullets sharing the verified topic. At the root, a new-file split requires at
+least 20 bullets or more than 12,000 characters. The local permission retains
+the topic across runs. A move preserves lesson text and relative link targets.
+
+Permissions apply to one memory directory and one checkout at a time. In Git
+they follow a named branch in the same worktree across commits. Detached HEAD
+requires the same commit. Outside Git they apply to the project path. Switching
+branches leaves permissions inactive until you return. The first new grant on
+another branch replaces the old set, so switching back then requires fresh
+saves.
+
+If source contents change after extraction, Crewplane stops saving against that
+snapshot. It can confirm that another writer already applied the same advice.
+For a replacement, a matching bullet that was already in the file does not
+by itself prove the target was updated.
+Other outstanding proposals stay in the run report for manual review. If only
+a replacement's evidence disappears, an independently prepared write to another
+file can still proceed against the original snapshot. Each file write must
+keep both the Markdown source and expanded lessons within the recall limits,
+even if publication stops before the next file.
+
+### Completion report and recovery
+
+A permission warning is separate from the save counts. If Crewplane could
+not retire old permissions, restoring the earlier Markdown can make those
+permissions active again. Keep the edit in place until a learning pass
+succeeds without a permission warning in the same checkout.
+
+A confirmed save survives a later failure to record its permission. An
+interrupted move can leave two copies without permission to edit either one.
+Inspect the reported files, keep the intended guidance and correct links
+manually. Removing one copy does not grant permission to the other.
+
+Normal completion prints one **Project memory** section with added, updated,
+already-present, unsaved and write-unconfirmed counts. A duplicate of an unsaved
+lesson appears as a repeated proposal. The console and run summary show the
+saved bullets grouped by destination. For advice already in memory, they show
+the proposed wording and the verified file. Links resolve from each report's
+location.
+For example:
+
+```text
+3 proposals. 1 added, 1 updated, 1 already present.
+```
+
+If extraction fails, the console shows the failure and the exit code when
+available. An interactive terminal also shows the provider's diagnostic.
+Redirecting or piping the output omits that diagnostic. Provider output can
+contain sensitive information. [Review it before sharing](reproducible-support-bundle.md#redact).
+
+Failed extraction leaves the parent run summary and project memory unchanged.
+The extractor's own logs and attempt records remain available. There is no
+learning report to reopen for that run.
+
+The report distinguishes successful extraction with zero new lessons from
+skipped learning, where the proposal count is unknown. Crewplane normally
+writes the receipt and summary to these paths.
+
+- `.crewplane/execution-results/<artifact-key>/memory-learning.json`
+- `.crewplane/execution-stages/<artifact-key>/logs/summary.md`
+
+An artifact adapter can choose a different summary path inside the same run.
+If a channel fails, the remaining report identifies surviving copies. An unsaved
+proposal includes safely fenced, complete Markdown, its intended file and whether
+to add it or replace an exact bullet. The original bullet's line number reflects
+its position at extraction. Other edits can move it, so match the quoted text
+and resolve any stated conflict before copying.
+For an unconfirmed write, inspect the file first to
+avoid applying the same lesson twice. Keep the bullet and its indented continuation lines together. If link-aware report formatting cannot be completed,
+Crewplane displays the complete original Markdown literally with its source path;
+this does not change the recorded save result.
+
+The report retains confirmed saves and their last known locations even if a later
+edit, organization or index refresh fails. The canonical Markdown remains the
+source for future recall. Edit or delete it to correct project knowledge.
+
+Reopen the original report with the `Artifact key` printed by `crewplane run`:
 
 ```sh
 crewplane memory report --run <artifact-key>
 ```
 
-The command displays proposals from the original attempt. You can still read a
-finalized report after moving the project. Lesson locations reflect what the run
-confirmed at the time. Manual copy and inspection instructions use the current
-checkout. Recovery of an interrupted report requires the original location.
+This is read-only: it does not extract, save, repair, reorganize, refresh the
+index or finalize a pending result. It displays the newest valid retained summary
+or original receipt by preparation revision and then delivery revision. When both
+revisions match, it shows the summary. After moving a project, recorded paths
+still describe the original run.
+If the receipt is missing, Crewplane uses the retained execution plan to
+resolve links from the original summary location. If that location is unavailable,
+the report shows relative links as written in the summary. Reopening a report
+does not verify today's file locations. Historical reports are excluded from recall.
 
 ## Participation and version control
 
@@ -139,8 +262,9 @@ Removing the canonical directory disables the source. Recreate it or run
 from earlier plans, logs, backups, or active runs; these records can contain
 sensitive data.
 
-Track the canonical Markdown you want to share. Keep the index, its sidecars,
-lock and temporary files, and execution artifacts ignored. If the repository
+Track the canonical Markdown you want to share. Keep `.crewplane/memory-state/`,
+the index, its sidecars, lock and temporary files, and execution artifacts
+ignored. If the repository
 ignores the whole `.crewplane/` directory, explicitly add the intended Markdown
 files or adjust the parent ignore rules. Workspace-enabled runs require a clean
 tracked checkout. See the [workspace guide](workspace-isolation.md).

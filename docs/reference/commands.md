@@ -210,9 +210,9 @@ not add more runs. See
 | Command | Options | Effect |
 | --- | --- | --- |
 | `memory init` | `--yes`, `--from-dir PATH` | Create the editable Markdown directory and initial file. Consent enables optional asset preparation for maintainer evaluation. |
-| `memory search QUERY` | `--max-records`, `--max-chars` | Show current relevant complete sections and actual retrieval mode. Overrides must be positive integers; defaults come from project settings. May refresh the disposable cache. |
+| `memory search QUERY` | `--max-records`, `--max-chars` | Show matching complete Markdown bullets and actual retrieval mode. Overrides must be positive integers; defaults come from project settings. At most five bullets are returned even if `--max-records` is higher. May refresh the disposable cache. |
 | `memory doctor` | | Inspect source and backend readiness. |
-| `memory report` | Required `--run ARTIFACT_KEY` | Reopen the original per-run learning outcome and reconcile interrupted reporting. |
+| `memory report` | Required `--run ARTIFACT_KEY` | Reopen the recorded per-run learning outcome without changing reports or project memory. |
 
 See [project memory](../guides/project-memory.md) for editing, automatic saving and manual recovery.
 

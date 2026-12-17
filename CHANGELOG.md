@@ -6,15 +6,18 @@ All notable user-facing changes are recorded here.
 
 ### Added
 
-- Project memory uses editable Markdown, saves compatible lessons automatically, and supports offline lexical recall.
+- Project memory recalls editable Markdown bullets offline and automatically saves compatible additions and verified replacements. Local permissions keep automatic edits and filing independent of run history. The console and run summary flag unresolved conflicts with the file and line to review.
 
 ### Changed
 
+- Project-memory extraction defaults to `high` reasoning with the built-in Codex and Claude CLIs.
+- Reopen the newest retained memory report read-only; interrupted reporting is no longer completed by this command.
 - Align runtime and node/provider token comparisons in end-of-run summaries, with requested reasoning labels and clearer reporting coverage.
 - Keep nodes, calls, and review rounds distinct in duration charts, with shared context and readable layouts for narrow terminals.
 
 ### Fixed
 
+- Failed lesson extraction shows the provider’s error in an interactive terminal and the exit code when available. It leaves project memory and the parent run summary unchanged.
 - Preserve cancellation during run publication and memory learning, keeping locks until pending writes finish.
 
 ## [0.4.2] - 2026-11-11

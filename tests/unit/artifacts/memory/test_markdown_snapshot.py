@@ -21,7 +21,7 @@ def test_preparation_uses_root_spelling_captured_before_an_edit(tmp_path, writab
     memory = tmp_path / ".crewplane/memory"
     memory.mkdir(parents=True)
     root = memory / "memory.md"
-    root.write_bytes(b"# Project memory\n\n## Retry\n\nUse a queue token.\n")
+    root.write_bytes(b"# Project memory\n\n- For retries, use a queue token.\n")
     if not (memory / "MEMORY.md").exists():
         pytest.skip("The test volume uses case-sensitive names.")
     captured = snapshot.capture_snapshot(tmp_path)
@@ -31,12 +31,12 @@ def test_preparation_uses_root_spelling_captured_before_an_edit(tmp_path, writab
 
     assert prepared.root_path == "memory.md"
     (lesson,) = prepared.sections
-    assert "Use a queue token." in lesson.content
+    assert "use a queue token." in lesson.content
     for text, eligible in [("Reduce MEMORY.md usage", False), ("queue token", True)]:
         query = build_query(
             (QueryContribution(kind="literal", source="test", text=text),)
         )
-        assert lexically_relevant(lesson, query, False, prepared.root_path) == eligible
+        assert lexically_relevant(lesson, query, False) == eligible
 
 
 def test_complete_inventory_ignores_navigation_reports_and_generated_state(tmp_path):
@@ -44,7 +44,7 @@ def test_complete_inventory_ignores_navigation_reports_and_generated_state(tmp_p
     directory = path.parent
     (directory / "topics").mkdir()
     topic = directory / "topics/sql.md"
-    topic.write_bytes(b"## Schema\r\nForeign keys require a transaction.\r\n")
+    topic.write_bytes(b"- Schema: Foreign keys require a transaction.\r\n")
     for name in ("summary.md", ".pending.md", "op.tmp.md", "backup.md", "store.json"):
         (directory / name).write_bytes(b"ignored")
     before = snapshot.capture_snapshot(tmp_path)
@@ -80,7 +80,7 @@ def test_capture_never_returns_partial_or_stale_content(tmp_path, monkeypatch, u
 
 def test_protected_case_aliases_share_the_source_byte_budget(tmp_path, monkeypatch):
     root = initialize_directory(tmp_path).parent
-    data = b"## Queues\n\nInspect the active lease.\n"
+    data = b"- Queues: Inspect the active lease.\n"
     topic = root / "Queues.md"
     topic.write_bytes(data)
     if not (root / "queues.md").exists():
@@ -207,13 +207,14 @@ def test_failed_inventory_closes_its_walk_with_the_traceback_retained(
 
 def test_prepare_writable_and_read_only_track_current_markdown(tmp_path):
     path = initialize_directory(tmp_path)
-    path.write_bytes(b"# Notes\n\nLinux only.\n\n## Retry\n\nUse 3 attempts.\n")
+    path.write_bytes(b"# Project memory\n\n- Linux only. Use 3 attempts.\n")
     view = prepare_memory(snapshot.capture_snapshot(tmp_path), True)
-    assert view.sections[-1].scope == "# Notes\n\nLinux only."
+    assert view.sections[-1].scope == ""
+    assert "Linux only." in view.sections[-1].content
     assert prepare_memory(snapshot.capture_snapshot(tmp_path), False) == view
     index = tmp_path / ".crewplane/cache/memory-index.sqlite3"
     before = index.read_bytes()
-    path.write_bytes(b"# Notes\n\nUse 5 attempts.\n")
+    path.write_bytes(b"# Project memory\n\n- Use 5 attempts.\n")
     current = prepare_memory(snapshot.capture_snapshot(tmp_path), False)
     assert current.sections[0].content.endswith("Use 5 attempts.")
     assert current.snapshot_id != view.snapshot_id
@@ -233,7 +234,7 @@ def test_absent_and_empty_sources_are_distinct(tmp_path):
 
 def test_markdown_symlink_to_directory_invalidates_the_entire_capture(tmp_path):
     path = initialize_directory(tmp_path)
-    path.with_name("valid.md").write_bytes(b"## Restart\n\nRestart the queue.\n")
+    path.with_name("valid.md").write_bytes(b"- Restart the queue.\n")
     path.unlink()
     path.symlink_to(tmp_path, target_is_directory=True)
     with pytest.raises(snapshot.SourceUnavailable, match="MEMORY.md"):

@@ -9,6 +9,8 @@ from collections.abc import Callable
 from dataclasses import dataclass
 from typing import Literal
 
+from crewplane.runtime.exception_chain import find_exception
+
 PROCESS_GROUP_TERM_GRACE_SECONDS = 0.25
 PROCESS_GROUP_KILL_GRACE_SECONDS = 1.0
 PROCESS_DRAIN_POLL_SECONDS = 0.01
@@ -289,18 +291,4 @@ def _signal_group(
 def unconfirmed_process_cleanup(
     error: BaseException | None,
 ) -> ProcessDrainError | None:
-    pending = [error] if error is not None else []
-    seen: set[int] = set()
-    while pending:
-        current = pending.pop()
-        if id(current) in seen:
-            continue
-        seen.add(id(current))
-        if isinstance(current, ProcessDrainError):
-            return current
-        if isinstance(current, BaseExceptionGroup):
-            pending.extend(current.exceptions)
-        for related in (current.__cause__, current.__context__):
-            if related is not None:
-                pending.append(related)
-    return None
+    return find_exception(error, ProcessDrainError)

@@ -53,6 +53,31 @@ def get_cli_provider_capability(
         ) from exc
 
 
+def cli_reasoning_default(
+    agent: AgentConfig, default: str | None, working_directory: Path
+) -> str | None:
+    """Apply an optional effort only when the configured CLI can accept it."""
+    if default is None or agent.provider_kind not in (
+        ProviderKind.CODEX,
+        ProviderKind.CLAUDE,
+    ):
+        return None
+    request = CliInvocationRequest(
+        config=agent,
+        model=agent.default_model,
+        requested_reasoning=default,
+        working_directory=working_directory,
+        command_strategy=command_strategy.command_strategy(),
+    )
+    capability = get_cli_provider_capability(agent.provider_kind)
+    try:
+        capability.validate_request(request)
+    except (ValueError, RecursionError):
+        # Native settings and wrappers can preclude adding a reasoning argument.
+        return None
+    return default
+
+
 def build_cli_invocation_plan(
     config: AgentConfig,
     model: str | None,

@@ -2,7 +2,8 @@
 
 from pathlib import PurePosixPath
 
-from crewplane.core.memory.learning import LearningOutcome, has_standalone_scope
+from crewplane.core.memory.learning import LearningOutcome
+from crewplane.core.memory.lesson_matcher import has_standalone_scope
 from crewplane.core.memory.markdown import (
     MAX_EXPANDED_SECTION_BYTES,
     ReferenceDefinition,
@@ -19,12 +20,13 @@ from crewplane.core.memory.sections import MarkdownSection
 from .snapshot import SourceFile
 
 
-def _same_append_evidence(
+def same_lesson_evidence(
     original_path: str,
     current_path: str,
     markdown: str,
-    observed_references: dict[str, ReferenceDefinition],
+    observed_references: dict[str, ReferenceDefinition] | None = None,
 ) -> bool:
+    """Check whether the same lesson still resolves its evidence at the current path."""
     relocated_html = "<" in markdown and original_path != current_path
     if not relocated_html and "[" not in markdown and not has_inline_evidence(markdown):
         return True
@@ -37,14 +39,18 @@ def _same_append_evidence(
                 != PurePosixPath(current_path).parent
             )
             validate_html_evidence_relocation(blocks, directory_changed)
+        expected_references = reference_definitions(expected_env)
         _, expected = inline_evidence_links(
             original_path,
             markdown,
-            reference_definitions(expected_env),
+            expected_references,
             MAX_EXPANDED_SECTION_BYTES,
         )
         _, observed = inline_evidence_links(
-            current_path, markdown, observed_references, MAX_EXPANDED_SECTION_BYTES
+            current_path,
+            markdown,
+            expected_references if observed_references is None else observed_references,
+            MAX_EXPANDED_SECTION_BYTES,
         )
         return expected == observed
     except ValueError:
@@ -62,7 +68,7 @@ def verified_append_lessons(
         return set()
     env: dict[str, object] = {}
     try:
-        parse_markdown(file.data.decode(), env)
+        parse_markdown(file.data.decode("utf-8-sig"), env)
     except ValueError:
         return set()
     references = reference_definitions(env)
@@ -76,5 +82,5 @@ def verified_append_lessons(
         for p in outcome.proposals
         if p.disposition in {"pending", "saved"}
         and p.markdown in current
-        and _same_append_evidence(original_path, file.path, p.markdown, references)
+        and same_lesson_evidence(original_path, file.path, p.markdown, references)
     }

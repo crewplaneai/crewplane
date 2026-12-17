@@ -3,13 +3,15 @@ from __future__ import annotations
 import asyncio
 from collections.abc import Callable
 from contextvars import copy_context
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from functools import partial
 from pathlib import Path
-from typing import Literal
+from typing import Literal, Self
 
 from rich.console import Console
 
+from crewplane.adapters.invokers.cli_invoker.capabilities import cli_reasoning_default
+from crewplane.architecture.contracts.invocation_failures import InvocationFailureError
 from crewplane.artifacts.memory.evidence import (
     NoEligibleEvidence,
 )
@@ -21,17 +23,21 @@ from crewplane.artifacts.memory.receipts import (
 from crewplane.cli.run.completion import CompletedRun, RunArtifactLocations
 from crewplane.cli.run.execution import execute_workflow_run
 from crewplane.cli.run.observability import WorkflowCancelledByUser
-from crewplane.cli.run.preflight import uses_mock_invoker
+from crewplane.cli.run.preflight import uses_cli_invoker, uses_mock_invoker
 from crewplane.core.config import Config
 from crewplane.core.memory.candidates import CandidateDocument, parse_candidates
+from crewplane.core.memory.learning import Proposal
 from crewplane.core.memory.packets import EvidencePacket
 from crewplane.core.preflight.source import PreflightWorkflowSource
 from crewplane.core.workflow.markdown import parse_workflow_markdown_text
-from crewplane.core.workflow.models import ProviderSpec, WorkflowPlan
+from crewplane.core.workflow.models import WorkflowPlan
 from crewplane.runtime.agent.process.drain import unconfirmed_process_cleanup
+from crewplane.runtime.exception_chain import find_exception
 from crewplane.version import SCHEMA_VERSION
 
 from .extraction_verification import verified_extraction_output
+
+type CandidateClassifier = Callable[[CandidateDocument], tuple[Proposal, ...]]
 
 _UNCONFIRMED_CLEANUP_MESSAGE = (
     "Memory extraction cleanup or execution-lock release is unconfirmed; "
@@ -45,14 +51,35 @@ class ExtractionCleanupError(RuntimeError):
 
 @dataclass(frozen=True)
 class ExtractionResult:
-    """A validated document or a failure reason, with a child key if known."""
+    """Validated proposals or a failure reason, with a child key if known."""
 
-    document: CandidateDocument | None = None
+    proposals: tuple[Proposal, ...] | None = None
     reason: str = ""
     child_key: str | None = None
+    exit_code: int | None = None
+    provider_diagnostic: str | None = field(default=None, repr=False)
+    child_summary: Path | None = None
+
+    @classmethod
+    def provider_failure(
+        cls,
+        error: BaseException | None,
+        child_key: str | None,
+        child_summary: Path | None = None,
+    ) -> Self:
+        failure = find_exception(error, InvocationFailureError)
+        return cls(
+            reason="provider_failure",
+            child_key=child_key,
+            exit_code=failure.returncode if failure else None,
+            provider_diagnostic=failure.summary.message if failure else None,
+            child_summary=child_summary,
+        )
 
 
-def extraction_source(extractor: str) -> PreflightWorkflowSource:
+def extraction_source(
+    config: Config, extractor: str, project_root: Path
+) -> PreflightWorkflowSource:
     """Read the packaged one-node task and select the configured extractor.
 
     Workflow validation and resource read errors propagate before child allocation.
@@ -70,10 +97,15 @@ def extraction_source(extractor: str) -> PreflightWorkflowSource:
     workflow = WorkflowPlan.model_validate(
         {key: value for key, value in payload.items() if key != "imports"}
     )
-    node = workflow.nodes[0].model_copy(
-        update={"providers": [ProviderSpec(provider=extractor)]}
+    provider = workflow.nodes[0].providers[0]
+    provider.provider = extractor
+    provider.reasoning = (
+        cli_reasoning_default(
+            config.agents[extractor], provider.reasoning, project_root
+        )
+        if uses_cli_invoker(config)
+        else None
     )
-    workflow = workflow.model_copy(update={"nodes": [node]})
     return PreflightWorkflowSource.from_workflow(
         workflow, workflow_content=text, root_workflow_path=path
     )
@@ -111,6 +143,7 @@ async def execute_extraction(
     packet: EvidencePacket,
     attempt: ExtractionAttempt,
     extractor: str,
+    classify: CandidateClassifier,
     memory_context: str,
 ) -> ExtractionResult:
     """Run the isolated child while the caller holds the extraction-attempt lock.
@@ -121,7 +154,9 @@ async def execute_extraction(
     """
     if parent.stages_dir is None:
         raise ValueError("Parent artifacts are required for extraction.")
-    source = await _complete_extraction_io(partial(extraction_source, extractor))
+    source = await _complete_extraction_io(
+        partial(extraction_source, config, extractor, parent.project_root)
+    )
     # Before a child acquires resources, a completed preflight failure is safe to retry.
     # Execution's finally block replaces these facts with its own cleanup/release result.
     locations = RunArtifactLocations(cleanup_confirmed=True, lock_released=True)
@@ -140,10 +175,12 @@ async def execute_extraction(
         return await _finalize_failed_extraction(packet, locations, attempt, exc)
     receipt = await _record_child_completion(packet, locations, child, attempt)
     if not child.can_learn or receipt.provider_status != "succeeded":
-        return ExtractionResult(
-            reason="provider_failure", child_key=receipt.extraction_run_key
+        return ExtractionResult.provider_failure(
+            child.terminal_error, receipt.extraction_run_key, child.summary_path
         )
-    return await _validate_extraction_result(parent.state_dir, receipt, packet, attempt)
+    return await _validate_extraction_result(
+        parent.state_dir, receipt, packet, attempt, classify
+    )
 
 
 async def _run_extraction_child(
@@ -177,6 +214,7 @@ async def _validate_extraction_result(
     receipt: ExtractionReceipt,
     packet: EvidencePacket,
     attempt: ExtractionAttempt,
+    classify: CandidateClassifier,
 ) -> ExtractionResult:
     try:
         markdown = await _complete_extraction_io(
@@ -184,6 +222,7 @@ async def _validate_extraction_result(
         )
         document = parse_candidates(markdown)
         _validate_candidate_evidence(document, packet)
+        proposals = classify(document)
     except (ValueError, OSError):
         await _save_receipt(
             attempt,
@@ -200,7 +239,7 @@ async def _validate_extraction_result(
     await _save_receipt(
         attempt, receipt.model_copy(update={"validation_status": "succeeded"})
     )
-    return ExtractionResult(document, child_key=receipt.extraction_run_key)
+    return ExtractionResult(proposals, child_key=receipt.extraction_run_key)
 
 
 async def _finalize_failed_extraction(
@@ -230,10 +269,11 @@ async def _finalize_failed_extraction(
             exc, (asyncio.CancelledError, WorkflowCancelledByUser)
         ):
             raise exc
-    return ExtractionResult(
-        reason="extractor_timeout" if status == "timeout" else "provider_failure",
-        child_key=receipt.extraction_run_key,
-    )
+    if status == "timeout":
+        return ExtractionResult(
+            reason="extractor_timeout", child_key=receipt.extraction_run_key
+        )
+    return ExtractionResult.provider_failure(exc, receipt.extraction_run_key)
 
 
 async def _record_child_completion(

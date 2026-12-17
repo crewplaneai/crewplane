@@ -5,18 +5,23 @@ from threading import Event
 
 import pytest
 
-from crewplane.artifacts.memory import writer
+from crewplane.artifacts.memory import lesson_append, publication_io, writer
 from crewplane.artifacts.memory.publication_journal import read_journal
 from crewplane.artifacts.memory.snapshot import capture_snapshot
 from crewplane.cli.memory.setup_project import initialize_directory
-from crewplane.core.memory.candidates import LessonProposal
-from crewplane.core.memory.learning import classify_candidates
 from crewplane.core.memory.markdown import reference_bindings
 from crewplane.core.memory.models import digest_payload
 from crewplane.core.memory.packets import EvidencePacket
+from crewplane.core.memory.proposal_batch_classifier import classify_candidates
 from crewplane.core.memory.sections import section_markdown
 from tests.helpers import isolated_git as git_support
-from tests.helpers.memory import evidence_receipt, learning_outcome, lesson_document
+from tests.helpers.memory import (
+    compatible_lesson,
+    evidence_receipt,
+    learning_outcome,
+    lesson_document,
+    memory_bullet,
+)
 from tests.helpers.platforms import requires_project_memory
 
 isolated_git = git_support.isolated_git
@@ -64,12 +69,11 @@ def test_append_cannot_detach_an_existing_platform_restriction(tmp_path):
     proposal = pending.proposals[0].model_copy(
         update={
             "title": "Only on macOS",
-            "markdown": "## Only on macOS\n\nUse the macOS queue service.",
+            "markdown": "- Use the macOS queue service.",
         }
     )
     pending = pending.model_copy(update={"proposals": (proposal,)})
-    (restart,) = section_markdown(target.name, original)
-    assert "Only on Linux" in restart.content
+    assert not section_markdown(target.name, original)
 
     (reported,) = asyncio.run(writer.save_lessons(baseline, pending, results)).proposals
 
@@ -95,19 +99,20 @@ def test_append_preserves_file_local_reference_bindings(
     tmp_path, old_reference, new_reference, saved, mixed_batch
 ):
     target = initialize_directory(tmp_path)
-    original = f"# Project memory\n\n## Prior\n\nSee [proof].\n\n{old_reference}\n"
+    original = f"# Project memory\n\n- Archive [proof].\n\n{old_reference}\n"
     target.write_bytes(original.encode())
     baseline = capture_snapshot(tmp_path)
     results = tmp_path / "result"
     results.mkdir()
     pending = learning_outcome(baseline, results)
     proposal = pending.proposals[0].model_copy(
-        update={"markdown": f"## Lesson\n\n{new_reference}"}
+        update={"markdown": memory_bullet(new_reference)}
     )
     compatible = proposal.model_copy(
         update={
             "proposal_id": digest_payload({"lesson": "independent"}),
-            "markdown": "## Rollback\n\nCall queueRollback.",
+            "title": "Rollback",
+            "markdown": "- Call queueRollback.",
         }
     )
     proposals = (proposal, compatible) if mixed_batch else (proposal,)
@@ -160,7 +165,7 @@ def test_append_isolates_reference_collisions_between_new_lessons(
             update={
                 "proposal_id": digest_payload({"lesson": title}),
                 "title": title,
-                "markdown": f"## {title}\n\n{body}",
+                "markdown": memory_bullet(body),
             }
         )
         for title, body in (
@@ -200,16 +205,16 @@ def test_append_isolates_reference_collisions_between_new_lessons(
     "unsafe_lesson",
     [
         "## Exceptions for all procedures\n\nUse staging only.",
-        "## Restart\n\nCall queueRestart and run the following two checks.",
-        "## Restart\n\nCall queueRestart and run the following two checks.\n\n"
-        "### Check 1\n\nVerify the lease.",
+        "- Call queueRestart and run the following two checks.",
+        "- Call queueRestart and run the following two checks.\n\n"
+        "  ### Check 1\n\n  Verify the lease.",
     ],
 )
 def test_append_isolates_an_unsafe_proposal_from_an_independent_save(
     tmp_path, bad_first, unsafe_lesson
 ):
     target = initialize_directory(tmp_path)
-    original = b"# Project memory\n\n## Existing lesson\n\nRecord the queue depth.\n"
+    original = b"# Project memory\n\n- Record the queue depth.\n"
     target.write_bytes(original)
     results = tmp_path / "result"
     results.mkdir()
@@ -219,7 +224,7 @@ def test_append_isolates_an_unsafe_proposal_from_an_independent_save(
     rollback = unsafe.model_copy(
         update={
             "proposal_id": digest_payload({"lesson": "independent"}),
-            "markdown": "## Rollback\n\nCall queueRollback.",
+            "markdown": "- Call queueRollback.",
         }
     )
     proposals = (unsafe, rollback) if bad_first else (rollback, unsafe)
@@ -245,28 +250,29 @@ def test_append_screens_each_proposal_against_unchanged_topics(
     tmp_path, monkeypatch, large_first, limit
 ):
     target = initialize_directory(tmp_path)
-    original = b"# Project memory\n\n## Existing lesson\n\nRecord queue depth.\n"
+    original = b"# Project memory\n\n- Record queue depth.\n"
     target.write_bytes(original)
     topic = target.with_name("queue.md")
-    topic_data = b"# Operations\n\n## Escalation\n\n" + b"Escalate. " * 400
+    topic_data = b"# Operations\n\n- " + b"Escalate. " * 400
     topic.write_bytes(topic_data)
     baseline = capture_snapshot(tmp_path)
     results = tmp_path / "results"
     results.mkdir()
     pending = learning_outcome(baseline, results)
     oversized = pending.proposals[0].model_copy(
-        update={"markdown": "## Large lesson\n\n" + "Required details. " * 150}
+        update={"markdown": "- " + "Required details. " * 150}
     )
     small = oversized.model_copy(
         update={
             "proposal_id": digest_payload({"lesson": "rollback"}),
-            "markdown": "## Rollback\n\nCall queueRollback.",
+            "markdown": "- Call queueRollback.",
         }
     )
     if limit == "bytes":
-        monkeypatch.setattr(
-            writer, "SOURCE_LIMIT", len(original) + len(topic_data) + 1024
-        )
+        for module in (publication_io, lesson_append):
+            monkeypatch.setattr(
+                module, "SOURCE_LIMIT", len(original) + len(topic_data) + 1024
+            )
     else:
         from crewplane.core.memory.sections import SectionBudget
 
@@ -274,7 +280,10 @@ def test_append_screens_each_proposal_against_unchanged_topics(
         section_markdown(target.name, original, budget)
         section_markdown(topic.name, topic_data, budget)
         used = SectionBudget().remaining - budget.remaining
-        monkeypatch.setattr(writer, "SectionBudget", lambda: SectionBudget(used + 1024))
+        for module in (publication_io, lesson_append):
+            monkeypatch.setattr(
+                module, "SectionBudget", lambda: SectionBudget(used + 1024)
+            )
     pending = pending.model_copy(
         update={"proposals": (oversized, small) if large_first else (small, oversized)}
     )
@@ -301,8 +310,8 @@ def test_append_accepts_an_ordinary_ordered_list_for_counted_checks(tmp_path):
     results.mkdir()
     pending = learning_outcome(baseline, results)
     markdown = (
-        "## Restart\n\nRun the following two checks before restarting.\n\n"
-        "1. Verify the lease.\n2. Confirm the queue is empty."
+        "- Run the following two checks before restarting.\n\n"
+        "  1. Verify the lease.\n  2. Confirm the queue is empty."
     )
     proposal = pending.proposals[0].model_copy(update={"markdown": markdown})
 
@@ -352,7 +361,7 @@ def test_evidence_definitions_distinguish_otherwise_identical_proposals(
             "packet_digest": digest_payload(identity),
         }
     )
-    candidate = LessonProposal(
+    candidate = compatible_lesson(
         title="Verification",
         body="Read [proof]. Leave [unbound] literal.",
         evidence_ids=(first.evidence_id,),
@@ -385,8 +394,10 @@ def test_evidence_definitions_distinguish_otherwise_identical_proposals(
         assert proposed.disposition == reclassified.disposition == "duplicate"
         assert proposed.actual_paths == reclassified.actual_paths == (str(target),)
     else:
-        assert proposed.disposition == reclassified.disposition == "unsaved"
-        assert proposed.reason == reclassified.reason == "conflicting_current_memory"
+        assert proposed.disposition == "unsaved"  # File-level binding collision.
+        assert reclassified.disposition == "pending"  # Not a semantic contradiction.
+        assert proposed.reason == "unsafe_markdown_append"
+        assert reclassified.reason == ""
         assert proposed.actual_paths == reclassified.actual_paths == ()
         assert ("PROOF", "../execution-results/run/b.log", "") in [
             binding[1:] for binding in reference_bindings(proposed.markdown)
@@ -480,7 +491,7 @@ def test_cancellation_drains_publication_before_releasing_writer_lock(
             await task
 
     asyncio.run(scenario())
-    assert "Keep this complete lesson." in target.read_text()
+    assert "- Keep this complete lesson about Lesson." in target.read_text()
 
 
 @pytest.mark.parametrize(
@@ -492,14 +503,14 @@ def test_write_error_reconciles_observed_destination(tmp_path, monkeypatch, afte
     results = tmp_path / "result"
     results.mkdir()
     pending = learning_outcome(snapshot, results)
-    publish = writer.guarded_write_bytes
+    publish = publication_io.guarded_write_bytes
 
     def fault(fd, name, payload, replace, guard):
         if after:
             publish(fd, name, payload, replace, guard)
         raise PermissionError("injected")
 
-    monkeypatch.setattr(writer, "guarded_write_bytes", fault)
+    monkeypatch.setattr(publication_io, "guarded_write_bytes", fault)
     report = asyncio.run(writer.save_lessons(snapshot, pending, results))
     assert report.counts()["saved_count"] == int(after)
     assert (pending.proposals[0].markdown in target.read_text()) == after
@@ -561,13 +572,15 @@ def test_capacity_and_lock_failures_keep_manual_payload_without_publication(
 
     async def attempt():
         if cause == "capacity_limit":
-            monkeypatch.setattr(writer, "SOURCE_LIMIT", len(before))
+            monkeypatch.setattr(publication_io, "SOURCE_LIMIT", len(before))
             return await writer.save_lessons(snapshot, pending, results)
         lock = target.with_name(".writer.lock")
         lock.touch()
         async with memory_lock(lock):
             monkeypatch.setattr(
-                writer, "memory_lock", lambda path: memory_lock(path, timeout_seconds=0)
+                publication_io,
+                "memory_lock",
+                lambda path: memory_lock(path, timeout_seconds=0),
             )
             return await writer.save_lessons(snapshot, pending, results)
 
@@ -586,9 +599,10 @@ def test_append_rejects_combined_expanded_sections_over_budget(tmp_path, monkeyp
     topic = target.with_name("large-topic.md")
     topic.write_bytes(
         b"# Operations\n\n"
+        + b"- "
         + b"x" * 2048
         + b"\n\n"
-        + b"## First\n\nA procedure.\n\n## Second\n\nAnother procedure.\n"
+        + b"- A procedure.\n\n- Another procedure.\n"
     )
     baseline = capture_snapshot(tmp_path)
     results = tmp_path / "result"
@@ -598,7 +612,7 @@ def test_append_rejects_combined_expanded_sections_over_budget(tmp_path, monkeyp
     topic_budget = SectionBudget()
     section_markdown(topic.name, topic.read_bytes(), topic_budget)
     used = SectionBudget().remaining - topic_budget.remaining
-    monkeypatch.setattr(writer, "SectionBudget", lambda: SectionBudget(used))
+    monkeypatch.setattr(publication_io, "SectionBudget", lambda: SectionBudget(used))
     outcome = asyncio.run(writer.save_lessons(baseline, pending, results))
     assert outcome.proposals[0].reason == "capacity_limit"
     assert outcome.proposals[0].markdown == pending.proposals[0].markdown
@@ -614,7 +628,7 @@ def test_deletion_between_lazy_lock_creation_and_acquisition_stays_deleted(
     baseline = capture_snapshot(tmp_path)
     results = tmp_path / "result"
     results.mkdir()
-    acquire = writer.memory_lock
+    acquire = publication_io.memory_lock
 
     def remove_before_lock(path):
         target.unlink()
@@ -622,7 +636,7 @@ def test_deletion_between_lazy_lock_creation_and_acquisition_stays_deleted(
         target.parent.rmdir()
         return acquire(path)
 
-    monkeypatch.setattr(writer, "memory_lock", remove_before_lock)
+    monkeypatch.setattr(publication_io, "memory_lock", remove_before_lock)
     outcome = asyncio.run(
         writer.save_lessons(baseline, learning_outcome(baseline, results), results)
     )
@@ -639,7 +653,7 @@ def test_writer_does_not_lend_directory_if_locked_recheck_sees_different_identit
     other_project = tmp_path / "other"
     other_project.mkdir()
     initialize_directory(other_project)
-    memory_directory = writer.memory_directory
+    memory_directory = publication_io.memory_directory
     observations = iter((tmp_path, other_project))
 
     @contextmanager
@@ -648,13 +662,13 @@ def test_writer_does_not_lend_directory_if_locked_recheck_sees_different_identit
         with memory_directory(next(observations)) as fd:
             yield fd
 
-    monkeypatch.setattr(writer, "memory_directory", observe_directory)
+    monkeypatch.setattr(publication_io, "memory_directory", observe_directory)
 
     async def scenario():
         with pytest.raises(writer.SourceChanged, match="writer directory or lock"):
             async with writer.writer_lock(baseline):
                 pytest.fail("The mismatched writer must not lend a descriptor")
-        async with writer.memory_lock(
+        async with publication_io.memory_lock(
             target.with_name(".writer.lock"), timeout_seconds=0
         ):
             pass
@@ -692,6 +706,8 @@ def test_final_counts_partition_duplicate_conflicting_and_uncertain_proposals(tm
         "new_proposal_count": 3,
         "duplicate_count": 1,
         "saved_count": 1,
+        "added_count": 1,
+        "updated_count": 0,
         "unsaved_count": 1,
         "unconfirmed_count": 1,
         "manual_action_count": 2,

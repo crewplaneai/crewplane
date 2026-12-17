@@ -14,7 +14,7 @@ from crewplane.architecture.contracts.invocation_failures import (
     InvocationFailureSummary,
 )
 
-from .formatting import clip_failure_summary, is_failure_hint
+from .formatting import is_failure_hint
 from .patterns import (
     AUTH_OR_PERMISSION_PATTERNS,
     INITIAL_REQUEST_TOO_LARGE_PATTERNS,
@@ -43,23 +43,19 @@ def failure_lines(result: CommandResult) -> Iterable[tuple[str, FailureSource]]:
 def collect_failure_evidence(
     quota_patterns: tuple[str, ...],
     lines: Iterable[tuple[str, FailureSource]],
-) -> tuple[list[FailureEvidence], list[tuple[str, FailureSource]], int]:
-    evidence: list[FailureEvidence] = []
-    candidate_lines: deque[tuple[str, FailureSource]] = deque()
+) -> tuple[FailureEvidence | None, list[tuple[str, FailureSource]], int]:
+    best: FailureEvidence | None = None
+    candidate_lines: deque[tuple[str, FailureSource]] = deque(maxlen=MAX_FAILURE_LINES)
     line_count = 0
-    for sequence, (line, source) in enumerate(lines):
+    for line, source in lines:
         line_count += 1
-        item = _json_failure_evidence(quota_patterns, line, source, sequence)
-        if item is not None:
-            evidence.append(item)
-            continue
-        item = _text_failure_evidence(quota_patterns, line, source, sequence)
-        if item is not None:
-            evidence.append(item)
-        candidate_lines.append((line, source))
-        if len(candidate_lines) > MAX_FAILURE_LINES:
-            candidate_lines.popleft()
-    return evidence, list(candidate_lines), line_count
+        item = _json_failure_evidence(quota_patterns, line, source)
+        if item is None:
+            item = _text_failure_evidence(quota_patterns, line, source)
+            candidate_lines.append((line, source))
+        if item is not None and (best is None or item.priority >= best.priority):
+            best = item
+    return best, list(candidate_lines), line_count
 
 
 def _stream_lines(
@@ -77,7 +73,6 @@ def _json_failure_evidence(
     quota_patterns: tuple[str, ...],
     line: str,
     source: FailureSource,
-    sequence: int,
 ) -> FailureEvidence | None:
     if source not in {"stdout_json", "stderr_json"} or not _should_parse_json(line):
         return None
@@ -90,27 +85,22 @@ def _json_failure_evidence(
     message = _json_failure_message(payload)
     if message is None:
         return None
-    summary = _summary_for_message(quota_patterns, message, source, False)
+    summary = _summary_for_message(quota_patterns, message, source)
     priority = KIND_PRIORITY[summary.kind] + _json_event_priority(payload)
-    return FailureEvidence(summary=summary, priority=priority, sequence=sequence)
+    return FailureEvidence(summary=summary, priority=priority)
 
 
 def _text_failure_evidence(
     quota_patterns: tuple[str, ...],
     line: str,
     source: FailureSource,
-    sequence: int,
 ) -> FailureEvidence | None:
     if source not in {"stdout_text", "stderr_text"}:
         return None
-    summary = _summary_for_message(quota_patterns, line, source, False)
+    summary = _summary_for_message(quota_patterns, line, source)
     if summary.kind == "unknown_provider_error" and not is_failure_hint(line):
         return None
-    return FailureEvidence(
-        summary=summary,
-        priority=KIND_PRIORITY[summary.kind],
-        sequence=sequence,
-    )
+    return FailureEvidence(summary=summary, priority=KIND_PRIORITY[summary.kind])
 
 
 def _should_parse_json(line: str) -> bool:
@@ -175,17 +165,15 @@ def _summary_for_message(
     quota_patterns: tuple[str, ...],
     message: str,
     source: FailureSource,
-    condensed: bool,
 ) -> InvocationFailureSummary:
-    clipped_message, was_clipped = clip_failure_summary(message.strip())
     kind, phase = _classify_message(quota_patterns, message)
     return InvocationFailureSummary(
         kind=kind,
         phase=phase,
         source=source,
-        message=clipped_message,
+        message=message.strip(),
         advice=ADVICE_BY_KIND[kind],
-        condensed=condensed or was_clipped,
+        condensed=False,
     )
 
 

@@ -1,5 +1,7 @@
 from __future__ import annotations
 
+from dataclasses import replace
+
 from crewplane.architecture.contracts.invocation_failures import (
     ADVICE_BY_KIND,
     FailureSource,
@@ -24,14 +26,7 @@ def with_condensed_context(
 ) -> InvocationFailureSummary:
     if line_count <= 1 or summary.condensed:
         return summary
-    return InvocationFailureSummary(
-        kind=summary.kind,
-        phase=summary.phase,
-        source=summary.source,
-        message=summary.message,
-        advice=summary.advice,
-        condensed=True,
-    )
+    return replace(summary, condensed=True)
 
 
 def fallback_summary(
@@ -44,15 +39,7 @@ def fallback_summary(
     if selected is None:
         selected = candidate_lines[-1] if candidate_lines else lines[-1]
     message, source = selected
-    clipped, was_clipped = clip_failure_summary(message)
-    return InvocationFailureSummary(
-        kind="unknown_provider_error",
-        phase="unknown",
-        source=source,
-        message=clipped,
-        advice=ADVICE_BY_KIND["unknown_provider_error"],
-        condensed=was_clipped or len(lines) > 1,
-    )
+    return clip_failure_summary(_unknown_summary(message, source, len(lines) > 1))
 
 
 def _unknown_summary(
@@ -97,10 +84,15 @@ def _preferred_failure_line(
     return None
 
 
-def clip_failure_summary(text: str) -> tuple[str, bool]:
+def clip_failure_summary(summary: InvocationFailureSummary) -> InvocationFailureSummary:
+    text = summary.message
     if len(text) <= FAILURE_SUMMARY_MAX_CHARS:
-        return text, False
-    return f"{text[: FAILURE_SUMMARY_MAX_CHARS - 3].rstrip()}...", True
+        return summary
+    return replace(
+        summary,
+        message=f"{text[: FAILURE_SUMMARY_MAX_CHARS - 3].rstrip()}...",
+        condensed=True,
+    )
 
 
 def _looks_like_stack_frame(line: str) -> bool:

@@ -13,7 +13,7 @@ def test_simultaneous_first_writers_preserve_winner_and_record_stale_outcome(
 ):
     directory = tmp_path / ".crewplane/memory"
     directory.mkdir(parents=True)
-    (directory / "handbook.md").write_text("Tracked checkout lesson.\n")
+    (directory / "handbook.md").write_text("- Tracked checkout lesson.\n")
     assert not (directory / ".writer.lock").exists()
     with (
         worker(tmp_path, "append", "first") as first,
@@ -25,10 +25,20 @@ def test_simultaneous_first_writers_preserve_winner_and_record_stale_outcome(
         states = [line(first), line(second)]
         assert sorted(states) == ["saved", "unsaved"]
         assert line(first) == line(second) == "done"
+    from crewplane.artifacts.memory.permissions import Permissions
+    from crewplane.artifacts.memory.snapshot import capture_snapshot
+
+    current = capture_snapshot(tmp_path)
+    (winner,) = current.sections_by_path["MEMORY.md"]
+    assert Permissions.read(current).matching(current).keys() == {winner.identity}
     content = (directory / "MEMORY.md").read_text()
-    assert ("## first" in content) == (states[0] == "saved")
-    assert ("## second" in content) == (states[1] == "saved")
-    assert (directory / "handbook.md").read_text() == "Tracked checkout lesson.\n"
+    assert ("- Keep this complete lesson about first." in content) == (
+        states[0] == "saved"
+    )
+    assert ("- Keep this complete lesson about second." in content) == (
+        states[1] == "saved"
+    )
+    assert (directory / "handbook.md").read_text() == "- Tracked checkout lesson.\n"
 
 
 def test_crash_releases_persistent_writer_lock_without_replacing_inode(tmp_path):

@@ -234,14 +234,14 @@ See [Foreach nodes](workflow-syntax.md#foreach-nodes) for collection limits.
 ## `settings.memory`
 
 The canonical `.crewplane/memory/` directory supplies the workflow default.
-Participating provider nodes receive relevant sections from the plan’s captured
+Participating provider nodes receive relevant bullets from the plan’s captured
 Markdown.
 
 | Field | Type and default | Description |
 | --- | --- | --- |
 | `learn` | Boolean, `true` | Extract and automatically save compatible lessons after eligible opted-in runs. `false` selects recall-only operation. |
 | `extractor` | Optional nonempty agent ID, unset | Optional override naming a configured agent. By default Crewplane selects the first executor of the first participating provider node in composed declaration order, including children at their `foreach` group's position. |
-| `max_records` | Strict positive integer, `5` | Maximum complete Markdown sections (up to five) recalled per scheduled node role. |
+| `max_records` | Strict positive integer, `5` | Maximum complete Markdown bullets recalled per scheduled node role, capped at five even when this value is higher. |
 | `max_chars` | Strict positive integer, `8000` | Maximum rendered recall characters per role, including framing, provenance, qualifications, and separators. |
 | `extraction_timeout_seconds` | Positive finite number, `120` | Total extraction model/retry/quota-wait deadline. Required cleanup may finish later. |
 

@@ -614,6 +614,7 @@ def test_command_argv_secrets_are_redacted_across_runtime_snapshot_fields() -> N
         config=_config(
             agent_config=AgentConfig(
                 cli_cmd=["provider", "--api-key", "AGENT_SECRET"],
+                extra_args=["--private-key=first line\nMULTILINE_SECRET"],
             ),
             workspace={
                 "enabled": True,
@@ -631,12 +632,14 @@ def test_command_argv_secrets_are_redacted_across_runtime_snapshot_fields() -> N
     persisted = json.dumps(snapshot.redacted_payload(), sort_keys=True)
 
     assert "AGENT_SECRET" not in persisted
+    assert "MULTILINE_SECRET" not in persisted
     assert "WORKSPACE_SECRET" not in persisted
     assert snapshot.agents["alpha"].cli_cmd[-1]["redacted"] is True
     workspace_secret = snapshot.workspace.setup_profiles["bootstrap"]["run"][0][1]
     assert workspace_secret["redacted"] is True
     assert snapshot.sensitive_config_paths == [
         "agents.alpha.cli_cmd.2",
+        "agents.alpha.extra_args.0",
         "workspace.setup_profiles.bootstrap.run.0.1",
     ]
 
