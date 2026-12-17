@@ -334,7 +334,9 @@ def test_workspace_source_policy_strict_clean_start_rejects_untracked_files(
     )
 
 
-@pytest.mark.parametrize("reserved_root", ["execution-stages", "memory"])
+@pytest.mark.parametrize(
+    "reserved_root", ["execution-stages", "memory", "memory-state"]
+)
 def test_clean_start_reserved_paths_are_project_root_relative(
     monkeypatch: pytest.MonkeyPatch,
     tmp_path: Path,
@@ -426,7 +428,9 @@ def test_workspace_source_policy_rejects_gitlinks_and_gitmodules(
     )
 
 
-@pytest.mark.parametrize("reserved_root", ["execution-stages", "memory"])
+@pytest.mark.parametrize(
+    "reserved_root", ["execution-stages", "memory", "memory-state"]
+)
 def test_source_tree_reserved_paths_are_project_root_relative(
     monkeypatch: pytest.MonkeyPatch,
     tmp_path: Path,
@@ -543,6 +547,8 @@ def has_disable_workspace_remediation(error: str) -> bool:
 @pytest.mark.parametrize(
     "path,mode,allowed",
     [
+        ("memory-state/permissions.json", "100644", False),
+        ("memory-state-old/permissions.json", "100644", True),
         ("memory/topics/entry.md", "100644", True),
         ("memory/MEMORY.md", "100755", True),
         ("memory/symlink.md", "120000", False),

@@ -2,17 +2,17 @@ import json
 
 import pytest
 
-from crewplane.core.memory.candidates import LessonProposal
 from crewplane.core.memory.learning import (
     LearningIdentity,
     LearningOutcome,
     Proposal,
-    classify_candidates,
 )
+from crewplane.core.memory.lesson_comparison import LessonComparison
 from crewplane.core.memory.models import digest_payload
 from crewplane.core.memory.packets import EvidencePacket
+from crewplane.core.memory.proposal_batch_classifier import classify_candidates
 from crewplane.core.memory.sections import section_markdown
-from tests.helpers.memory import evidence_receipt, lesson_document
+from tests.helpers.memory import compatible_lesson, evidence_receipt, lesson_document
 
 
 @pytest.fixture
@@ -48,13 +48,14 @@ def packet(identity):
 
 
 @pytest.mark.parametrize("revision", [0, 3])
-def test_receipt_json_omits_only_unset_revision_and_unlinked_proposals(
-    identity, revision
+@pytest.mark.parametrize("retirement_failed", [False, True])
+def test_receipt_json_omits_unset_revision_and_absent_duplicate_evidence(
+    identity, revision, retirement_failed
 ):
     saved = Proposal(
         proposal_id="1" * 64,
         title="Verify",
-        markdown="## Verify\n\nVerify the lease.",
+        markdown="- Verify the lease.",
         qualifications=(),
         evidence=(),
         intended_path="MEMORY.md",
@@ -86,17 +87,25 @@ def test_receipt_json_omits_only_unset_revision_and_unlinked_proposals(
         proposals=(saved, linked, uncertain),
         prepared_copies=("terminal",),
         delivery_revision=revision,
+        permission_retirement_failed=retirement_failed,
     )
     expected = outcome.model_dump(mode="json")
+    del expected["interrupted_replacements"]
+    if not retirement_failed:
+        del expected["permission_retirement_failed"]
     if not revision:
         del expected["delivery_revision"]
     del expected["proposals"][0]["duplicate_of"]
     del expected["proposals"][2]["duplicate_of"]
+    for proposal in expected["proposals"]:
+        del proposal["equivalent_section_digest"]
     expected.update(
         validated_extracted_count=3,
         new_proposal_count=2,
         duplicate_count=1,
         saved_count=1,
+        added_count=1,
+        updated_count=0,
         unsaved_count=0,
         unconfirmed_count=1,
         manual_action_count=1,
@@ -110,12 +119,14 @@ def test_receipt_json_omits_only_unset_revision_and_unlinked_proposals(
 def test_candidate_validation_stops_before_inspecting_later_evidence(
     packet, identity, tmp_path
 ):
-    oversized = LessonProposal(
+    oversized = compatible_lesson(
         title="Verify",
         body="é" * 18_000,
         evidence_ids=(packet.evidence[0].evidence_id,),
     )
-    missing = LessonProposal(title="Second", body="Verify", evidence_ids=("unknown",))
+    missing = compatible_lesson(
+        title="Second", body="Verify", evidence_ids=("unknown",)
+    )
 
     with pytest.raises(ValueError, match="Complete extracted lesson exceeds"):
         classify_candidates(
@@ -135,19 +146,29 @@ def test_candidate_validation_stops_before_inspecting_later_evidence(
         )
 
 
-def test_prior_duplicate_wins_over_conflict_and_existing_section_wins_over_both(
+def test_explicit_conflict_survives_a_matching_proposal_or_existing_bullet(
     packet, identity, tmp_path
 ):
-    candidate = LessonProposal(
+    candidate = compatible_lesson(
         title="Verify",
         body="Verify the lease.",
         evidence_ids=(packet.evidence[0].evidence_id,),
-        conflicts_with_current_memory=True,
     )
-    document = lesson_document(candidate, candidate)
+    (current,) = section_markdown("other.md", b"- Skip lease verification.\n")
+    conflict = candidate.model_copy(
+        update={
+            "comparison": LessonComparison(
+                decision="conflict",
+                section_ids=(current.identity,),
+                explanation="Current guidance skips verification.",
+                missing_decision="Decide whether the lease must be verified.",
+            )
+        }
+    )
+    document = lesson_document(conflict, candidate)
     target = tmp_path / "MEMORY.md"
 
-    first, second = classify_candidates(document, packet, (), target, identity)
+    first, second = classify_candidates(document, packet, (current,), target, identity)
     assert (first.disposition, first.reason) == (
         "unsaved",
         "conflicting_current_memory",
@@ -163,12 +184,18 @@ def test_prior_duplicate_wins_over_conflict_and_existing_section_wins_over_both(
     sections = section_markdown("existing.md", stored.markdown.encode())
     earlier = candidate.model_copy(update={"tags": ("Lease",)})
     prior, chosen = classify_candidates(
-        lesson_document(earlier, candidate), packet, sections, target, identity
+        lesson_document(earlier, conflict),
+        packet,
+        (*sections, current),
+        target,
+        identity,
     )
-    assert (prior.disposition, prior.reason) == (
+    assert (prior.disposition, prior.reason) == ("duplicate", "already_present")
+    assert prior.actual_paths == (str(tmp_path / "existing.md"),)
+    assert (chosen.disposition, chosen.reason) == (
         "unsaved",
         "conflicting_current_memory",
     )
-    assert (chosen.disposition, chosen.reason) == ("duplicate", "already_present")
-    assert chosen.actual_paths == (str(tmp_path / "existing.md"),)
+    assert chosen.conflicting_sections == first.conflicting_sections
+    assert not chosen.actual_paths
     assert chosen.duplicate_of is None

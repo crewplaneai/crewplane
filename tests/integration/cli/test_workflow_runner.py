@@ -362,7 +362,7 @@ class WorkflowRunnerTests(unittest.IsolatedAsyncioTestCase):
             console = Console(file=io.StringIO(), force_terminal=False)
             workflow = runner_workflow("{{env:API_TOKEN}}")
             config = mock_runner_config()
-            config.agents["alpha"].extra_args = ["--api-key", "super-secret"]
+            config.agents["alpha"].extra_args = ["--api-key\n", "super-secret"]
             raw_agent_config_signature = signature_for_payload(
                 config.agents["alpha"].model_dump(mode="json", exclude_none=True)
             )

@@ -17,7 +17,6 @@ from crewplane.artifacts.memory.scoring_assets import prepare_assets
 from crewplane.cli.memory import preflight, scoring
 from crewplane.cli.run.preflight import compile_workflow_preview
 from crewplane.core.memory import policy
-from crewplane.core.memory.candidates import LessonProposal
 from crewplane.core.memory.scoring import RerankRequest, RerankResult, TokenOmission
 from crewplane.core.preflight.source import PreflightWorkflowSource
 from tests.helpers.hybrid_memory import (
@@ -27,7 +26,7 @@ from tests.helpers.hybrid_memory import (
     lexical_dense_result,
     lexical_rerank_result,
 )
-from tests.helpers.memory import initialize_memory
+from tests.helpers.memory import compatible_lesson, initialize_memory
 from tests.helpers.memory_scoring_assets import write_scoring_assets
 from tests.helpers.platforms import requires_project_memory
 from tests.helpers.project_memory import memory_config, memory_workflow
@@ -55,7 +54,7 @@ def test_missing_assets_use_read_only_lexical_fallback(
     enable_numerical_evaluation(monkeypatch)
     initialize_memory(
         tmp_path,
-        LessonProposal(title="protected reads", body="Retain protections."),
+        compatible_lesson(title="protected reads", body="Retain protections."),
     )
     before = {
         path.relative_to(tmp_path): path.read_bytes()
@@ -79,7 +78,7 @@ def test_production_recall_uses_lexical_selection_with_numerical_assets(
     tmp_path, monkeypatch
 ):
     initialize_memory(
-        tmp_path, LessonProposal(title="Protected reads", body="Retain protections.")
+        tmp_path, compatible_lesson(title="Protected reads", body="Retain protections.")
     )
     install_cli_fixture(monkeypatch, evaluate_numerical=False)
     assets = Mock(wraps=preflight.use_prepared_assets)
@@ -114,7 +113,7 @@ def test_no_inference_paths_do_not_inspect_assets(
     tmp_path: Path, monkeypatch, title, prompt, variables
 ):
     lessons = (
-        (LessonProposal(title=title, body="Retain protections."),) if title else ()
+        (compatible_lesson(title=title, body="Retain protections."),) if title else ()
     )
     initialize_memory(tmp_path, *lessons)
 
@@ -129,9 +128,10 @@ def test_no_inference_paths_do_not_inspect_assets(
     (selection,) = preview.memory_selections
     assert selection.numerical_identity is None
     assert selection.retrieval_mode == ("lexical" if title else "none")
-    assert [section.headings[-1] for section in selection.selected] == (
-        ["work"] if title == "work" else []
-    )
+    assert [
+        section.markdown.removeprefix("- ").partition(":")[0]
+        for section in selection.selected
+    ] == (["work"] if title == "work" else [])
 
 
 @requires_project_memory
@@ -140,7 +140,7 @@ def test_joined_prompt_words_remain_eligible_under_term_budget(
 ):
     initialize_memory(
         tmp_path,
-        LessonProposal(title="left0right0", body="Retain the left0right0 rule."),
+        compatible_lesson(title="left0right0", body="Retain the left0right0 rule."),
     )
     install_cli_fixture(monkeypatch)
     for index in range(160):
@@ -167,7 +167,7 @@ def test_multiple_roles_share_phases_and_one_released_snapshot(
     tmp_path: Path, monkeypatch
 ):
     initialize_memory(
-        tmp_path, LessonProposal(title="protected reads", body="Retain protections.")
+        tmp_path, compatible_lesson(title="protected reads", body="Retain protections.")
     )
     assets = replace(
         prepare_assets(write_scoring_assets(tmp_path / "assets")),
@@ -222,7 +222,7 @@ def test_aggregate_rerank_input_falls_back_before_scorer_handoff(tmp_path, monke
     monkeypatch.setattr(policy, "SCORING_MEMORY_BYTES", 8 * 1024)
     role = markdown_role(
         "protected reads first",
-        LessonProposal(title="protected reads", body="Retain protections. " * 40),
+        compatible_lesson(title="protected reads", body="Retain protections. " * 40),
     )
     roles = tuple(
         replace(
@@ -248,7 +248,7 @@ def test_deadline_is_not_restarted_between_phases(tmp_path: Path, monkeypatch):
 
     role = markdown_role(
         "protected reads",
-        LessonProposal(title="protected reads", body="Retain protections."),
+        compatible_lesson(title="protected reads", body="Retain protections."),
     )
     now = [0.0]
     clock = SimpleNamespace(monotonic=lambda: now[0])
@@ -288,7 +288,7 @@ def test_incomplete_dense_result_does_not_refresh_vector_cache(tmp_path, monkeyp
     install_cli_fixture(monkeypatch)
     role = markdown_role(
         "protected reads",
-        LessonProposal(title="protected reads", body="Retain protections."),
+        compatible_lesson(title="protected reads", body="Retain protections."),
     )
 
     async def incomplete_dense(request, assets, remaining):
@@ -313,8 +313,8 @@ def test_reranker_token_omission_is_frozen_separately_from_rejection(
 ):
     initialize_memory(
         tmp_path,
-        LessonProposal(title="Protected reads", body="Retain protections."),
-        LessonProposal(title="Protected writes", body="Reject unsafe writes."),
+        compatible_lesson(title="Protected reads", body="Retain protections."),
+        compatible_lesson(title="Protected writes", body="Reject unsafe writes."),
     )
     install_cli_fixture(monkeypatch)
 
@@ -349,7 +349,7 @@ def test_reranker_cap_exclusions_are_frozen_separately_from_rejection(
     initialize_memory(
         tmp_path,
         *(
-            LessonProposal(title=f"Protected reads {i}", body=f"Apply check {i}.")
+            compatible_lesson(title=f"Protected reads {i}", body=f"Apply check {i}.")
             for i in range(21)
         ),
     )

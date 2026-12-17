@@ -66,7 +66,7 @@ def exercise_preflight(root: Path) -> str:
     ):
         if scenario == "ineligible":
             (root / MEMORY_ROOT / "local.md").write_bytes(
-                b"## Protected reads\n\nKeep bounds.\n"
+                b"- For protected reads, use an explicit limit.\n  Keep bounds.\n"
             )
         before = {
             str(path): path.read_bytes() for path in root.rglob("*") if path.is_file()

@@ -4,17 +4,24 @@ import hashlib
 import os
 import stat
 import subprocess
+import unicodedata
+from codecs import BOM_UTF8
 from collections.abc import Generator, Iterator
 from contextlib import closing, contextmanager, suppress
 from dataclasses import dataclass
 from functools import cached_property
 from pathlib import Path
 from typing import cast
+from urllib.parse import quote
 
+from crewplane.architecture.safe_file_operations import safe_file_operations
+from crewplane.architecture.safe_file_paths import is_safe_path_component
 from crewplane.architecture.safe_file_reads import (
     read_contained_bytes,
     stable_file_signature,
 )
+from crewplane.core.memory.lesson_matcher import LessonMatcher
+from crewplane.core.memory.markdown_uri import linked_path, memory_relative_uri
 from crewplane.core.memory.models import digest_payload
 from crewplane.core.memory.policy import (
     remaining_compilation_time,
@@ -26,12 +33,17 @@ from crewplane.core.memory.project import (
     allowed_memory_component,
     canonical_markdown,
 )
+from crewplane.core.memory.sections import (
+    MarkdownSection,
+    SectionBudget,
+    section_markdown,
+)
 from crewplane.core.workspace.git_reads import run_git
 
 from . import _snapshot_spellings
 
 SOURCE_LIMIT = 16 * 1024**2
-PARSER_REVISION = "commonmark-sections-v61"
+PARSER_REVISION = "commonmark-bullets-v4"
 _CAPTURE_ATTEMPTS = 3
 
 
@@ -78,6 +90,23 @@ def _create_memory_component(fd: int, component: str) -> None:
         os.mkdir(component, mode=0o700, dir_fd=fd)
 
 
+def markdown_encoding(data: bytes) -> str:
+    """Preserve the file's UTF-8 signature when editing its Markdown."""
+    return "utf-8-sig" if data.startswith(BOM_UTF8) else "utf-8"
+
+
+def _link_target_key(path: str) -> str:
+    """Group possible filesystem aliases without changing the path used for lookup."""
+    return unicodedata.normalize("NFD", path).casefold()
+
+
+def link_identity(project: Path, path: str) -> tuple[int, int]:
+    with safe_file_operations().open_contained_file(
+        project, f"{MEMORY_ROOT}/{path}"
+    ) as descriptor:
+        return directory_identity(os.fstat(descriptor))
+
+
 @dataclass(frozen=True)
 class SourceFile:
     """Observed relative path, captured bytes, SHA-256 and optional device/inode."""
@@ -106,6 +135,26 @@ class SourceSnapshot:
     root_spellings: tuple[str, ...] = ()
 
     @cached_property
+    def sections_by_path(self) -> dict[str, tuple[MarkdownSection, ...]]:
+        """Parse the frozen corpus once under a single section budget."""
+        budget = SectionBudget()
+        return {
+            file.path: section_markdown(file.path, file.data, budget)
+            for file in self.files
+        }
+
+    @cached_property
+    def lesson_matcher(self) -> LessonMatcher:
+        sections = tuple(s for items in self.sections_by_path.values() for s in items)
+        return self.matcher_for(sections)
+
+    def matcher_for(self, sections: tuple[MarkdownSection, ...]) -> LessonMatcher:
+        """Resolve links against this capture, including for indexed sections."""
+        return LessonMatcher(
+            sections, self.link_target_uri, self.project_root / MEMORY_ROOT
+        )
+
+    @cached_property
     def root_file(self) -> SourceFile | None:
         """Return the captured file at the observed root path, if present."""
         return next((file for file in self.files if file.path == self.root_path), None)
@@ -114,6 +163,73 @@ class SourceSnapshot:
     def root_aliases(self) -> dict[str, str]:
         """Map verified root spelling variants to the captured root path."""
         return dict.fromkeys(self.root_spellings, self.root_path)
+
+    @cached_property
+    def _link_targets(self) -> dict[str, dict[tuple[int, int], str]]:
+        targets: dict[str, dict[tuple[int, int], str]] = {}
+        for file in self.files:
+            if file.identity is not None:
+                key = _link_target_key(file.path)
+                targets.setdefault(key, {})[file.identity] = file.path
+        return targets
+
+    def link_target(self, name: str) -> str | None:
+        """Only a verified file identity can join different topic spellings."""
+        if name in self.root_aliases:
+            return self.root_aliases[name]
+        candidates = self._link_targets.get(_link_target_key(name))
+        if not candidates:
+            return None
+        if name in candidates.values():
+            return name
+        try:
+            return candidates.get(link_identity(self.project_root, name))
+        except FileNotFoundError:
+            return None
+
+    def _is_directory_alias(self, prefix: tuple[str, ...]) -> bool:
+        project = self.project_root
+        checkout = project.as_posix().split("/")
+        expected = (*checkout, *MEMORY_ROOT.split("/"))
+        if len(prefix) != len(expected) or prefix[0] != expected[0]:
+            return False
+        if any(
+            not is_safe_path_component(part)
+            or _link_target_key(part) != _link_target_key(original)
+            for part, original in zip(prefix[1:], expected[1:], strict=True)
+            if part != original
+        ):
+            return False
+        lookup = safe_file_operations().contained_directory
+        current = project
+        for name in reversed(prefix[1 : len(checkout)]):
+            if name != current.name:
+                alias = lookup(current.parent, (name,))
+                if alias is None or not os.path.samestat(
+                    alias.lstat(), current.lstat()
+                ):
+                    return False
+            current = current.parent
+        directory = lookup(project, prefix[len(checkout) :])
+        return (
+            directory is not None
+            and directory_identity(directory.lstat()) == self.directory
+        )
+
+    def link_path(self, uri: str) -> str | None:
+        relative = memory_relative_uri(
+            self.project_root / MEMORY_ROOT, uri, self._is_directory_alias
+        )
+        return linked_path(relative)
+
+    def link_target_uri(self, uri: str) -> str | None:
+        try:
+            name = self.link_path(uri)
+        except UnicodeDecodeError:
+            return None
+        if name is not None and (target := self.link_target(name)):
+            return quote(target, safe="/")
+        return None
 
     def observed_alias(self, protected: SourceFile) -> SourceFile | None:
         """Find the first captured case variant with matching identity and digest."""

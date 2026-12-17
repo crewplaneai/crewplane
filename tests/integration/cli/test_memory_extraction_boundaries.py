@@ -4,7 +4,7 @@ import asyncio
 from contextlib import nullcontext
 from dataclasses import replace
 from pathlib import Path
-from unittest.mock import AsyncMock
+from unittest.mock import AsyncMock, Mock
 
 import pytest
 
@@ -35,7 +35,7 @@ async def run_extractor(config, parent):
     packet = capture_evidence(parent.plan, parent.stages_dir, parent.results_dir)
     async with extraction_attempt(parent.stages_dir) as attempt:
         return await extraction.execute_extraction(
-            config, parent, packet, attempt, "alpha", ""
+            config, parent, packet, attempt, "alpha", Mock(return_value=()), ""
         )
 
 
@@ -90,7 +90,7 @@ def test_exceptional_extraction_preserves_failure_precedence(
         assert result.reason == (
             "extractor_timeout" if status == "timeout" else "provider_failure"
         )
-        assert result.document is None
+        assert result.proposals is None
     receipt = read_extraction(parent.stages_dir)
     assert receipt.provider_status == (
         "not_started"

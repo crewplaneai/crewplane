@@ -21,20 +21,14 @@ from crewplane.core.preflight.models import (
 )
 from crewplane.core.workflow.models import WorkflowPlan
 from crewplane.version import SCHEMA_VERSION
+from tests.helpers.memory import memory_bullet
 
 
 def markdown_memory(*lessons: LessonProposal) -> PreparedMemory:
     sections = []
     for index, lesson in enumerate(lessons):
-        parts = [
-            f"## {lesson.title}",
-            lesson.body,
-            *lesson.qualifications,
-            *lesson.tags,
-        ]
-        sections.extend(
-            section_markdown(f"lesson-{index}.md", "\n\n".join(parts).encode())
-        )
+        authored = memory_bullet(f"{lesson.title}: {lesson.body}")
+        sections.extend(section_markdown(f"lesson-{index}.md", authored.encode()))
     return PreparedMemory(
         digest_payload([s.identity for s in sections]), tuple(sections)
     )

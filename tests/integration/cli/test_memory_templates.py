@@ -1,5 +1,7 @@
 import io
 import json
+import os
+import sys
 from importlib.resources import files
 from pathlib import Path
 
@@ -12,10 +14,111 @@ from crewplane.cli.app import app
 from crewplane.cli.memory.extraction import extraction_config, extraction_source
 from crewplane.cli.run.preflight import compile_workflow_preview
 from crewplane.cli.templates import discover_workflow_library_assets
-from tests.helpers.memory import initialize_memory
+from crewplane.core.config import AgentConfig, IntegrationSpec
+from tests.helpers.memory import initialize_memory, lesson_document
 from tests.helpers.platforms import requires_project_memory
 from tests.helpers.project_memory import memory_config
-from tests.integration.cli.repeat_force_run_support import filesystem_snapshot
+from tests.integration.cli.repeat_force_run_support import (
+    create_project,
+    filesystem_snapshot,
+)
+
+
+@requires_project_memory
+def test_codex_extractor_requests_high_independently_of_parent_effort(
+    tmp_path, monkeypatch
+):
+    project = create_project(tmp_path, count=None, node_count=1)
+    monkeypatch.chdir(tmp_path)
+    initialize_memory(tmp_path)
+    response = (
+        "```crewplane-memory-candidates\n"
+        + lesson_document().model_dump_json()
+        + "\n```"
+    )
+    script = tmp_path / "provider.py"
+    script.write_text(
+        "import json, sys\nfrom pathlib import Path\n"
+        "sys.stdin.buffer.read()\n"
+        "with Path('commands.jsonl').open('a', encoding='utf-8') as log:\n"
+        "    print(json.dumps(sys.argv[1:]), file=log)\n"
+        "output = Path(sys.argv[sys.argv.index('--output-last-message') + 1])\n"
+        f"output.write_text({response!r}, encoding='utf-8')\n",
+        encoding="utf-8",
+        newline="\n",
+    )
+    project.config["agents"]["alpha"] = {
+        "cli_cmd": [sys.executable, str(script)],
+        "provider_kind": "codex",
+    }
+    project.config["settings"]["integrations"]["invoker"] = {"implementation": "cli"}
+    project.workflow["nodes"][0].update(
+        mode="parallel",
+        memory=True,
+        providers=[{"provider": "alpha", "reasoning": "max"}],
+    )
+    project.write()
+
+    result = project.run("--no-live")
+
+    assert result.exit_code == 0, result.output
+    assert "Learning completed. No new lessons." in result.output
+    commands = [
+        json.loads(line)
+        for line in (tmp_path / "commands.jsonl").read_text().splitlines()
+    ]
+    assert [
+        [arg for arg in cmd if arg.startswith("model_reasoning_effort=")]
+        for cmd in commands
+    ] == [['model_reasoning_effort="max"'], ['model_reasoning_effort="high"']]
+
+
+@pytest.mark.parametrize(
+    ("invoker", "kind", "args", "expected"),
+    [
+        ("cli", "claude", [], "high"),
+        ("cli", "codex", ["-c", 'model_reasoning_effort="low"'], None),
+        ("cli", "claude", ["--settings", "claude.json"], None),
+        ("cli", "generic", [], None),
+        ("mock", "codex", [], None),
+    ],
+)
+def test_extraction_reasoning_respects_the_configured_agent(
+    tmp_path, monkeypatch, invoker, kind, args, expected
+):
+    monkeypatch.delenv("CLAUDE_CODE_EFFORT_LEVEL", raising=False)
+    (tmp_path / "claude.json").write_bytes(b'{"effortLevel":"low"}')
+    config = memory_config()
+    config.settings.integrations.invoker = IntegrationSpec(implementation=invoker)
+    config.agents["learner"] = AgentConfig(
+        cli_cmd=[kind], provider_kind=kind, extra_args=args
+    )
+
+    source = extraction_source(config, "learner", tmp_path)
+
+    assert source.workflow.nodes[0].providers[0].reasoning == expected
+
+
+@pytest.mark.skipif(
+    not Path("/dev/fd").is_dir(), reason="Requires file descriptor paths"
+)
+def test_default_reasoning_leaves_streamed_claude_settings_for_the_provider(tmp_path):
+    config = memory_config()
+    config.settings.integrations.invoker = IntegrationSpec(implementation="cli")
+    read_fd, write_fd = os.pipe()
+    with os.fdopen(read_fd, "rb") as reader:
+        with os.fdopen(write_fd, "wb") as writer:
+            writer.write(b"{}")
+        config.agents["learner"] = AgentConfig(
+            cli_cmd=["claude"],
+            provider_kind="claude",
+            extra_args=["--settings", f"/dev/fd/{reader.fileno()}"],
+        )
+
+        source = extraction_source(config, "learner", tmp_path)
+
+        assert source.workflow.nodes[0].providers[0].reasoning is None
+        assert reader.read() == b"{}"
 
 
 def test_internal_extraction_resource_is_readable_compiled_and_not_scaffolded(
@@ -39,7 +142,7 @@ def test_internal_extraction_resource_is_readable_compiled_and_not_scaffolded(
     assert not (tmp_path / ".crewplane/memory").exists()
     assert not (tmp_path / ".crewplane-memory").exists()
     config = memory_config()
-    source = extraction_source("alpha")
+    source = extraction_source(config, "alpha", tmp_path)
     assert source.workflow.memory is False
     assert source.workflow.nodes[0].providers[0].provider == "alpha"
     assert source.workflow.nodes[0].memory is False

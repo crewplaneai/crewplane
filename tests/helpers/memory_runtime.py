@@ -14,6 +14,9 @@ from crewplane.artifacts.memory.evidence import capture_evidence
 from crewplane.cli.memory.setup_project import initialize_directory
 from crewplane.cli.run.execution import execute_workflow_run
 from crewplane.core.config import MemorySettings
+from crewplane.core.memory.lesson_comparison import LessonComparison
+from crewplane.core.memory.project import MEMORY_ROOT
+from crewplane.core.memory.sections import section_markdown
 from crewplane.core.preflight.source import PreflightWorkflowSource
 from scripts.validation_policy import load_policy
 from tests.integration.cli.workflow_runner_support import (
@@ -62,6 +65,24 @@ def setup_parent(tmp_path: Path, log_output=True, evidence_link: str = ""):
     return config, parent, packet, fixtures, console
 
 
+def protected_read_comparison(project: Path, conflicting: bool) -> LessonComparison:
+    """Seed opposing Markdown for fixtures that report a protected-read conflict."""
+    if not conflicting:
+        return LessonComparison(decision="compatible")
+    path = initialize_directory(project)
+    data = path.read_bytes() + b"\n- Use unprotected project reads.\n"
+    path.write_bytes(data)
+    section = section_markdown(
+        path.relative_to(project / MEMORY_ROOT).as_posix(), data
+    )[-1]
+    return LessonComparison(
+        decision="conflict",
+        section_ids=(section.identity,),
+        explanation="The existing rule calls for unprotected reads.",
+        missing_decision="Decide whether project reads must stay protected.",
+    )
+
+
 def write_extraction(
     fixtures,
     packet,
@@ -69,10 +90,9 @@ def write_extraction(
     body="Keep protected project reads.",
     **fields,
 ):
-    from crewplane.core.memory.candidates import LessonProposal
-    from tests.helpers.memory import lesson_document
+    from tests.helpers.memory import compatible_lesson, lesson_document
 
-    candidate = LessonProposal(
+    candidate = compatible_lesson(
         title=title, body=body, evidence_ids=(packet.evidence[0].evidence_id,), **fields
     )
     document = lesson_document(candidate)

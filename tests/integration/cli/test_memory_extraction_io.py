@@ -8,28 +8,35 @@ from dataclasses import replace
 from io import StringIO
 from pathlib import Path
 from unittest.mock import Mock
-from urllib.parse import unquote, urlsplit
 
 import pytest
 from typer.testing import CliRunner
 
-from crewplane.artifacts.memory import receipts, reports, writer
+from crewplane.artifacts.memory import publication_io, receipts, reports, writer
 from crewplane.artifacts.run_history import exact_run
 from crewplane.cli.app import app
 from crewplane.cli.memory import learning_report
 from crewplane.cli.memory.history import historical_report
 from crewplane.cli.memory.learning import learn_from_run
-from crewplane.cli.memory.preflight import prepare_project, score_roles
-from crewplane.core.memory.generated_evidence import EVIDENCE_END
-from crewplane.core.memory.learning import LearningIdentity, classify_candidates
+from crewplane.cli.memory.preflight import prepare_project, score_roles, search_memory
+from crewplane.cli.memory.setup_project import initialize_directory
+from crewplane.core.config import MemorySettings
+from crewplane.core.memory.learning import LearningIdentity
+from crewplane.core.memory.markdown import parse_markdown
+from crewplane.core.memory.proposal_batch_classifier import classify_candidates
 from crewplane.core.memory.query import QueryContribution, build_query
 from crewplane.core.memory.retrieval import RoleRetrieval
 from crewplane.core.memory.sections import (
-    parse_markdown,
     section_markdown,
 )
-from tests.helpers.memory_runtime import setup_parent, write_extraction
+from tests.helpers.memory import memory_bullet
+from tests.helpers.memory_runtime import (
+    protected_read_comparison,
+    setup_parent,
+    write_extraction,
+)
 from tests.helpers.platforms import requires_project_memory
+from tests.integration.cli.repeat_force_run_support import filesystem_snapshot
 
 pytestmark = requires_project_memory
 
@@ -41,11 +48,8 @@ class ReportStream(StringIO):
         self.pipe_closed = False
 
     def write(self, text):
-        self.pipe_closed |= (
-            "Report status: " in text
-            if self.failing_status is None
-            else f"Report status: {self.failing_status}" in text
-        )
+        # Preparation is disk-only; the single terminal payload is always final.
+        self.pipe_closed |= "## Project memory" in text
         return super().write(text)
 
     def flush(self):
@@ -57,7 +61,7 @@ class ReportStream(StringIO):
 @pytest.mark.parametrize(
     "lock_state", ["unwritable", pytest.param("held", marks=pytest.mark.race)]
 )
-def test_extraction_lock_failure_reports_only_without_an_owner(
+def test_extraction_lock_failure_leaves_existing_reports_untouched(
     tmp_path, monkeypatch, lock_state
 ):
     config, parent, _, _, console = setup_parent(tmp_path)
@@ -91,33 +95,30 @@ def test_extraction_lock_failure_reports_only_without_an_owner(
             "attempt_unavailable",
         )
         assert not outcome.proposals and outcome.child_artifact is None
-        assert reports.read_outcome(parent.results_dir) == outcome
-        assert (
-            b"Extraction: failed (attempt_unavailable)"
-            in parent.summary_path.read_bytes()
-        )
+        assert reports.read_outcome(parent.results_dir) is None
+        assert parent.summary_path.read_bytes() == initial_summary
         assert "Learning failed" in console.file.getvalue()
         record = exact_run(parent.state_dir, parent.plan.run_key_name)
         asyncio.run(historical_report(tmp_path, record, console))
-        assert "Historical learning report" in console.file.getvalue()
+        assert "No learning report is retained" in console.file.getvalue()
     assert (parent.stages_dir / "manifests/run.json").read_bytes() == initial_manifest
 
 
 @pytest.mark.parametrize("error_code", ["ENOSPC", "EDQUOT"])
 @pytest.mark.parametrize(
-    ("failure", "journal_exists"),
-    [("write_journal", False), ("guarded_write_bytes", True)],
+    ("module", "failure", "journal_exists"),
+    [(writer, "write_journal", False), (publication_io, "guarded_write_bytes", True)],
     ids=["journal", "markdown-staging"],
 )
 def test_exhausted_storage_before_publication_reports_unsaved_lesson(
-    tmp_path, monkeypatch, failure, journal_exists, error_code
+    tmp_path, monkeypatch, module, failure, journal_exists, error_code
 ):
     config, parent, packet, fixtures, console = setup_parent(tmp_path)
     write_extraction(fixtures, packet)
     root = tmp_path / ".crewplane/memory/MEMORY.md"
     original = root.read_bytes()
     monkeypatch.setattr(
-        writer,
+        module,
         failure,
         Mock(side_effect=OSError(getattr(errno, error_code), "Storage exhausted")),
     )
@@ -130,8 +131,8 @@ def test_exhausted_storage_before_publication_reports_unsaved_lesson(
     assert root.read_bytes() == original
     assert reports.read_outcome(parent.results_dir) == outcome
     assert (parent.results_dir / reports.JOURNAL).exists() == journal_exists
-    assert b"Disposition: unsaved storage_full" in parent.summary_path.read_bytes()
-    assert "Disposition: unsaved storage_full" in console.file.getvalue()
+    assert b"Reason: storage full" in parent.summary_path.read_bytes()
+    assert "Reason: storage full" in console.file.getvalue()
     assert proposal.markdown in parent.summary_path.read_text()
 
 
@@ -228,7 +229,9 @@ def test_reopen_preserves_summary_with_receipt_metadata_failure(
     project.mkdir()
     config, parent, packet, fixtures, console = setup_parent(project)
     unsaved = case == "moved-unsaved"
-    write_extraction(fixtures, packet, conflicts_with_current_memory=unsaved)
+    write_extraction(
+        fixtures, packet, comparison=protected_read_comparison(project, unsaved)
+    )
     original = learning_report.save_outcome
     finalized = 0
 
@@ -249,7 +252,7 @@ def test_reopen_preserves_summary_with_receipt_metadata_failure(
     receipt = (parent.results_dir / reports.RECEIPT).relative_to(project)
     summary_before = (project / summary).read_bytes()
     receipt_before = (project / receipt).read_bytes()
-    assert b"Delivery failures: receipt delivery metadata" in summary_before
+    assert b"Learning receipt delivery metadata could not be updated" in summary_before
     assert not reports.read_outcome(parent.results_dir).delivery_errors
 
     if case == "missing-summary-newline":
@@ -266,19 +269,18 @@ def test_reopen_preserves_summary_with_receipt_metadata_failure(
     assert result.exit_code == 0, result.output
     assert (project / summary).read_bytes() == summary_before
     assert (project / receipt).read_bytes() == receipt_before
-    assert proposal.markdown in result.output
+    assert "Keep protected project reads." in result.output
     if unsaved:
-        target = project / ".crewplane/memory/MEMORY.md"
-        assert f"copy the complete lesson to {target}." in result.output
-        assert proposal.intended_path not in result.output
+        # History retains the original path, never translates it to today's tree.
+        assert f"Intended file: {proposal.intended_path}" in result.output
+    assert "current memory files were not checked" in result.output
     if case == "missing-summary-newline":
-        assert "Showing the retained receipt" in result.output
-        assert "Report status: finalized" in result.output
+        assert "showing the original receipt" in result.output
     else:
-        assert "Report status: partial" in result.output
-        assert "Delivery failures: receipt delivery metadata" in result.output
-    assert str(project / summary) in result.output
-    assert str(project / receipt) in result.output
+        assert (
+            "Learning receipt delivery metadata could not be updated" in result.output
+        )
+        assert str(project / summary) in result.output
 
 
 def test_summary_metadata_failure_keeps_first_summary_and_updates_receipt(
@@ -290,7 +292,7 @@ def test_summary_metadata_failure_keeps_first_summary_and_updates_receipt(
     original_merge = learning_report.merge_summary
 
     def skip_final_terminal(target, text):
-        if "Report status: finalized" in text:
+        if "## Project memory" in text:
             return False
         return original_emit(target, text)
 
@@ -315,12 +317,22 @@ def test_summary_metadata_failure_keeps_first_summary_and_updates_receipt(
     assert reports.read_outcome(parent.results_dir) == outcome
     first_summary = parent.summary_path.read_bytes()
     assert b"<!-- delivery revision 2 -->" in first_summary
-    assert outcome.proposals[0].markdown.encode() in first_summary
+    assert b"Keep protected project reads." in first_summary
     assert b"Delivery failures:" not in first_summary
+    # A closed terminal cannot receive a later warning; receipt records it.
     assert (
-        "Learning summary delivery metadata could not be updated"
-        in console.file.getvalue()
+        "summary delivery metadata"
+        in reports.read_outcome(parent.results_dir).delivery_errors
     )
+    monkeypatch.chdir(tmp_path)
+    before = filesystem_snapshot(tmp_path)
+    reopened = CliRunner().invoke(
+        app, ["memory", "report", "--run", parent.plan.run_key_name]
+    )
+    assert reopened.exit_code == 0, reopened.output
+    assert "1 added" in reopened.output
+    assert "Learning summary delivery metadata could not be updated" in reopened.output
+    assert filesystem_snapshot(tmp_path) == before
 
 
 def test_duplicate_comparison_preserves_human_qualifications_and_normalizes_crlf(
@@ -336,24 +348,12 @@ def test_duplicate_comparison_preserves_human_qualifications_and_normalizes_crlf
         attempt_id="a" * 32,
     )
     (proposal,) = classify_candidates(candidate, packet, (), target, identity)
-    atx_heading, _, body = proposal.markdown.partition("\n")
-    underlined = atx_heading.removeprefix("## ") + "\n---\n" + body
     for markdown, expected in (
-        (underlined, "duplicate"),
-        (underlined.replace("\n---\n", "\n===\n", 1), "unsaved"),
-        (f"# **{atx_heading[3:]}**\n{body}", "unsaved"),
-        (underlined + "\n\nOnly for Linux.", "unsaved"),
+        (proposal.markdown, "duplicate"),
+        ("# Project memory\n\n" + proposal.markdown, "duplicate"),
         (proposal.markdown.replace("\n", "\r\n"), "duplicate"),
-        (
-            proposal.markdown.replace(EVIDENCE_END, "Only for Linux.\n" + EVIDENCE_END),
-            "unsaved",
-        ),
-        (
-            proposal.markdown.replace(
-                EVIDENCE_END, EVIDENCE_END + "\n\nOnly for Linux."
-            ),
-            "unsaved",
-        ),
+        (proposal.markdown + "\n  Only for Linux.", "pending"),
+        (proposal.markdown + "\n\nOnly for Linux.", "duplicate"),
     ):
         sections = section_markdown(target.name, markdown.encode())
         (revision,) = classify_candidates(candidate, packet, sections, target, identity)
@@ -361,9 +361,58 @@ def test_duplicate_comparison_preserves_human_qualifications_and_normalizes_crlf
 
 
 @pytest.mark.parametrize(
+    ("authored", "continuation", "original_kind"),
+    [
+        (
+            "*   For queueLease, retain the lease.\n    \n    \t- Never release it during backup.",
+            "\n\n\t- Never release it during backup.",
+            "code_block",
+        ),
+        (
+            "-    For queueLease, retain the lease.\n    - Never release it during backup.",
+            "\n  - Never release it during backup.",
+            "inline",
+        ),
+    ],
+    ids=["indented-code", "lazy-paragraph"],
+)
+def test_learning_saves_and_recall_retains_operative_advice_distinct_from_manual_text(
+    tmp_path, authored, continuation, original_kind
+):
+    root = initialize_directory(tmp_path)
+    root.write_bytes((authored + "\n").encode())
+    config, parent, packet, fixtures, console = setup_parent(tmp_path)
+    write_extraction(
+        fixtures, packet, body="For queueLease, retain the lease." + continuation
+    )
+
+    outcome = asyncio.run(learn_from_run(config, parent, console))
+    (proposal,) = outcome.proposals
+    assert proposal.disposition == "saved"
+    assert reports.read_outcome(parent.results_dir).proposals == (proposal,)
+    original, operative = section_markdown(root.name, root.read_bytes())
+    assert original.markdown == authored and operative.markdown == proposal.markdown
+    assert any(
+        token.type == original_kind and "Never release" in token.content
+        for token in parse_markdown(original.markdown)
+    )
+    assert any(
+        token.type == "list_item_open" and token.level == 3
+        for token in parse_markdown(operative.markdown)
+    )
+
+    recalled = asyncio.run(search_memory(tmp_path, "queueLease", MemorySettings()))
+    assert {section.markdown for section in recalled.selected} == {
+        authored,
+        proposal.markdown,
+    }
+    assert not recalled.duplicates
+
+
+@pytest.mark.parametrize(
     ("body", "nested_target", "disposition"),
     [
-        ("See [proof](checks.md).", "checks.md", "unsaved"),
+        ("See [proof](checks.md).", "checks.md", "pending"),
         ("See [proof](checks.md).", "../checks.md", "duplicate"),
         ('See [runbook](/ops "Operations").', "/ops", "duplicate"),
         (
@@ -379,7 +428,7 @@ def test_duplicate_comparison_preserves_human_qualifications_and_normalizes_crlf
         (
             'See [proof](checks_(Linux).md "Operations").',
             "checks_(Linux).md",
-            "unsaved",
+            "pending",
         ),
         (
             'See [runbook]( /ops/Restart_(Linux) "Operations").',
@@ -394,11 +443,11 @@ def test_duplicate_comparison_preserves_human_qualifications_and_normalizes_crlf
         (
             'See [proof]( checks_(Linux).md "Operations").',
             "checks_(Linux).md",
-            "unsaved",
+            "pending",
         ),
         ('See [proof](checks.md "Operations").', "../checks.md", "duplicate"),
-        ('See [proof](checks.md "Operations").', "checks.md", "unsaved"),
-        ('See <img srcset="checks.png 320w">.', "checks.png", "unsaved"),
+        ('See [proof](checks.md "Operations").', "checks.md", "pending"),
+        ('See <img srcset="checks.png 320w">.', "checks.png", "pending"),
         (
             r'See <img src="proof.png" style="background:url(proof.png); /* C:\logs */ color:red">.',
             "../proof.png",
@@ -418,7 +467,7 @@ def test_duplicate_comparison_preserves_human_qualifications_and_normalizes_crlf
         (
             'See <figure style="background-image:url(proof.png)">Proof</figure>.',
             "proof.png",
-            "unsaved",
+            "pending",
         ),
         (
             'See <figure style="background-image:url(proof.png)">Proof</figure>.',
@@ -433,7 +482,7 @@ def test_duplicate_comparison_preserves_human_qualifications_and_normalizes_crlf
         (
             'See <img src="proof.png" style="background:url(proof.png)">.',
             "proof.png",
-            "unsaved",
+            "pending",
         ),
         (
             'See <figure style="background-image:url(/proof.png)">Proof</figure>.',
@@ -489,8 +538,8 @@ def test_novelty_comparison_preserves_changes_to_escaped_link_examples(tmp_path)
 
     (proposal,) = classify_candidates(candidate, packet, sections, target, identity)
 
-    assert proposal.disposition == "unsaved"
-    assert proposal.reason == "conflicting_current_memory"
+    assert proposal.disposition == "pending"
+    assert proposal.reason == ""
 
 
 @pytest.mark.parametrize("baseline_name", ["MEMORY.md", "queue.md", "topics/queue.md"])
@@ -521,8 +570,8 @@ def test_novelty_comparison_resolves_document_relative_html_self_links(
         assert proposal.disposition == "duplicate"
         assert proposal.actual_paths == (str(target),)
     else:
-        assert proposal.disposition == "unsaved"
-        assert proposal.reason == "conflicting_current_memory"
+        assert proposal.disposition == "pending"
+        assert proposal.reason == ""
         assert "See <a href>this runbook</a>" in proposal.markdown
 
 
@@ -555,15 +604,15 @@ def test_classification_bounds_repeated_reference_destinations(tmp_path):
     finally:
         tracemalloc.stop()
 
-    assert proposal.disposition == "unsaved"
-    assert proposal.reason == "conflicting_current_memory"
+    assert proposal.disposition == "pending"
+    assert proposal.reason == ""
     assert peak < 20 * 1024**2
 
 
 @pytest.mark.parametrize(
     ("root_link", "topic_link", "disposition"),
     [
-        ("run.log", "run.log", "unsaved"),
+        ("run.log", "run.log", "pending"),
         ("run.log", "../run.log", "duplicate"),
         ("/archive/run.log", "/archive/run.log", "duplicate"),
     ],
@@ -623,7 +672,10 @@ def test_multiline_assertion_reference_uses_its_resolved_binding(
         if root_location == "quote"
         else f"[build log]: {root_link}"
     )
-    assert definition in proposal.markdown
+    if root_location == "evidence":
+        assert f"[BUILD LOG]: <{root_link}>" in proposal.markdown
+    else:
+        assert all(line in proposal.markdown for line in definition.splitlines())
 
 
 @pytest.mark.parametrize("definition_in_body", [False, True])
@@ -658,8 +710,8 @@ def test_repositioning_reference_definition_preserves_assertion_block_structure(
 
     (proposal,) = classify_candidates(*incoming, sections, target, identity)
 
-    assert proposal.disposition == "unsaved"
-    assert proposal.reason == "conflicting_current_memory"
+    assert proposal.disposition == "pending"
+    assert proposal.reason == ""
     assert "    queueRestart" in proposal.markdown
     assert not proposal.actual_paths
 
@@ -687,9 +739,9 @@ def test_repositioning_definition_cannot_move_an_instruction_between_blocks(
 
     (proposal,) = classify_candidates(candidate, packet, sections, target, identity)
 
-    assert proposal.disposition == "unsaved"
-    assert proposal.reason == "conflicting_current_memory"
-    assert incoming in proposal.markdown
+    assert proposal.disposition == "pending"
+    assert proposal.reason == ""
+    assert proposal.markdown.startswith(memory_bullet(incoming))
     assert not proposal.actual_paths
 
 
@@ -730,15 +782,9 @@ def test_repeat_extraction_after_rebasing_a_verified_evidence_excerpt(
         assert report.organization_status == "succeeded"
         assert b"Keep protected project reads." not in target.read_bytes()
     published = destination.read_text(encoding="utf-8")
-    (proof,) = [
-        urlsplit(child.attrGet("href"))
-        for block in parse_markdown(published)
-        for child in block.children or ()
-        if child.type == "link_open" and child.attrGet("title") == "Result"
-    ]
-    assert (destination.parent / unquote(proof.path)).resolve() == proof_path
-    assert (proof.query, proof.fragment) == ("view=full", "pass")
-    assert "`[sample](literal.md)`" in published
+    # Supporting evidence stays in the receipt, not canonical reusable advice.
+    assert "proof" not in published
+    assert "`[sample](literal.md)`" not in published
     assert quote.strip() in saved.evidence[0].quote
     if trailing_definition:
         assert "[result]:" not in saved.evidence[0].excerpt
@@ -759,7 +805,8 @@ def test_repeat_extraction_after_rebasing_a_verified_evidence_excerpt(
     [
         ("Review workflow tests for the font renderer", False),
         ("review Crewplane lesson formatting", False),
-        ("DO_NOT_EXPAND", True),
+        ("DO_NOT_EXPAND", False),
+        ("Retry a charge idempotency key", True),
     ],
 )
 def test_generated_markdown_admits_substantive_evidence_and_ignores_boilerplate(
@@ -787,13 +834,14 @@ def test_generated_markdown_admits_substantive_evidence_and_ignores_boilerplate(
     role = RoleRetrieval(view, "work", "executor", query)
     (selection,) = asyncio.run(score_roles((role,), tmp_path, False))
     assert selection.retrieval_mode == "lexical"
-    assert selection.ranks
     if matches:
-        assert "DO_NOT_EXPAND" in selection.rendered
+        assert selection.ranks
+        assert "idempotency key" in selection.rendered
         assert selection.selected[0].identity == selection.ranks[0].section_id
     else:
-        assert not selection.rendered
-        assert selection.rejected == (selection.ranks[0].section_id,)
+        assert "DO_NOT_EXPAND" not in selection.rendered
+        assert "Review workflow tests for the font renderer" not in selection.rendered
+        assert "review Crewplane lesson formatting" not in selection.rendered
 
 
 @pytest.mark.parametrize(
@@ -826,7 +874,7 @@ def test_independent_report_channels_and_guarded_write(tmp_path, monkeypatch, ch
         original_summary = learning_report.merge_summary
 
         def merge(path, execution=None, learning=None, **options):
-            if channel == "summary" or "Report status: finalized" in learning:
+            if channel == "summary" or "<!-- delivery revision 2 -->" in learning:
                 raise OSError("injected")
             return original_summary(path, execution, learning, **options)
 
@@ -834,7 +882,7 @@ def test_independent_report_channels_and_guarded_write(tmp_path, monkeypatch, ch
     elif channel == "terminal":
         console.file = ReportStream("prepared")
     else:
-        publish = writer.guarded_write_bytes
+        publish = publication_io.guarded_write_bytes
 
         def intervening_edit(fd, name, data, replace, guard):
             def guarded():
@@ -844,7 +892,7 @@ def test_independent_report_channels_and_guarded_write(tmp_path, monkeypatch, ch
 
             publish(fd, name, data, replace, guarded)
 
-        monkeypatch.setattr(writer, "guarded_write_bytes", intervening_edit)
+        monkeypatch.setattr(publication_io, "guarded_write_bytes", intervening_edit)
     outcome = asyncio.run(learn_from_run(config, parent, console))
     assert outcome is not None
     saved = channel in {"terminal", "receipt-final", "summary-final"}
@@ -857,21 +905,30 @@ def test_independent_report_channels_and_guarded_write(tmp_path, monkeypatch, ch
         assert destination.read_bytes() == b"editor bytes\n"
         assert not list(destination.parent.glob(".*.tmp"))
     if channel not in {"summary", "summary-final"}:
-        assert proposal.markdown in (parent.stages_dir / "logs/summary.md").read_text()
+        assert (
+            "Keep whole fences." in (parent.stages_dir / "logs/summary.md").read_text()
+        )
     if channel != "terminal":
-        assert proposal.markdown in console.file.getvalue()
+        assert "Keep whole fences." in console.file.getvalue()
     else:
         assert outcome.report_status == "finalized"
         assert outcome.terminal_delivery == "failed"
-        assert outcome.delivery_errors == (
-            "terminal preparation",
-            "terminal finalization",
-        )
+        assert outcome.delivery_errors == ("terminal finalization",)
     from crewplane.architecture.contracts.run_summary import run_summary_status_lines
 
     assert run_summary_status_lines(
         (parent.stages_dir / "logs/summary.md").read_text()
     ) == ["- Status: succeeded"]
+    if channel in {"receipt-final", "summary-final"}:
+        monkeypatch.chdir(tmp_path)
+        before = filesystem_snapshot(tmp_path)
+        reopened = CliRunner().invoke(
+            app, ["memory", "report", "--run", parent.plan.run_key_name]
+        )
+        assert reopened.exit_code == 0, reopened.output
+        assert "1 added" in reopened.output
+        assert "Saving is pending" not in reopened.output
+        assert filesystem_snapshot(tmp_path) == before
 
 
 @pytest.mark.parametrize(
@@ -892,6 +949,6 @@ def test_failed_delivery_counts_only_exposed_payloads(
     assert outcome.terminal_delivery == "failed"
     assert "terminal finalization" in outcome.delivery_errors
     assert outcome.counts()["new_review_items_emitted"] == int(only_prepared)
-    assert ("terminal" in outcome.prepared_copies) == only_prepared
+    assert "terminal" not in outcome.prepared_copies
     assert outcome.counts()["saved_count"] == int(only_prepared)
     assert outcome.counts()["unsaved_count"] == int(not only_prepared)

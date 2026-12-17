@@ -1,6 +1,7 @@
 import asyncio
 import json
 import os
+import sys
 import tempfile
 from dataclasses import replace
 from datetime import datetime, timedelta
@@ -12,6 +13,7 @@ from typer.testing import CliRunner
 
 from crewplane.bootstrap import build_runtime_config_snapshot
 from crewplane.cli.app import app
+from crewplane.cli.memory.learning import learn_from_run
 from crewplane.cli.run.execution import execute_workflow_run
 from crewplane.cli.run.invoker_preflight import collect_invoker_availability_diagnostics
 from crewplane.cli.run.preflight import compile_workflow_preview
@@ -26,7 +28,12 @@ from tests.helpers.cli_provider import (
     quiet_console,
     wait_for_receipt,
 )
-from tests.helpers.platforms import requires_posix, requires_resume_support
+from tests.helpers.memory_runtime import setup_parent
+from tests.helpers.platforms import (
+    requires_posix,
+    requires_project_memory,
+    requires_resume_support,
+)
 
 
 @pytest.fixture
@@ -314,6 +321,46 @@ def test_real_run_preflight_cancellation_cleans_before_return(
             await asyncio.gather(task, return_exceptions=True)
 
     asyncio.run(scenario())
+
+
+@requires_project_memory
+@pytest.mark.parametrize(
+    "padding", [0, 1200, 1_048_576], ids=["short", "progress", "spilled"]
+)
+@pytest.mark.parametrize("interactive", [True, False], ids=["terminal", "redirected"])
+def test_ollama_extractor_keeps_final_diagnostic_on_the_terminal(
+    ollama, tmp_path, monkeypatch, padding, interactive
+):
+    config, parent, _, _, console = setup_parent(tmp_path)
+    monkeypatch.setattr(console.file, "isatty", lambda: interactive)
+    original_summary = parent.summary_path.read_bytes()
+    ollama_config = config_for(ollama)
+    config.settings.integrations.invoker = ollama_config.settings.integrations.invoker
+    config.agents["alpha"] = ollama_config.agents["local"]
+    ollama.executable.write_text(
+        f"#!{sys.executable}\n"
+        "import sys\n"
+        "if '--check' not in sys.argv:\n"
+        "    sys.stdin.buffer.read()\n"
+        f"    sys.stderr.write('x' * {padding} + '\\n')\n"
+        "    sys.stderr.write('\\x1b[31mmodel unavailable\\x1b[0m\\nSee server log for details')\n"
+        "    sys.exit(2)\n"
+        "print('OK')\n",
+        encoding="utf-8",
+        newline="\n",
+    )
+
+    asyncio.run(learn_from_run(config, parent, console))
+
+    output = console.file.getvalue()
+    assert "Exit code 2" in output
+    if interactive:
+        assert "model unavailable See server log for details" in output
+    else:
+        assert "model unavailable" not in output
+    assert "x" * 1000 not in output
+    assert parent.summary_path.read_bytes() == original_summary
+    assert not (parent.results_dir / "memory-learning.json").exists()
 
 
 @pytest.mark.usefixtures("run_clock")

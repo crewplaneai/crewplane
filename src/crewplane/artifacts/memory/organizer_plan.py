@@ -1,32 +1,24 @@
 """Plan a Markdown topic move and verify the resulting lesson contents."""
 
-import re
 from collections import defaultdict
 from dataclasses import dataclass
 from pathlib import PurePosixPath
 
-from crewplane.core.memory.learning import LearningOutcome
-from crewplane.core.memory.markdown import markdown_lines, parse_markdown
-from crewplane.core.memory.project import MEMORY_TITLE, canonical_markdown
+from crewplane.core.memory.markdown import markdown_lines
+from crewplane.core.memory.models import digest_payload
+from crewplane.core.memory.project import canonical_markdown
 from crewplane.core.memory.section_models import section_contents
-from crewplane.core.memory.sections import (
-    NAV_END,
-    NAV_START,
-    MarkdownSection,
-    navigation_span,
-    section_markdown,
-)
+from crewplane.core.memory.sections import MarkdownSection, section_markdown
 
 from .organizer_links import (
     FindMovedTarget,
     heading_slug,
     moved_link_targets,
     moved_target_lookup,
-    navigation_link,
     rewrite_links,
     verify_destination_anchors,
 )
-from .snapshot import SourceSnapshot
+from .snapshot import SourceSnapshot, markdown_encoding
 
 _ROOT_CHARACTER_THRESHOLD = 12_000
 _ROOT_SECTION_THRESHOLD = 20
@@ -45,9 +37,9 @@ class Move:
 
 def choose_move(
     snapshot: SourceSnapshot,
-    outcome: LearningOutcome,
     inventory: dict[str, tuple[MarkdownSection, ...]],
     root_path: str,
+    topics: dict[tuple[str, str], str],
 ) -> Move | None:
     """Return the first eligible topic move, or None when none qualifies.
 
@@ -55,14 +47,12 @@ def choose_move(
     smallest, using first appearance to break ties. A topic with multiple
     matching destinations is not eligible for a move.
     """
-    saved_topics = {
-        p.markdown: p.topic
-        for p in outcome.proposals
-        if p.disposition == "saved" and p.topic
-    }
+    destination_topics: dict[str, set[str]] = defaultdict(set)
+    for revision, topic in topics.items():
+        destination_topics[revision[0]].add(topic.casefold())
     for file in snapshot.files:
         sections = inventory[file.path]
-        characters = len(file.data.decode())
+        characters = len(file.data.decode("utf-8-sig"))
         if file.path == root_path:
             large = (
                 characters > _ROOT_CHARACTER_THRESHOLD
@@ -72,9 +62,15 @@ def choose_move(
             large = characters > _NON_ROOT_CHARACTER_THRESHOLD
             if not large:
                 continue
-        for slug, group in _ranked_topic_groups(sections, saved_topics):
+        for slug, topic, group in _ranked_topic_groups(sections, topics):
+            if file.path != root_path and slug == heading_slug(
+                PurePosixPath(file.path).stem
+            ):
+                continue
             matches = _matching_destinations(slug, file.path, inventory)
-            if len(matches) > 1:
+            if len(matches) > 1 or any(
+                destination_topics[path] - {topic} for path in matches
+            ):
                 continue
             if not matches and (not large or len(group) < _MIN_NEW_TOPIC_SECTIONS):
                 continue
@@ -85,41 +81,30 @@ def choose_move(
 
 
 def _ranked_topic_groups(
-    sections: tuple[MarkdownSection, ...], saved_topics: dict[str, str]
-) -> list[tuple[str, list[MarkdownSection]]]:
-    groups: dict[str, list[MarkdownSection]] = defaultdict(list)
+    sections: tuple[MarkdownSection, ...], topics: dict[tuple[str, str], str]
+) -> list[tuple[str, str, list[MarkdownSection]]]:
+    groups: dict[str, dict[str, list[MarkdownSection]]] = defaultdict(dict)
     for section in sections:
-        if not section.headings or not section.markdown.startswith("#"):
-            continue
-        topic = _resolve_topic(section, saved_topics)
+        topic = topics.get((section.path, digest_payload(section.content)))
         if topic and (slug := heading_slug(topic)):
-            groups[slug].append(section)
-    return sorted(groups.items(), key=lambda item: -len(item[1]))
-
-
-def _resolve_topic(
-    section: MarkdownSection, saved_topics: dict[str, str]
-) -> str | None:
-    if topic := saved_topics.get(section.markdown):
-        return topic
-    if match := re.search(r"^Topic: ([^\r\n]+)$", section.markdown, re.MULTILINE):
-        return match[1]
-    parents = section.headings[:-1]
-    if parents and (parent := parents[-1]).casefold() != MEMORY_TITLE.casefold():
-        return parent
-    return None
+            groups[slug].setdefault(topic.casefold(), []).append(section)
+    # Distinct topic labels can collide when punctuation is removed for filenames.
+    unambiguous = (
+        (slug, *next(iter(variants.items())))
+        for slug, variants in groups.items()
+        if len(variants) == 1
+    )
+    return sorted(unambiguous, key=lambda item: -len(item[2]))
 
 
 def _matching_destinations(
     slug: str, source: str, inventory: dict[str, tuple[MarkdownSection, ...]]
 ) -> list[str]:
     matches = []
-    for path, entries in inventory.items():
+    for path in inventory:
         if path == source:
             continue
-        if heading_slug(PurePosixPath(path).stem) == slug or any(
-            s.headings and heading_slug(s.headings[0]) == slug for s in entries
-        ):
+        if heading_slug(PurePosixPath(path).stem) == slug:
             matches.append(path)
     return matches
 
@@ -129,7 +114,6 @@ def plan_move(
     move: Move,
     previous_sections: dict[str, tuple[MarkdownSection, ...]],
     parsed: dict[str, tuple[MarkdownSection, ...]],
-    root_path: str,
 ) -> tuple[dict[str, bytes], FindMovedTarget]:
     """Verify a move and return replacement bytes and a moved-link resolver.
 
@@ -137,29 +121,33 @@ def plan_move(
     do not alter that inventory or write replacement files. The resolver maps
     links to moved anchors to their new paths, including for caller-side repairs.
     Add to the parsed output cache only when the final destination matches the
-    validated copy after link repairs and root navigation rendering.
+    validated copy after link repairs.
     """
-    files = {f.path: f.data.decode() for f in snapshot.files}
+    encodings = {f.path: markdown_encoding(f.data) for f in snapshot.files}
+    encodings.setdefault(move.destination, "utf-8")
+    files = {f.path: f.data.decode(encodings[f.path]) for f in snapshot.files}
     original = files[move.source]
     destination = files.get(move.destination, "")
     moves = moved_link_targets(
         original, destination, move.source, move.destination, move.sections
     )
     source = next(file for file in snapshot.files if file.path == move.source)
-    find_moved = moved_target_lookup(snapshot.project_root, source, moves)
+    find_moved = moved_target_lookup(snapshot, source, moves)
     proposed, reparsed = _copy_and_validate_destination(
-        destination, move, moves, previous_sections, find_moved
+        destination,
+        move,
+        moves,
+        previous_sections,
+        find_moved,
+        encodings[move.destination],
     )
     files[move.destination] = proposed
     files[move.source] = _remove_and_validate_source(original, move, previous_sections)
     for path, content in files.items():
         files[path] = rewrite_links(content, path, path, find_moved)
-    files[root_path] = _render_navigation(
-        files[root_path], sorted(path for path in files if path != root_path)
-    )
     if files[move.destination] == proposed:
         parsed[move.destination] = reparsed
-    return {p: value.encode() for p, value in files.items()}, find_moved
+    return {p: value.encode(encodings[p]) for p, value in files.items()}, find_moved
 
 
 def _copy_and_validate_destination(
@@ -168,6 +156,7 @@ def _copy_and_validate_destination(
     moves: dict[tuple[str, str], str],
     previous_sections: dict[str, tuple[MarkdownSection, ...]],
     find_moved: FindMovedTarget,
+    encoding: str,
 ) -> tuple[str, tuple[MarkdownSection, ...]]:
     additions = [
         rewrite_links(s.content, move.source, move.destination, find_moved)
@@ -176,18 +165,20 @@ def _copy_and_validate_destination(
     prefix = destination + ("\n\n" if destination else "")
     proposed = prefix + "\n\n".join(additions) + "\n"
     verify_destination_anchors(proposed, moves)
-    reparsed = section_markdown(move.destination, proposed.encode())
+    reparsed = section_markdown(move.destination, proposed.encode(encoding))
     first_new_line = len(markdown_lines(prefix)) + 1
     existing = tuple(s for s in reparsed if s.line < first_new_line)
-    if section_contents(existing) != section_contents(
-        previous_sections.get(move.destination, ())
+    previous = previous_sections.get(move.destination, ())
+    if section_contents(existing) != section_contents(previous) or any(
+        old.context_digest != new.context_digest
+        for old, new in zip(previous, existing, strict=True)
     ):
         raise ValueError("Copying lessons would change existing destination sections.")
-    meanings = {
-        (s.meaning, s.checks_complete) for s in reparsed if s.line >= first_new_line
-    }
-    if any((s.meaning, s.checks_complete) not in meanings for s in move.sections):
-        raise ValueError("Inherited scope or evidence targets would change.")
+    copied = reparsed[len(existing) :]
+    if [(s.meaning, s.checks_complete) for s in copied] != [
+        (s.meaning, s.checks_complete) for s in move.sections
+    ]:
+        raise ValueError("Copying lessons would change their order or meaning.")
     return proposed, reparsed
 
 
@@ -212,23 +203,13 @@ def _remove_and_validate_source(
 
 def _retained_section_content(
     section: MarkdownSection,
-) -> tuple[tuple[str, ...], str, bool]:
-    return section.headings, section.content, section.checks_complete
-
-
-def _render_navigation(root: str, destinations: list[str]) -> str:
-    block = (
-        NAV_START
-        + "\n"
-        + "\n".join(navigation_link(p) for p in destinations)
-        + "\n"
-        + NAV_END
+) -> tuple[tuple[str, ...], str, str | None, bool]:
+    return (
+        section.headings,
+        section.content,
+        section.context_digest,
+        section.checks_complete,
     )
-    span = navigation_span(parse_markdown(root))
-    if span:
-        lines = markdown_lines(root)
-        return "".join((*lines[: span[0]], block + "\n", *lines[span[1] :]))
-    return root + "\n\n" + block + "\n"
 
 
 def _remove_sections(text: str, sections: tuple[MarkdownSection, ...]) -> str:

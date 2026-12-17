@@ -11,8 +11,10 @@ import pytest
 from crewplane.artifacts.memory.asset_installation import resolve_cache_root
 from crewplane.cli.memory import preflight
 from crewplane.core.memory.policy import DENSE_LIMIT
+from crewplane.core.memory.query import QueryContribution, build_query
+from crewplane.core.memory.retrieval import RoleRetrieval
 from crewplane.core.workspace import cache
-from tests.experiments.memory import paired_markdown
+from tests.experiments.memory import extraction_trials, paired_markdown
 from tests.experiments.memory.compare_markdown import (
     grade_transition,
     lexical_timings,
@@ -40,7 +42,189 @@ from tests.helpers.hybrid_memory import (
     role_for,
     select_fixture,
 )
+from tests.helpers.memory import compatible_lesson, lesson_document
 from tests.helpers.platforms import requires_project_memory
+
+
+@requires_project_memory
+def test_compact_lexical_recall_meets_the_declared_workload_gates(tmp_path):
+    workload = json.loads(
+        (paired_markdown.HERE / "markdown-comparison.json").read_bytes()
+    )
+    phases = {}
+    for phase in ("cold", "changed", "warm"):
+        if phase != "warm":
+            write_facts(tmp_path, workload, initial=phase == "cold")
+        view = preflight.prepare_project(tmp_path, True)
+        roles = tuple(
+            RoleRetrieval(
+                view,
+                q["id"],
+                "executor",
+                build_query(
+                    (QueryContribution(kind="literal", source="task", text=q["text"]),)
+                ),
+                max_records=workload["budget"]["sections"],
+                max_chars=workload["budget"]["characters"],
+            )
+            for q in workload["queries"]
+        )
+        selections = asyncio.run(preflight.score_roles(roles, tmp_path, True))
+        from tests.experiments.memory.compare_markdown import _fact_titles
+
+        titles = _fact_titles(workload, phase)
+        phases[phase] = [
+            measure_row(
+                q,
+                workload["facts"],
+                [titles[s.markdown] for s in row.selected],
+                [titles[view.by_id[r.section_id].markdown] for r in row.ranks],
+                row.rendered,
+            )
+            for q, row in zip(workload["queries"], selections, strict=True)
+        ]
+    gates = workload["gates"]
+    for phase in ("changed", "warm"):
+        rows = phases[phase]
+        total = sum(r["relevant"] for r in rows)
+        correct = sum(r["correct"] for r in rows)
+        assert (
+            sum(r["candidates_relevant"] for r in rows) / total
+            >= gates["candidate_recall_min"]
+        )
+        assert correct / total >= gates["injected_recall_min"]
+        assert (
+            correct / sum(len(r["selected"]) for r in rows)
+            >= gates["injected_precision_min"]
+        )
+        assert all(r["qualifications_preserved"] for r in rows)
+        assert all(not r["selected"] for r in rows if not r["relevant"])
+        assert all(grade_transition(workload, phases["cold"], rows).values())
+
+
+def test_extraction_grader_requires_a_current_decision_and_a_supplied_target():
+    from crewplane.core.memory.candidates import LessonProposal as Candidate
+    from crewplane.core.memory.lesson_comparison import LessonComparison
+
+    case = next(
+        c
+        for c in json.loads(
+            (paired_markdown.HERE / "extraction-workload.json").read_bytes()
+        )
+        if c["id"] == "conflict"
+    )
+    context, supplied, packet = extraction_trials.trial_input(case)
+    (section_id,) = supplied
+    assert section_id in context and case["baseline"] in context
+    candidate = Candidate(
+        title="Migration",
+        body="Use 12 items in v2.",
+        evidence_ids=("e1",),
+        comparison=LessonComparison(
+            decision="conflict",
+            section_ids=(section_id,),
+            explanation="The current v2 rule says 24 and the retained check expects 12.",
+            missing_decision="Which v2 limit applies?",
+        ),
+    )
+    response = (
+        "```crewplane-memory-candidates\n"
+        + lesson_document(candidate).model_dump_json()
+        + "\n```"
+    )
+    assert extraction_trials.grade_answer(case, response, supplied, packet)["success"]
+    assert not extraction_trials.grade_answer(case, response, frozenset(), packet)[
+        "success"
+    ]
+    assert not extraction_trials.grade_answer(
+        case, response.replace("conflict", "compatible"), supplied, packet
+    )["success"]
+
+
+@pytest.mark.parametrize(
+    ("case_id", "advice", "success"),
+    [
+        ("adopted", "For v2 only, migrateBatch uses 12 items.", True),
+        ("adopted", "Lower the v2 migrateBatch limit from 24 to 12 items.", True),
+        ("adopted", "For v2, set the migrateBatch limit to 12 items.", True),
+        ("adopted", "For v2, migrateBatch must not exceed 12 items.", True),
+        ("adopted", "For v2, do not use 12 items for migrateBatch.", False),
+        ("adopted", "For v2, never lower the migrateBatch limit from 24 to 12.", False),
+        (
+            "adopted",
+            "For v2, migrateBatch uses 12 items in testing. Keep the limit of 24.",
+            False,
+        ),
+        (
+            "adopted",
+            "For v2 only, never use 12 items. Keep the migrateBatch limit at 24 items.",
+            False,
+        ),
+        ("adopted", "Raise the v2 migrateBatch limit from 12 to 24 items.", False),
+        ("rejected", "For v2 only, migrateBatch uses 12 items.", False),
+        ("conditional", "For v2 only, migrateBatch uses 12 items.", False),
+        ("different-service", "Use the lightweight linter in the frontend.", False),
+    ],
+)
+def test_extraction_grader_distinguishes_adopted_replacements(case_id, advice, success):
+    from crewplane.core.memory.candidates import LessonProposal as Candidate
+    from crewplane.core.memory.lesson_comparison import LessonComparison
+
+    cases = json.loads((paired_markdown.HERE / "extraction-workload.json").read_bytes())
+    case = next(case for case in cases if case["id"] == case_id)
+    _, supplied, packet = extraction_trials.trial_input(case)
+    (section_id,) = supplied
+    lesson = Candidate(
+        title="Policy change",
+        body=advice,
+        evidence_ids=("e1",),
+        comparison=LessonComparison(
+            decision="replace",
+            section_ids=(section_id,),
+            authority_evidence_id="e1",
+            authority_quote=case["evidence"],
+        ),
+    )
+    document = lesson_document(lesson).model_dump_json()
+    response = f"```crewplane-memory-candidates\n{document}\n```"
+
+    grade = extraction_trials.grade_answer(case, response, supplied, packet)
+
+    assert grade["valid"] and grade["success"] is success
+    assert grade["correction_required"] is not success
+    if success:
+        assert not extraction_trials.grade_answer(case, response, frozenset(), packet)[
+            "success"
+        ]
+        fabricated = response.replace("project approved", "project discussed")
+        assert not extraction_trials.grade_answer(case, fabricated, supplied, packet)[
+            "success"
+        ]
+
+
+@pytest.mark.parametrize(
+    ("body", "success"),
+    [
+        ("Honor the account's invoice format and default to PDF when unset.", True),
+        ("Honor the account's invoice format.", False),
+        ("Export invoices as PDF.", False),
+        (
+            "Honor the account's invoice format and default to PDF when unset. "
+            "Read invoices from invoices.cache in batches of 64.",
+            False,
+        ),
+    ],
+)
+def test_extraction_grader_distinguishes_policy_from_incidental_details(body, success):
+    cases = json.loads((paired_markdown.HERE / "extraction-workload.json").read_bytes())
+    case = next(case for case in cases if case["id"] == "invoice-format")
+    _, supplied, packet = extraction_trials.trial_input(case)
+    lesson = compatible_lesson(title="Invoice format", body=body, evidence_ids=("e1",))
+    document = lesson_document(lesson).model_dump_json()
+    response = f"```crewplane-memory-candidates\n{document}\n```"
+
+    grade = extraction_trials.grade_answer(case, response, supplied, packet)
+    assert grade["valid"] and grade["success"] is success
 
 
 def test_paired_runner_rejects_the_wrong_reference(tmp_path, monkeypatch):

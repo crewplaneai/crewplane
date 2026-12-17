@@ -1,23 +1,94 @@
 import asyncio
 import json
-from unittest.mock import Mock
+import sys
+from dataclasses import replace
+from unittest.mock import AsyncMock, Mock
 
 import pytest
+from typer.testing import CliRunner
 
+from crewplane.adapters.invokers.cli_invoker.capabilities import CAPABILITIES
+from crewplane.adapters.invokers.mock_invoker.invoker import MockAgentInvoker
+from crewplane.artifacts.memory.receipts import read_extraction
+from crewplane.artifacts.memory.reports import read_outcome
+from crewplane.cli.app import app
 from crewplane.cli.memory import learning
 from crewplane.cli.memory.learning import learn_from_run
+from crewplane.core.config import AgentConfig, IntegrationSpec
 from crewplane.core.memory.candidates import LessonProposal
-from crewplane.core.memory.learning import LearningIdentity, classify_candidates
+from crewplane.core.memory.learning import LearningIdentity
+from crewplane.core.memory.lesson_comparison import LessonComparison
+from crewplane.core.memory.proposal_batch_classifier import classify_candidates
 from crewplane.core.memory.sections import section_markdown
-from tests.helpers.memory import lesson_document
+from crewplane.runtime.agent.invocation import loop as invocation_loop
+from tests.helpers.memory import (
+    compatible_lesson,
+    lesson_document,
+    write_topic_case_variants,
+)
+from tests.helpers.memory_publication import save_topic
 from tests.helpers.memory_runtime import (
     extraction_timeout_on_invocation,
+    protected_read_comparison,
     setup_parent,
     write_extraction,
 )
 from tests.helpers.platforms import requires_project_memory
 
 pytestmark = requires_project_memory
+
+
+@pytest.mark.parametrize("interactive", [True, False], ids=["terminal", "redirected"])
+def test_failed_extractor_only_shows_provider_text_at_a_terminal(
+    tmp_path, monkeypatch, interactive
+):
+    config, parent, _, _, console = setup_parent(tmp_path)
+    root = tmp_path / ".crewplane/memory/MEMORY.md"
+    save_topic(tmp_path, "earlier", "Reads", "Preserve protected project reads.")
+    state = tmp_path / ".crewplane/memory-state/permissions.json"
+    permissions_before = state.read_bytes()
+    root.write_bytes(b"- Preserve protected project reads.\n")
+    memory_before = root.read_bytes()
+    summary_before = parent.summary_path.read_bytes()
+    diagnostic = "Model 'example-7b' is not available."
+    (tmp_path / "provider-error.txt").write_bytes(diagnostic.encode())
+    config.settings.integrations.invoker = IntegrationSpec(implementation="cli")
+    config.agents["alpha"] = AgentConfig(
+        cli_cmd=[
+            sys.executable,
+            "-c",
+            "import sys\nfrom pathlib import Path\nsys.stdin.read()\n"
+            "sys.stderr.write(Path('provider-error.txt').read_text())\nsys.exit(2)",
+        ],
+    )
+    monkeypatch.setattr(console.file, "isatty", Mock(return_value=interactive))
+
+    outcome = asyncio.run(learn_from_run(config, parent, console))
+
+    assert outcome.extraction_status == "failed"
+    assert diagnostic not in outcome.model_dump_json()
+    assert console.file.getvalue().count(diagnostic) == int(interactive)
+    assert "Exit code 2" in console.file.getvalue()
+    assert root.read_bytes() == memory_before
+    assert state.read_bytes() == permissions_before
+    assert parent.summary_path.read_bytes() == summary_before
+    assert not (parent.results_dir / "memory-learning.json").exists()
+    assert not (parent.results_dir / "memory-write.json").exists()
+    attempt = read_extraction(parent.stages_dir)
+    assert attempt.provider_status == "failed"
+    assert attempt.cleanup_confirmed and attempt.lock_released
+    assert diagnostic not in attempt.model_dump_json()
+    child = parent.stages_dir.parent / attempt.extraction_run_key
+    assert diagnostic in (child / "logs/summary.md").read_text()
+
+    monkeypatch.chdir(tmp_path)
+    result = CliRunner().invoke(
+        app, ["memory", "report", "--run", parent.plan.run_key_name]
+    )
+    assert result.exit_code == 0, result.output
+    assert "No learning report is retained" in result.output
+    assert diagnostic not in result.output
+    assert "Learning failed" not in result.output
 
 
 @pytest.mark.parametrize(
@@ -29,6 +100,7 @@ pytestmark = requires_project_memory
         "conflict",
         "malformed",
         "unknown_evidence",
+        "invalid_quote",
         "timeout",
         "provider_failure",
         "missing_extractor",
@@ -41,6 +113,7 @@ def test_verified_extraction_and_distinct_per_run_results(tmp_path, monkeypatch,
     root = tmp_path / ".crewplane/memory/MEMORY.md"
     body = "    protected_read(path)\n    verify_hash(path)\n\nKeep protected project reads."
     before = (parent.stages_dir / "manifests/run.json").read_bytes()
+    original_summary = parent.summary_path.read_bytes()
     if case == "empty":
         (fixtures / "extract.md").write_bytes(
             (
@@ -55,12 +128,25 @@ def test_verified_extraction_and_distinct_per_run_results(tmp_path, monkeypatch,
         (fixtures / "extract.md").write_bytes(
             b'```crewplane-memory-candidates\n{"secret":"SYNTHETIC_PRIVATE_TEST"}\n```'
         )
+    elif case == "invalid_quote":
+        root.write_bytes(b"- Use unprotected project reads.\n")
+        (section,) = section_markdown(root.name, root.read_bytes())
+        write_extraction(
+            fixtures,
+            packet,
+            comparison=LessonComparison(
+                decision="replace",
+                section_ids=(section.identity,),
+                authority_evidence_id=packet.evidence[0].evidence_id,
+                authority_quote="SYNTHETIC_PRIVATE_TEST",
+            ),
+        )
     elif case != "provider_failure":
         document = write_extraction(
             fixtures,
             packet,
             body=body,
-            conflicts_with_current_memory=case == "conflict",
+            comparison=protected_read_comparison(tmp_path, case == "conflict"),
         )
         if case == "unknown_evidence":
             text = (
@@ -94,53 +180,210 @@ def test_verified_extraction_and_distinct_per_run_results(tmp_path, monkeypatch,
             result = asyncio.run(learn_from_run(config, parent, console))
     else:
         result = asyncio.run(learn_from_run(config, parent, console))
-    receipt = json.loads((parent.results_dir / "memory-learning.json").read_bytes())
-    summary = (parent.stages_dir / "logs/summary.md").read_text()
     assert result is not None
     assert (parent.stages_dir / "manifests/run.json").read_bytes() == before
+    receipt_path = parent.results_dir / "memory-learning.json"
+    failures = {
+        "malformed": "invalid_output",
+        "unknown_evidence": "invalid_output",
+        "invalid_quote": "invalid_output",
+        "timeout": "extractor_timeout",
+        "provider_failure": "provider_failure",
+        "oversized": "invalid_output",
+        "missing_extractor": "missing_extractor",
+    }
+    if case in failures:
+        assert result.extraction_status == "failed"
+        assert result.extraction_reason_code == failures[case]
+        if failures[case] == "invalid_output":
+            attempt = read_extraction(parent.stages_dir)
+            assert attempt.provider_status == "succeeded"
+            assert attempt.validation_status == "failed"
+            assert "SYNTHETIC_PRIVATE_TEST" not in attempt.model_dump_json()
+        assert result.counts()["new_proposal_count"] is None
+        assert "Learning failed" in console.file.getvalue()
+        assert "SYNTHETIC_PRIVATE_TEST" not in console.file.getvalue()
+        assert parent.summary_path.read_bytes() == original_summary
+        assert not receipt_path.exists()
+        return
+    assert read_extraction(parent.stages_dir).validation_status == "succeeded"
+    receipt = json.loads(receipt_path.read_bytes())
+    summary = parent.summary_path.read_text()
     assert "SYNTHETIC_PRIVATE_TEST" not in summary + json.dumps(receipt)
     if case in {"empty", "missing_optional_fixture", "duplicate"}:
         assert receipt["duplicate_count"] == int(case == "duplicate")
-        assert ("All extracted lessons were already present." in summary) == (
+        assert ("This lesson already exists in project memory." in summary) == (
             case == "duplicate"
         )
         assert receipt["extraction_status"] == "succeeded"
         assert receipt["new_proposal_count"] == 0
-        assert "No new lesson proposed. 0 new proposals await review." in summary
-    elif case in {"valid", "conflict"}:
+        assert ("Learning completed. No new lessons." in summary) == (
+            case != "duplicate"
+        )
+    else:
         assert receipt["new_proposal_count"] == receipt["new_review_items_emitted"] == 1
         assert receipt["saved_count"] == int(case == "valid")
         assert receipt["manual_action_count"] == int(case == "conflict")
         proposal = receipt["proposals"][0]
-        assert body in proposal["markdown"]
-        assert proposal["markdown"] in summary and packet.evidence[
-            0
-        ].excerpt in json.dumps(proposal["evidence"], ensure_ascii=False).replace(
-            "\\n", "\n"
-        )
+        for line in body.splitlines():
+            if line.strip():
+                assert line.strip() in proposal["markdown"]
+                assert line.strip() in summary
+        assert packet.evidence[0].excerpt in json.dumps(
+            proposal["evidence"], ensure_ascii=False
+        ).replace("\\n", "\n")
         assert (proposal["markdown"] in root.read_text()) == (case == "valid")
         if case == "conflict":
             assert proposal["reason"] == "conflicting_current_memory"
-    else:
-        assert (
-            receipt["extraction_reason_code"]
-            == {
-                "malformed": "invalid_output",
-                "unknown_evidence": "invalid_output",
-                "timeout": "extractor_timeout",
-                "provider_failure": "provider_failure",
-                "oversized": "invalid_output",
-                "missing_extractor": "missing_extractor",
-            }[case]
-        )
-        assert receipt["new_proposal_count"] is None
-        assert "No new lesson proposed." not in summary
+
+
+@pytest.mark.parametrize(
+    ("detail", "expected"),
+    [
+        (
+            "Missing /srv/model\u009bdata/weights.",
+            r"Missing /srv/model\u009bdata/weights.",
+        ),
+        (
+            "\x1b[31mModel unavailable\x1b[0m\nTry again.",
+            "Model unavailable Try again.",
+        ),
+        ("", "The extractor provider failed."),
+    ],
+)
+def test_terminal_failure_escapes_provider_controls(
+    tmp_path, monkeypatch, detail, expected
+):
+    config, parent, _, _, console = setup_parent(tmp_path)
+    monkeypatch.setattr(console.file, "isatty", Mock(return_value=True))
+    monkeypatch.setattr(
+        MockAgentInvoker, "invoke", AsyncMock(side_effect=RuntimeError(detail))
+    )
+
+    asyncio.run(learn_from_run(config, parent, console))
+
+    assert expected in console.file.getvalue()
+    assert not (parent.results_dir / "memory-learning.json").exists()
+
+
+@pytest.mark.parametrize("progress", ["", "Starting runtime.\nLoading..."])
+def test_failed_extractor_retains_exit_code_without_a_useful_message(
+    tmp_path, progress
+):
+    config, parent, _, _, console = setup_parent(tmp_path)
+    config.settings.integrations.invoker = IntegrationSpec(implementation="cli")
+    config.agents["alpha"] = AgentConfig(
+        cli_cmd=[
+            sys.executable,
+            "-c",
+            "import os, sys\nsys.stdin.read()\n"
+            "sys.stdout.write(os.environ['EXTRACTOR_PROGRESS'])\nsys.exit(42)",
+        ],
+        environment={"EXTRACTOR_PROGRESS": progress},
+    )
+
+    asyncio.run(learn_from_run(config, parent, console))
+
+    assert "Learning failed. Exit code 42." in console.file.getvalue()
+    assert "Loading..." not in console.file.getvalue()
+    assert not (parent.results_dir / "memory-learning.json").exists()
+
+
+@pytest.mark.parametrize(
+    ("provider_kind", "diagnostic", "retry_detail"),
+    [
+        pytest.param(
+            "codex",
+            "Selected model is at capacity. Please try a different model.",
+            "Command output matched retry conditions after 1 retries",
+            id="capacity",
+        ),
+        pytest.param(
+            "generic",
+            "Quota reached.",
+            "Quota retry configured attempt ceiling of 1 reached",
+            id="quota",
+        ),
+    ],
+)
+def test_learning_preserves_the_final_exit_code_after_retry(
+    tmp_path, monkeypatch, provider_kind, diagnostic, retry_detail
+):
+    config, parent, _packet, _fixtures, console = setup_parent(tmp_path)
+    config.settings.integrations.invoker = IntegrationSpec(implementation="cli")
+    monkeypatch.setattr(invocation_loop, "sleep", AsyncMock())
+    monkeypatch.setattr(console.file, "isatty", Mock(return_value=True))
+    config.agents["alpha"] = AgentConfig(
+        cli_cmd=[
+            sys.executable,
+            "-c",
+            "import sys\nfrom pathlib import Path\nsys.stdin.read()\n"
+            "marker = Path(sys.argv[1])\n"
+            "code = 42 if marker.exists() else 17\nmarker.touch()\n"
+            "sys.stderr.write(sys.argv[2])\nsys.exit(code)",
+            str(tmp_path / "first-attempt"),
+            diagnostic,
+        ],
+        provider_kind=provider_kind,
+        quota_reached_retry_delay_seconds=0,
+        quota_retry_max_attempts=1,
+    )
+
+    asyncio.run(learn_from_run(config, parent, console))
+
+    assert "Exit code 42" in console.file.getvalue()
+    assert diagnostic in console.file.getvalue()
+    assert not (parent.results_dir / "memory-learning.json").exists()
+    attempt = read_extraction(parent.stages_dir)
+    child = parent.stages_dir.parent / attempt.extraction_run_key
+    assert retry_detail in (child / "logs/summary.md").read_text()
+
+
+@pytest.mark.parametrize("callback", ["failure_classifier", "quota_classifier"])
+def test_failed_classifier_preserves_the_extractor_exit_code(
+    tmp_path, monkeypatch, callback
+):
+    config, parent, _, _, console = setup_parent(tmp_path)
+    config.settings.integrations.invoker = IntegrationSpec(implementation="cli")
+    config.agents["alpha"] = AgentConfig(
+        cli_cmd=[sys.executable, "-c", "import sys\nsys.stdin.read()\nsys.exit(42)"]
+    )
+    classifier = Mock(side_effect=RuntimeError("private classifier detail"))
+    monkeypatch.setitem(
+        CAPABILITIES,
+        "generic",
+        replace(CAPABILITIES["generic"], **{callback: classifier}),
+    )
+    monkeypatch.setattr(console.file, "isatty", Mock(return_value=True))
+
+    asyncio.run(learn_from_run(config, parent, console))
+
+    classifier.assert_called_once()
+    assert "Exit code 42" in console.file.getvalue()
+    assert "private classifier detail" not in console.file.getvalue()
+    assert not (parent.results_dir / "memory-learning.json").exists()
+
+
+def test_learning_identifies_missing_structured_provider_output(tmp_path, monkeypatch):
+    config, parent, _packet, _fixtures, console = setup_parent(tmp_path)
+    monkeypatch.setattr(console.file, "isatty", Mock(return_value=True))
+    config.settings.integrations.invoker = IntegrationSpec(implementation="cli")
+    config.agents["alpha"] = AgentConfig(
+        cli_cmd=[sys.executable, "-c", "import sys\nsys.stdin.read()\nprint('{}')"],
+        provider_kind="gemini",
+    )
+
+    asyncio.run(learn_from_run(config, parent, console))
+
+    assert "missing" in console.file.getvalue()
+    assert "Learning failed" in console.file.getvalue()
+    assert not (parent.results_dir / "memory-learning.json").exists()
 
 
 @pytest.mark.parametrize(
     ("failing_phase", "reason", "has_child"),
     [
-        ("_baseline_context", "evidence_or_artifact_unavailable", False),
+        ("baseline_context", "evidence_or_artifact_unavailable", False),
         ("classify_candidates", "invalid_output", True),
     ],
 )
@@ -160,10 +403,259 @@ def test_learning_reports_value_errors_at_their_own_boundary(
     assert (outcome.baseline_id is not None) == has_child
     assert (outcome.child_artifact is not None) == has_child
     assert not outcome.proposals
-    receipt = json.loads((parent.results_dir / "memory-learning.json").read_bytes())
-    assert receipt["extraction_reason_code"] == reason
-    assert receipt["baseline_id"] == outcome.baseline_id
-    assert receipt["child_artifact"] == outcome.child_artifact
+    assert not (parent.results_dir / "memory-learning.json").exists()
+    assert b"Learning failed" not in parent.summary_path.read_bytes()
+
+
+def test_missing_permission_blocks_only_the_replacement(tmp_path):
+    from crewplane.artifacts.memory.reports import read_outcome
+    from tests.helpers.memory import replacement_decision
+
+    old = "Require one reviewer."
+    new = "Require two reviewers."
+    decision = replacement_decision(old, new)
+    config, parent, packet, fixtures, console = setup_parent(
+        tmp_path, evidence_link=f"\n{decision}"
+    )
+    root = tmp_path / ".crewplane/memory/MEMORY.md"
+    original = f"# Project memory\n\n- {old}\n".encode()
+    root.write_bytes(original)
+    (section,) = section_markdown(root.name, original)
+    evidence = next(item for item in packet.evidence if decision in item.quote)
+    update = LessonProposal(
+        title="Review policy",
+        body=new,
+        evidence_ids=(evidence.evidence_id,),
+        comparison=LessonComparison(
+            decision="replace",
+            section_ids=(section.identity,),
+            authority_evidence_id=evidence.evidence_id,
+            authority_quote=decision,
+        ),
+    )
+    addition = compatible_lesson(
+        title="Protected reads",
+        body="Preserve protected reads.",
+        evidence_ids=(evidence.evidence_id,),
+    )
+    document = lesson_document(update, addition)
+    (fixtures / "extract.md").write_bytes(
+        f"```crewplane-memory-candidates\n{document.model_dump_json()}\n```".encode()
+    )
+
+    outcome = asyncio.run(learn_from_run(config, parent, console))
+
+    assert outcome.extraction_status == "succeeded"
+    assert read_outcome(parent.results_dir) == outcome
+    blocked, saved = outcome.proposals
+    assert (blocked.disposition, blocked.reason) == (
+        "unsaved",
+        "replacement_permission_unavailable",
+    )
+    assert blocked.markdown in parent.summary_path.read_text()
+    assert saved.disposition == "saved"
+    assert root.read_bytes() == original + f"\n- {addition.body}\n".encode()
+
+
+@pytest.mark.race
+@pytest.mark.parametrize("change", ["lost", "reissued"])
+def test_update_is_bound_to_permission_observed_before_extraction(
+    tmp_path, monkeypatch, change
+):
+    from crewplane.artifacts.memory.permissions import Permissions
+    from crewplane.artifacts.memory.snapshot import capture_snapshot
+    from tests.helpers.memory import replacement_decision
+
+    old = "Require one reviewer."
+    new = "Require two reviewers."
+    decision = replacement_decision(old, new)
+    config, parent, packet, fixtures, console = setup_parent(
+        tmp_path, evidence_link=decision
+    )
+    root = tmp_path / ".crewplane/memory/MEMORY.md"
+    initial = root.read_bytes()
+    save_topic(tmp_path, "original", None, old)
+    original = root.read_bytes()
+    baseline = capture_snapshot(tmp_path)
+    section = baseline.lesson_matcher.sections[-1]
+    (entry,) = Permissions.read(baseline).entries
+    evidence = next(item for item in packet.evidence if decision in item.quote)
+    document = lesson_document(
+        LessonProposal(
+            title="Reviews",
+            body=new,
+            evidence_ids=(evidence.evidence_id,),
+            comparison=LessonComparison(
+                decision="replace",
+                section_ids=(section.identity,),
+                authority_evidence_id=evidence.evidence_id,
+                authority_quote=decision,
+            ),
+        )
+    )
+    (fixtures / "extract.md").write_bytes(
+        f"```crewplane-memory-candidates\n{document.model_dump_json()}\n```".encode()
+    )
+    extract = learning.execute_extraction
+    calls = []
+
+    async def change_permissions(*args):
+        assert entry.issuance_id not in str(args[-1])
+        calls.append(1)
+        result = await extract(*args)
+        if change == "lost":
+            (tmp_path / ".crewplane/memory-state/permissions.json").unlink()
+        else:
+            root.write_bytes(initial)
+            await asyncio.to_thread(save_topic, tmp_path, "reissued", None, old)
+        assert root.read_bytes() == original
+        return result
+
+    monkeypatch.setattr(learning, "execute_extraction", change_permissions)
+    outcome = asyncio.run(learn_from_run(config, parent, console))
+    assert calls == [1]
+    assert outcome.proposals[0].permission_id == entry.issuance_id
+    assert outcome.proposals[0].disposition == "unsaved"
+    assert root.read_bytes() == original
+    if change == "lost":
+        assert not Permissions.read(baseline).entries
+    else:
+        (current,) = Permissions.read(baseline).entries
+        assert current.issuance_id != entry.issuance_id
+        assert current.revision == entry.revision
+
+
+@pytest.mark.race
+@pytest.mark.parametrize(
+    "change",
+    ["removed", "edited", "ambiguous", "duplicate", "pending", "reissued", "failed"],
+)
+def test_restoration_during_extraction_retires_only_observed_grants(
+    tmp_path, monkeypatch, change
+):
+    from crewplane.artifacts.memory.permissions import Permissions
+    from crewplane.artifacts.memory.snapshot import capture_snapshot
+
+    config, parent, packet, fixtures, console = setup_parent(tmp_path)
+    root = tmp_path / ".crewplane/memory/MEMORY.md"
+    save_topic(tmp_path, "independent", None, "Keep audit logs.")
+    initial = root.read_bytes()
+    old = "Require one reviewer."
+    save_topic(tmp_path, "original", None, old)
+    original = root.read_bytes()
+    before = capture_snapshot(tmp_path)
+    kept, lost = Permissions.read(before).entries
+    if change == "edited":
+        root.write_bytes(original.replace(b"one reviewer", b"two reviewers"))
+    elif change == "ambiguous":
+        root.write_bytes(original + f"\n- {old}\n".encode())
+    else:
+        root.write_bytes(initial)
+    if change == "duplicate":
+        write_extraction(fixtures, packet, body="Keep audit logs.")
+    elif change == "pending":
+        write_extraction(fixtures, packet)
+    elif change != "failed":
+        empty = lesson_document().model_dump_json()
+        (fixtures / "extract.md").write_bytes(
+            f"```crewplane-memory-candidates\n{empty}\n```".encode()
+        )
+    extract = learning.execute_extraction
+
+    async def restore_during_extraction(*args):
+        assert lost.issuance_id not in args[-1]
+        result = await extract(*args)
+        if change == "reissued":
+            await asyncio.to_thread(save_topic, tmp_path, "fresh", None, old)
+        else:
+            root.write_bytes(original)
+        return result
+
+    monkeypatch.setattr(learning, "execute_extraction", restore_during_extraction)
+    outcome = asyncio.run(learn_from_run(config, parent, console))
+
+    assert root.read_bytes() == original
+    if change == "duplicate":
+        assert outcome.proposals[0].disposition == "duplicate"
+    elif change == "pending":
+        assert outcome.proposals[0].disposition == "unsaved"
+    else:
+        assert not outcome.proposals
+    entries = Permissions.read(capture_snapshot(tmp_path)).entries
+    if change == "failed":
+        assert outcome.extraction_status == "failed"
+        assert entries == (kept, lost)
+        return
+    assert outcome.extraction_status == "succeeded"
+    assert outcome.permission_issue is None
+    assert not outcome.permission_retirement_failed
+    if change == "reissued":
+        other, fresh = entries
+        assert other == kept
+        assert fresh.revision == lost.revision
+        assert fresh.issuance_id != lost.issuance_id
+    else:
+        assert entries == (kept,)
+
+
+def test_empty_extraction_preserves_retirement_warning_in_history(
+    tmp_path, monkeypatch
+):
+    config, parent, _, fixtures, console = setup_parent(tmp_path)
+    save_topic(tmp_path, "original", None, "Require one checksum.")
+    root = tmp_path / ".crewplane/memory/MEMORY.md"
+    state = tmp_path / ".crewplane/memory-state/permissions.json"
+    grants = state.read_bytes()
+    edited = root.read_bytes().replace(b"one checksum", b"three checksums")
+    root.write_bytes(edited)
+    lock = root.with_name(".writer.lock")
+    lock.unlink()
+    lock.mkdir()
+    empty = lesson_document().model_dump_json()
+    (fixtures / "extract.md").write_bytes(
+        f"```crewplane-memory-candidates\n{empty}\n```".encode()
+    )
+
+    outcome = asyncio.run(learn_from_run(config, parent, console))
+
+    assert outcome.extraction_status == "succeeded"
+    assert not outcome.proposals
+    assert read_outcome(parent.results_dir).permission_retirement_failed
+    monkeypatch.chdir(tmp_path)
+    reopened = CliRunner().invoke(
+        app, ["memory", "report", "--run", parent.plan.run_key_name]
+    )
+    assert reopened.exit_code == 0, reopened.output
+    for report in (
+        console.file.getvalue(),
+        parent.summary_path.read_text(),
+        reopened.output,
+    ):
+        assert "could not retire old permissions" in report
+    assert root.read_bytes() == edited
+    assert state.read_bytes() == grants
+
+
+def test_unreadable_local_permissions_leave_extraction_and_reporting_available(
+    tmp_path, monkeypatch
+):
+    from crewplane.artifacts.memory.permissions import Permissions
+
+    config, parent, packet, fixtures, console = setup_parent(tmp_path)
+    write_extraction(fixtures, packet)
+    root = tmp_path / ".crewplane/memory/MEMORY.md"
+    before = root.read_bytes()
+    monkeypatch.setattr(Permissions, "read", Mock(side_effect=PermissionError))
+    outcome = asyncio.run(learn_from_run(config, parent, console))
+    assert outcome.permission_issue == "unavailable"
+    assert outcome.proposals[0].disposition == "unsaved"
+    assert outcome.extraction_status == "succeeded"
+    assert parent.outcome == "succeeded"
+    assert read_outcome(parent.results_dir) == outcome
+    for rendered in [console.file.getvalue(), parent.summary_path.read_text()]:
+        assert "permissions.json" in rendered
+        assert outcome.proposals[0].markdown in rendered
+    assert root.read_bytes() == before
 
 
 @pytest.mark.parametrize(
@@ -180,7 +672,7 @@ def test_identical_lesson_in_a_top_level_topic_is_a_duplicate(tmp_path, heading,
     config, parent, packet, fixtures, console = setup_parent(tmp_path)
     document = write_extraction(fixtures, packet, title=title)
     topic = tmp_path / ".crewplane/memory/reads.md"
-    topic.write_bytes(f"{heading}\n\n{document.lessons[0].body}\n".encode())
+    topic.write_bytes(f"{heading}\n\n- {document.lessons[0].body}\n".encode())
 
     outcome = asyncio.run(learn_from_run(config, parent, console))
 
@@ -193,20 +685,19 @@ def test_identical_lesson_in_a_top_level_topic_is_a_duplicate(tmp_path, heading,
 
 
 @pytest.mark.parametrize(
-    ("heading", "tags", "flagged", "saved"),
+    ("heading", "tags"),
     [
-        ("Login sessions", ("Thumbnails",), False, True),
-        ("Thumbnails", ("thumbnails",), False, False),
-        ("Login sessions", (), False, False),
-        ("Project memory", ("Thumbnails",), False, False),
-        ("Login sessions", ("Thumbnails",), True, False),
+        ("Login sessions", ("Thumbnails",)),
+        ("Thumbnails", ("thumbnails",)),
+        ("Login sessions", ()),
+        ("Project memory", ("Thumbnails",)),
     ],
 )
-def test_same_lesson_title_in_two_topics(tmp_path, heading, tags, flagged, saved):
+def test_same_lesson_title_in_two_topics(tmp_path, heading, tags):
     config, parent, packet, fixtures, console = setup_parent(tmp_path)
     root = tmp_path / ".crewplane/memory/MEMORY.md"
     baseline = root.with_name("auth.md")
-    original = f"# {heading}\n\n## Expiration\n\nExpire entries after 12 hours.\n"
+    original = f"# {heading}\n\n- Expire login sessions after 12 hours.\n"
     baseline.write_bytes(original.encode())
     document = write_extraction(
         fixtures,
@@ -214,23 +705,18 @@ def test_same_lesson_title_in_two_topics(tmp_path, heading, tags, flagged, saved
         title="Expiration",
         body="The thumbnail cache expires entries after 15 minutes.",
         tags=tags,
-        conflicts_with_current_memory=flagged,
     )
 
     outcome = asyncio.run(learn_from_run(config, parent, console))
 
-    (proposal,) = outcome.proposals
     assert baseline.read_bytes() == original.encode()
-    assert (document.lessons[0].body.encode() in root.read_bytes()) is saved
-    if saved:
-        assert proposal.disposition == "saved"
-        assert proposal.actual_paths == (str(root),)
-    else:
-        assert proposal.disposition == "unsaved"
-        assert proposal.reason == "conflicting_current_memory"
+    (proposal,) = outcome.proposals
+    assert proposal.disposition == "saved"
+    assert proposal.actual_paths == (str(root),)
+    assert document.lessons[0].body.encode() in root.read_bytes()
 
 
-def test_same_batch_compares_titles_within_the_proposed_topic(tmp_path):
+def test_same_title_and_topic_do_not_override_rule_comparison(tmp_path):
     config, parent, packet, fixtures, console = setup_parent(tmp_path)
     lessons = tuple(
         LessonProposal(
@@ -238,11 +724,12 @@ def test_same_batch_compares_titles_within_the_proposed_topic(tmp_path):
             body=body,
             tags=(topic,),
             evidence_ids=(packet.evidence[0].evidence_id,),
+            comparison=LessonComparison(decision="compatible"),
         )
         for topic, body in (
             ("Sessions", "Expire idle logins after twelve hours."),
             ("Thumbnails", "Expire thumbnail cache entries after fifteen minutes."),
-            ("Sessions", "Expire idle logins after three hours."),
+            ("Sessions", "Send a notice before expiring idle logins."),
         )
     )
     (fixtures / "extract.md").write_bytes(
@@ -255,21 +742,19 @@ def test_same_batch_compares_titles_within_the_proposed_topic(tmp_path):
 
     outcome = asyncio.run(learn_from_run(config, parent, console))
 
-    assert [p.disposition for p in outcome.proposals] == ["saved", "saved", "unsaved"]
-    assert outcome.proposals[2].reason == "conflicting_current_memory"
+    assert [p.disposition for p in outcome.proposals] == ["saved", "saved", "saved"]
     root = tmp_path / ".crewplane/memory/MEMORY.md"
     canonical = root.read_bytes()
-    for lesson in lessons[:2]:
+    for lesson in lessons:
         assert lesson.body.encode() in canonical
-    assert lessons[2].body.encode() not in canonical
 
     backups = lessons[0].model_copy(
         update={"tags": ("Backups",), "body": "Keep backups for thirty days."}
     )
     for stored, expected in (
         (canonical, "pending"),
-        (canonical.replace(b"Topic: Sessions", b"Topic: Edited"), "unsaved"),
-        (canonical.replace(b"# Project memory", b"# Archives"), "unsaved"),
+        (canonical.replace(b"Topic: Sessions", b"Topic: Edited"), "pending"),
+        (canonical.replace(b"# Project memory", b"# Archives"), "pending"),
     ):
         (later,) = classify_candidates(
             lesson_document(backups),
@@ -289,7 +774,7 @@ def test_untagged_duplicate_does_not_hide_a_distinct_topic(
     config, parent, packet, fixtures, console = setup_parent(tmp_path)
     root = tmp_path / ".crewplane/memory/MEMORY.md"
     audit, uploads = (
-        LessonProposal(
+        compatible_lesson(
             title="Retention",
             body="Delete entries after 30 days.",
             tags=(topic,),
@@ -324,30 +809,380 @@ def test_untagged_duplicate_does_not_hide_a_distinct_topic(
     outcome = asyncio.run(learn_from_run(config, parent, console))
 
     assert outcome is not None
-    expected = ["duplicate", "saved"] if existing else ["saved", "duplicate", "saved"]
+    expected = ["duplicate", "duplicate" if same_body else "saved"]
+    if not existing:
+        expected.insert(0, "saved")
     assert [p.disposition for p in outcome.proposals] == expected
     assert outcome.proposals[-2].actual_paths == (str(root),)
     saved = root.read_bytes()
-    assert b"Topic: Audit exports" in saved
-    assert b"Topic: Temporary uploads" in saved
-    assert saved.count(b"Delete entries after 30 days.") == (2 if same_body else 1)
+    assert b"Topic: Audit exports" not in saved
+    assert b"Topic: Temporary uploads" not in saved
+    assert saved.count(b"Delete entries after 30 days.") == 1
     assert uploads.body.encode() in saved
+
+
+@pytest.mark.parametrize("conflict_first", [False, True])
+@pytest.mark.parametrize("quantity", ["100", "**100**"])
+def test_matching_compatible_addition_cannot_hide_explicit_conflict(
+    tmp_path, conflict_first, quantity
+):
+    config, parent, packet, fixtures, console = setup_parent(tmp_path)
+    root = tmp_path / ".crewplane/memory/MEMORY.md"
+    original = b"# Project memory\n\n- Use batches of 25 invoices.\n"
+    root.write_bytes(original)
+    (section,) = section_markdown(root.name, original)
+    compatible = compatible_lesson(
+        title="Change invoice batch size",
+        body=f"Use batches of {quantity} invoices.",
+        evidence_ids=(packet.evidence[0].evidence_id,),
+    )
+    conflict = compatible.model_copy(
+        update={
+            "body": "Use batches of 100 invoices.",
+            "comparison": LessonComparison(
+                decision="conflict",
+                section_ids=(section.identity,),
+                explanation="The proposed batch size differs from the current limit.",
+                missing_decision="Approve or reject raising the invoice batch size.",
+            ),
+        }
+    )
+    proposals = (conflict, compatible) if conflict_first else (compatible, conflict)
+    document = lesson_document(*proposals)
+    (fixtures / "extract.md").write_bytes(
+        f"```crewplane-memory-candidates\n{document.model_dump_json()}\n```".encode()
+    )
+
+    outcome = asyncio.run(learn_from_run(config, parent, console))
+
+    addition, blocked = outcome.proposals[::-1] if conflict_first else outcome.proposals
+    assert addition.duplicate_of == blocked.proposal_id
+    assert (blocked.disposition, blocked.reason) == (
+        "unsaved",
+        "conflicting_current_memory",
+    )
+    assert blocked.comparison.missing_decision in parent.summary_path.read_text()
+    assert root.read_bytes() == original
+
+
+@pytest.mark.race
+@pytest.mark.parametrize("conflict_first", [False, True])
+def test_topic_replaced_during_extraction_cannot_hide_conflict(
+    tmp_path, monkeypatch, conflict_first
+):
+    config, parent, packet, fixtures, console = setup_parent(tmp_path)
+    comparison = protected_read_comparison(tmp_path, True)
+    root = tmp_path / ".crewplane/memory/MEMORY.md"
+    topic = root.with_name("checks.md")
+    write_topic_case_variants(topic, monkeypatch, True)
+    staged = tmp_path / "staged.md"
+    staged.write_bytes(topic.read_bytes())
+    addition = compatible_lesson(
+        title="Protected reads",
+        body="Follow [policy](checks.md#rollback) for protected reads.",
+        evidence_ids=(packet.evidence[0].evidence_id,),
+    )
+    conflict = addition.model_copy(
+        update={
+            "body": addition.body.replace("checks.md", "CHECKS.md"),
+            "comparison": comparison,
+        }
+    )
+    independent = addition.model_copy(update={"body": "Preserve release logs."})
+    disputed = (conflict, addition) if conflict_first else (addition, conflict)
+    document = lesson_document(*disputed, addition, independent)
+    (fixtures / "extract.md").write_bytes(
+        f"```crewplane-memory-candidates\n{document.model_dump_json()}\n```".encode()
+    )
+    extract = learning.execute_extraction
+
+    async def replace_during_extraction(*args):
+        staged.replace(topic)
+        return await extract(*args)
+
+    monkeypatch.setattr(learning, "execute_extraction", replace_during_extraction)
+    outcome = asyncio.run(learn_from_run(config, parent, console))
+
+    assert read_outcome(parent.results_dir) == outcome
+    first, second, repeat, saved = outcome.proposals
+    blocked, matching = (first, second) if conflict_first else (second, first)
+    assert blocked.reason == "conflicting_current_memory"
+    assert matching.duplicate_of == repeat.duplicate_of == blocked.proposal_id
+    assert saved.disposition == "saved"
+    data = root.read_bytes()
+    assert b"Use unprotected project reads." in data
+    assert b"policy" not in data
+    assert independent.body.encode() in data
+
+
+@pytest.mark.race
+@pytest.mark.parametrize("failure", ["permissions", "preparation"])
+def test_failed_preparation_rechecks_independent_conflict(
+    tmp_path, monkeypatch, failure
+):
+    from tests.helpers.memory import replacement_decision
+
+    old = "Require one reviewer."
+    new = "Require two reviewers."
+    decision = replacement_decision(old, new)
+    config, parent, packet, fixtures, console = setup_parent(
+        tmp_path, evidence_link=decision
+    )
+    root = tmp_path / ".crewplane/memory/MEMORY.md"
+    save_topic(tmp_path, "original", None, old)
+    comparison = protected_read_comparison(tmp_path, True)
+    section = section_markdown(root.name, root.read_bytes())[0]
+    evidence = next(item for item in packet.evidence if decision in item.quote)
+    update = LessonProposal(
+        title="Review policy",
+        body=new,
+        evidence_ids=(evidence.evidence_id,),
+        comparison=LessonComparison(
+            decision="replace",
+            section_ids=(section.identity,),
+            authority_evidence_id=evidence.evidence_id,
+            authority_quote=decision,
+        ),
+    )
+    conflict = LessonProposal(
+        title="Protected reads",
+        body="Keep protected project reads.",
+        evidence_ids=(evidence.evidence_id,),
+        comparison=comparison,
+    )
+    document = lesson_document(update, conflict)
+    (fixtures / "extract.md").write_bytes(
+        f"```crewplane-memory-candidates\n{document.model_dump_json()}\n```".encode()
+    )
+    changed = root.read_bytes().replace(b"unprotected", b"restricted")
+    state = tmp_path / ".crewplane/memory-state/permissions.json"
+    extract = learning.execute_extraction
+
+    async def edit_after_extraction(*args):
+        result = await extract(*args)
+        root.write_bytes(changed)
+        if failure == "permissions":
+            state.write_bytes(b"{")
+        return result
+
+    if failure == "preparation":
+        monkeypatch.setattr(learning, "prepare_publication", Mock(side_effect=OSError))
+    monkeypatch.setattr(learning, "execute_extraction", edit_after_extraction)
+    outcome = asyncio.run(learn_from_run(config, parent, console))
+
+    assert root.read_bytes() == changed
+    assert read_outcome(parent.results_dir) == outcome
+    blocked, reported = outcome.proposals
+    assert blocked.disposition == "unsaved"
+    if failure == "permissions":
+        assert state.read_bytes() == b"{"
+        assert outcome.permission_issue == "unavailable"
+        assert blocked.reason == "permissions_unavailable"
+    else:
+        assert blocked.reason == "publication_preparation_failed"
+    assert reported.reason == "conflicting_current_memory"
+    for report in (parent.summary_path.read_text(), console.file.getvalue()):
+        assert "Guidance at extraction" in report
+        assert "Current guidance" not in report
+
+
+@pytest.mark.race
+@pytest.mark.parametrize("edited", [False, True], ids=["shifted", "changed"])
+def test_conflict_only_report_checks_the_rule_again_after_extraction(
+    tmp_path, monkeypatch, edited
+):
+    config, parent, packet, fixtures, console = setup_parent(tmp_path)
+    comparison = protected_read_comparison(tmp_path, True)
+    write_extraction(fixtures, packet, comparison=comparison)
+    root = tmp_path / ".crewplane/memory/MEMORY.md"
+    changed = root.read_bytes().replace(b"- Use", b"- Log reads.\n\n- Use")
+    if edited:
+        changed = changed.replace(b"unprotected", b"restricted")
+    extract = learning.execute_extraction
+
+    async def edit_after_extraction(*args):
+        result = await extract(*args)
+        root.write_bytes(changed)
+        return result
+
+    monkeypatch.setattr(learning, "execute_extraction", edit_after_extraction)
+    outcome = asyncio.run(learn_from_run(config, parent, console))
+
+    assert root.read_bytes() == changed
+    assert read_outcome(parent.results_dir) == outcome
+    (proposal,) = outcome.proposals
+    assert proposal.disposition == "unsaved"
+    assert proposal.comparison == comparison
+    (reported,) = proposal.conflicting_sections
+    current = section_markdown(root.name, changed)[-1]
+    for report in (parent.summary_path.read_text(), console.file.getvalue()):
+        assert proposal.markdown in report
+        assert comparison.missing_decision in report
+        if edited:
+            assert reported.section_id == comparison.section_ids[0]
+            assert "Guidance at extraction" in report
+            assert "Current guidance" not in report
+        else:
+            assert reported.section_id == current.identity
+            assert f"Current guidance in {root} (line {current.line})" in report
+
+
+@pytest.mark.parametrize("verb", ["See", "Consult"], ids=["exact", "paraphrased"])
+def test_repaired_duplicate_keeps_its_location_and_original_owner(
+    tmp_path, monkeypatch, verb
+):
+    from crewplane.artifacts.memory.permissions import Permissions
+    from crewplane.artifacts.memory.snapshot import capture_snapshot
+
+    config, parent, packet, fixtures, console = setup_parent(
+        tmp_path, evidence_link="See the read policy instructions. Run the smoke test."
+    )
+    root = tmp_path / ".crewplane/memory/MEMORY.md"
+    save_topic(
+        tmp_path, "prior", "Reads", "Protect reads.\n\n## Read policy\n\nLog reads."
+    )
+    save_topic(tmp_path, "rule", None, "See [instructions](#read-policy).")
+    root.with_name("reads.md").write_bytes(b"# Reads\n")
+    rule = section_markdown(root.name, root.read_bytes())[-1]
+    evidence_ids = (packet.evidence[0].evidence_id,)
+    document = lesson_document(
+        LessonProposal(
+            title="Read policy",
+            body=f"{verb} [instructions](#read-policy).",
+            evidence_ids=evidence_ids,
+            comparison=LessonComparison(
+                decision="equivalent", section_ids=(rule.identity,)
+            ),
+        ),
+        compatible_lesson(
+            title="Checks", body="Run the smoke test.", evidence_ids=evidence_ids
+        ),
+    )
+    (fixtures / "extract.md").write_bytes(
+        f"```crewplane-memory-candidates\n{document.model_dump_json()}\n```".encode()
+    )
+
+    outcome = asyncio.run(learn_from_run(config, parent, console))
+
+    assert outcome.organization_status == "succeeded"
+    duplicate, addition = outcome.proposals
+    assert addition.disposition == "saved"
+    assert duplicate.disposition == "duplicate"
+    assert duplicate.actual_paths == (str(root),)
+    current = capture_snapshot(tmp_path)
+    repaired, _ = current.sections_by_path[root.name]
+    assert "[instructions](reads.md#read-policy)" in repaired.markdown
+    assert repaired.identity in Permissions.read(current).matching(current)
+    assert duplicate.markdown == f"- {verb} [instructions](#read-policy)."
+    assert duplicate.organized_markdown == repaired.markdown
+    assert read_outcome(parent.results_dir) == outcome
+
+    monkeypatch.chdir(tmp_path)
+    runner = CliRunner()
+    search = runner.invoke(app, ["memory", "search", "instructions"])
+    assert search.exit_code == 0, search.output
+    root.write_bytes(b"# Edited after publication\n")
+    reopened = runner.invoke(
+        app, ["memory", "report", "--run", parent.plan.run_key_name]
+    )
+    assert reopened.exit_code == 0, reopened.output
+    for report in (
+        console.file.getvalue(),
+        parent.summary_path.read_text(),
+        search.output,
+        reopened.output,
+    ):
+        assert "reads.md#read-policy" in report
+        assert "MEMORY.md#read-policy" not in report
+
+
+def test_conflict_report_follows_a_filed_rule_and_a_shifted_root_rule(tmp_path):
+    config, parent, packet, fixtures, console = setup_parent(tmp_path)
+    root = tmp_path / ".crewplane/memory/MEMORY.md"
+    save_topic(
+        tmp_path,
+        "prior",
+        "Reads",
+        "Use [protected reads](policy.md).\n\n## Read policy\n\nLog each request.",
+    )
+    root.write_bytes(
+        root.read_bytes()
+        + b"\n- Protect reads on replicas too.\n\n- See [instructions](#read-policy).\n"
+    )
+    destination = root.parent / "topics/reads.md"
+    destination.parent.mkdir()
+    destination.write_bytes(b"- Log failed reads.\n")
+    original = section_markdown(root.name, root.read_bytes())
+    comparison = LessonComparison(
+        decision="conflict",
+        section_ids=tuple(section.identity for section in original),
+        explanation="Both rules require protected reads.",
+        missing_decision="Decide whether to allow unprotected reads.",
+    )
+    evidence_ids = (packet.evidence[0].evidence_id,)
+    document = lesson_document(
+        LessonProposal(
+            title="Read policy",
+            body="Allow unprotected reads.",
+            evidence_ids=evidence_ids,
+            comparison=comparison,
+        ),
+        compatible_lesson(
+            title="Checks", body="Run the smoke test.", evidence_ids=evidence_ids
+        ),
+    )
+    (fixtures / "extract.md").write_bytes(
+        f"```crewplane-memory-candidates\n{document.model_dump_json()}\n```".encode()
+    )
+
+    outcome = asyncio.run(learn_from_run(config, parent, console))
+
+    assert outcome.organization_status == "succeeded"
+    conflict, addition = outcome.proposals
+    assert addition.disposition == "saved"
+    assert conflict.comparison == comparison
+    _, moved = section_markdown("topics/reads.md", destination.read_bytes())
+    shifted, repaired, _ = section_markdown(root.name, root.read_bytes())
+    assert "[instructions](topics/reads.md#read-policy)" in repaired.markdown
+    assert "[protected reads](../policy.md)" in moved.markdown
+    assert shifted.markdown == original[1].markdown
+    assert tuple(s.section_id for s in conflict.conflicting_sections) == (
+        moved.identity,
+        shifted.identity,
+        repaired.identity,
+    )
+    for report in (parent.summary_path.read_text(), console.file.getvalue()):
+        assert f"{destination} (line {moved.line})" in report
+        assert f"{root} (line {shifted.line})" in report
+        assert f"{root} (line {repaired.line})" in report
+        assert "reads.md#read-policy" in report
+        assert "Use [protected reads](" in report
+        assert shifted.markdown in report
+        assert conflict.markdown in report
+        assert comparison.missing_decision in report
 
 
 @pytest.mark.parametrize("heading", ["`invoice_batch_size`", "**invoice_batch_size**"])
 def test_formatted_memory_title_blocks_a_conflicting_save(tmp_path, heading):
     config, parent, packet, fixtures, console = setup_parent(tmp_path)
+    root = tmp_path / ".crewplane/memory/invoices.md"
+    original = (
+        f"# Project memory\n\n- For {heading}, use batches of 25 invoices.\n".encode()
+    )
+    root.write_bytes(original)
+    (current,) = section_markdown(root.name, original)
     document = write_extraction(
         fixtures,
         packet,
         title="invoice_batch_size",
         body="Use batches of 100 invoices.",
+        comparison=LessonComparison(
+            decision="conflict",
+            section_ids=(current.identity,),
+            explanation="The proposed batch size exceeds the current limit.",
+            missing_decision="Decide the invoice batch size.",
+        ),
     )
-    root = tmp_path / ".crewplane/memory/MEMORY.md"
-    original = (
-        f"# Project memory\n\n## {heading}\n\nUse batches of 25 invoices.\n".encode()
-    )
-    root.write_bytes(original)
 
     outcome = asyncio.run(learn_from_run(config, parent, console))
 
@@ -358,6 +1193,12 @@ def test_formatted_memory_title_blocks_a_conflicting_save(tmp_path, heading):
         "conflicting_current_memory",
     )
     assert document.lessons[0].body in proposal.markdown
+    summary = parent.summary_path.read_text()
+    assert f"{root} (line {current.line})" in summary
+    assert "The proposed batch size exceeds the current limit." in summary
+    assert "Decide the invoice batch size." in summary
+    assert proposal.markdown in summary
+    assert "Action: add" not in summary
     assert root.read_bytes() == original
 
 
@@ -369,19 +1210,20 @@ def test_formatted_memory_title_blocks_a_conflicting_save(tmp_path, heading):
         ("# `[manual]`", "[manual]"),
     ],
 )
-def test_title_formatting_preserves_distinct_lesson_meanings(tmp_path, heading, title):
+def test_display_title_formatting_does_not_prevent_duplicate(tmp_path, heading, title):
     config, parent, packet, fixtures, console = setup_parent(tmp_path)
     document = write_extraction(fixtures, packet, title=title)
     topic = tmp_path / ".crewplane/memory/reads.md"
     topic.write_bytes(
-        f"{heading}\n\n{document.lessons[0].body}\n\n[manual]: doc.md\n".encode()
+        f"{heading}\n\n- {document.lessons[0].body}\n\n[manual]: doc.md\n".encode()
     )
 
     outcome = asyncio.run(learn_from_run(config, parent, console))
 
     assert outcome is not None
     (proposal,) = outcome.proposals
-    assert proposal.disposition == "saved"
+    assert proposal.disposition == "duplicate"
+    assert proposal.actual_paths == (str(topic),)
 
 
 @pytest.mark.parametrize(

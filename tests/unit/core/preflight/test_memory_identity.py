@@ -3,8 +3,8 @@ from pathlib import Path
 
 import pytest
 
-from crewplane.core.memory.candidates import LessonProposal
 from crewplane.core.preflight.models import PreflightExecutionPlan
+from tests.helpers.memory import compatible_lesson
 from tests.helpers.project_memory import (
     compile_memory_workflow,
     markdown_memory,
@@ -22,7 +22,10 @@ def test_edits_and_removals_change_new_plans_and_preserve_frozen_text(tmp_path):
             tmp_path,
             workflow,
             markdown_memory(
-                *(LessonProposal(title="Protected reads", body=body) for body in bodies)
+                *(
+                    compatible_lesson(title="Protected reads", body=body)
+                    for body in bodies
+                )
             ),
         )
 
@@ -40,7 +43,7 @@ def test_edits_and_removals_change_new_plans_and_preserve_frozen_text(tmp_path):
 
 def test_learning_policy_and_cache_diagnostics_do_not_change_parent_identity(tmp_path):
     memory = markdown_memory(
-        LessonProposal(title="Protected reads", body="Use verified bytes.")
+        compatible_lesson(title="Protected reads", body="Use verified bytes.")
     )
     workflow = memory_workflow("protected reads")
     config = memory_config()
@@ -83,7 +86,7 @@ def test_plan_rejects_tampered_frozen_selection_contract(
         tmp_path,
         memory_workflow("protected reads"),
         markdown_memory(
-            LessonProposal(title="Protected reads", body="Use verified bytes.")
+            compatible_lesson(title="Protected reads", body="Use verified bytes.")
         ),
     )
     payload = memory_plan(preview, tmp_path).model_dump(mode="json")
@@ -132,7 +135,7 @@ def test_effective_recall_limits_change_identity_and_no_fit_remains_recorded(
 ) -> None:
     config = memory_config()
     snapshot = markdown_memory(
-        LessonProposal(title="Protected reads", body="Use verified bytes.")
+        compatible_lesson(title="Protected reads", body="Use verified bytes.")
     )
     initial = compile_memory_workflow(
         tmp_path, memory_workflow("protected reads"), snapshot, config
@@ -148,14 +151,14 @@ def test_effective_recall_limits_change_identity_and_no_fit_remains_recorded(
 
 
 def test_unrelated_markdown_is_unsigned(tmp_path):
-    original = LessonProposal(title="Protected reads", body="Use verified bytes.")
+    original = compatible_lesson(title="Protected reads", body="Use verified bytes.")
     workflow = memory_workflow("protected reads")
     first = compile_memory_workflow(tmp_path, workflow, markdown_memory(original))
     second = compile_memory_workflow(
         tmp_path,
         workflow,
         markdown_memory(
-            original, LessonProposal(title="Quantum optics", body="Photon.")
+            original, compatible_lesson(title="Quantum optics", body="Photon.")
         ),
     )
     assert (
@@ -170,7 +173,7 @@ def test_extractor_adapter_registration_remains_part_of_parent_identity(
 ) -> None:
     config = memory_config()
     snapshot = markdown_memory(
-        LessonProposal(title="Protected reads", body="Use verified bytes.")
+        compatible_lesson(title="Protected reads", body="Use verified bytes.")
     )
     task = memory_workflow("protected reads")
     initial = compile_memory_workflow(tmp_path, task, snapshot, config)
@@ -183,7 +186,7 @@ def test_equivalent_effective_memory_defaults_have_the_same_identity(
     tmp_path: Path,
 ) -> None:
     snapshot = markdown_memory(
-        LessonProposal(title="Protected reads", body="Use verified bytes.")
+        compatible_lesson(title="Protected reads", body="Use verified bytes.")
     )
     inherited = memory_workflow("protected reads")
     explicit = inherited.model_copy(deep=True)

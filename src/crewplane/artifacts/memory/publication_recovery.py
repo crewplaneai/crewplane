@@ -9,17 +9,19 @@ from crewplane.core.memory.models import digest_payload
 from crewplane.core.memory.project import MEMORY_FILE, MEMORY_ROOT, canonical_markdown
 from crewplane.core.memory.sections import MarkdownSection
 
+from .publication_append_evidence import same_lesson_evidence
 from .publication_append_evidence import (
     verified_append_lessons as _verified_append_lessons,
 )
 from .publication_journal import Operation, WriteJournal
 from .publication_locations import (
-    DuplicateLocations,
+    PublicationLocations,
     PublicationSources,
-    duplicate_paths,
+    PublicationView,
     publication_sources,
+    report_paths,
 )
-from .snapshot import SourceFile, SourceSnapshot
+from .snapshot import SourceFile
 
 
 def finish_pending(
@@ -45,6 +47,9 @@ def finish_pending(
                     "disposition": state,
                     "reason": reason,
                     "actual_paths": actual_paths,
+                    "last_confirmed_paths": actual_paths
+                    if state == "saved"
+                    else proposal.last_confirmed_paths,
                 }
             )
         proposals.append(proposal)
@@ -69,7 +74,15 @@ def record_save_observation(
     else:
         disposition, reason = "save_unconfirmed", "inspect_before_copying"
     return proposal.model_copy(
-        update={"disposition": disposition, "reason": reason, "actual_paths": locations}
+        update={
+            "disposition": disposition,
+            "reason": reason,
+            "actual_paths": locations,
+            "last_confirmed_paths": locations
+            or proposal.last_confirmed_paths
+            or proposal.actual_paths
+            or ((proposal.intended_path,) if append_observed else ()),
+        }
     )
 
 
@@ -106,7 +119,7 @@ def _reconcile_renamed_append(
 ) -> LearningOutcome:
     memory_root = sources.memory_root
     renamed = memory_root / path
-    paths = duplicate_paths(outcome, memory_root) | {append.path, path}
+    paths = report_paths(outcome, memory_root) | {append.path, path}
     sections = sources.sections_at(paths)
     verified = _verified_append_lessons(
         outcome,
@@ -115,8 +128,12 @@ def _reconcile_renamed_append(
         sources.files[path],
     )
     updated = _record_append_locations(outcome, append, renamed, verified)
-    return DuplicateLocations(
-        memory_root, sections, (append.path, path), aliases=sources.aliases
+    return PublicationLocations(
+        memory_root,
+        sections,
+        {append.path: path},
+        aliases=sources.aliases,
+        resolve_alias=sources.resolve_alias,
     ).verify_outcome(updated)
 
 
@@ -158,7 +175,7 @@ def _reconcile_current_append(
     confirmed_path: str | None,
 ) -> LearningOutcome:
     memory_root = sources.memory_root
-    paths = duplicate_paths(outcome, memory_root)
+    paths = report_paths(outcome, memory_root)
     current_path = sources.current_path(append.path)
     observed = append.observed or any(
         proposal.disposition == "saved" for proposal in outcome.proposals
@@ -182,8 +199,11 @@ def _reconcile_current_append(
         outcome = _record_append_locations(
             outcome, append, memory_root / current_path, verified
         )
-    return DuplicateLocations(
-        memory_root, sections, aliases=sources.aliases
+    return PublicationLocations(
+        memory_root,
+        sections,
+        aliases=sources.aliases,
+        resolve_alias=sources.resolve_alias,
     ).verify_outcome(outcome)
 
 
@@ -191,23 +211,37 @@ def reconcile_append(
     outcome: LearningOutcome,
     project: Path,
     journal: WriteJournal,
-    current: SourceSnapshot | None = None,
+    current: PublicationView | None = None,
 ) -> LearningOutcome:
     """Validate the learning attempt before reconciling its publication evidence.
 
     Use the supplied snapshot or acquire current sources for the journaled
     checkout and memory directory. Raise ValueError for a mismatched journal.
     """
+    if (
+        any(
+            p.operation == "update" and p.disposition == "pending"
+            for p in outcome.proposals
+        )
+        or any(op.stage == "update" for op in journal.operations)
+        or sum(op.stage == "append" for op in journal.operations) > 1
+    ):
+        from .lesson_publication import reconcile_publications
+
+        return reconcile_publications(outcome, project, journal, current)
     outcome, append = _prepare_append_recovery(outcome, journal)
     memory_root = project / MEMORY_ROOT
     paths = tuple(dict.fromkeys(op.path for op in journal.operations))
-    paths += tuple(sorted(duplicate_paths(outcome, memory_root).difference(paths)))
+    paths += tuple(sorted(report_paths(outcome, memory_root).difference(paths)))
     sources = publication_sources(
         project, journal.checkout, journal.directory, paths, current
     )
-    if len(journal.operations) > 1:
-        return _reconcile_organization(outcome, sources, journal)
-    return _reconcile_single_append(outcome, sources, append)
+    recovered = (
+        _reconcile_organization(outcome, sources, journal)
+        if len(journal.operations) > 1
+        else _reconcile_single_append(outcome, sources, append)
+    )
+    return recovered
 
 
 def _prepare_append_recovery(
@@ -313,9 +347,12 @@ def _collect_organization_evidence(
     root_confirmed = (
         final_root is not None and manifest.get(current_root) == final_root.after
     )
-    current_copy = sources.current_path(copied.path)
-    copy_confirmed = manifest.get(current_copy) == copied.after
-    paths = duplicate_paths(outcome, sources.memory_root) | {
+    original_copy = sources.current_path(copied.path)
+    current_copy = sources.operation_path(copied)
+    copy_confirmed = (
+        current_copy == original_copy and manifest.get(current_copy) == copied.after
+    )
+    paths = report_paths(outcome, sources.memory_root) | {
         append.path,
         move.removal.path,
     }
@@ -334,7 +371,12 @@ def _collect_organization_evidence(
         else set()
     )
     copy_content_digests = (
-        {digest_payload(section.content) for section in sections[current_copy]}
+        {
+            digest_payload(section.content)
+            for section in sections[current_copy]
+            if current_copy == original_copy
+            or same_lesson_evidence(original_copy, current_copy, section.content)
+        }
         if not copy_confirmed and copied.copied_lessons
         else set()
     )
@@ -394,18 +436,31 @@ def _organization_locations(
     return tuple(dict.fromkeys(locations))
 
 
+def interrupted_move_reason(sources: PublicationSources, journal: WriteJournal) -> str:
+    """Identify both files even when the move only affects earlier lessons."""
+    paths = (
+        f"{MEMORY_ROOT}/{sources.operation_path(op)}"
+        for stage in ("remove", "copy")
+        for op in journal.operations
+        if op.stage == stage
+    )
+    files = " and ".join(paths) or "the original and destination files"
+    return f"Interrupted move. From the checkout root, inspect {files}."
+
+
 def _reconcile_organization(
     outcome: LearningOutcome, sources: PublicationSources, journal: WriteJournal
 ) -> LearningOutcome:
     move = _move_operations(journal)
     evidence = _collect_organization_evidence(outcome, sources, move)
     memory_root = sources.memory_root
-    duplicates = DuplicateLocations(
+    duplicates = PublicationLocations(
         memory_root,
         evidence.sections,
-        (move.removal.path, move.copy.path),
+        {move.removal.path: move.copy.path},
         move.post_append_operations,
         sources.aliases,
+        resolve_alias=sources.resolve_alias,
     )
     proposals = tuple(
         record_save_observation(
@@ -423,11 +478,7 @@ def _reconcile_organization(
             "organization_status": "succeeded" if evidence.finished else "unconfirmed",
             "organization_reason": ""
             if evidence.finished
-            else (
-                "Interrupted move. From the checkout root, inspect "
-                f"{MEMORY_ROOT}/{sources.current_path(move.removal.path)} "
-                f"and {MEMORY_ROOT}/{evidence.copy_path}."
-            ),
+            else interrupted_move_reason(sources, journal),
         }
     )
     return duplicates.verify_outcome(updated)
