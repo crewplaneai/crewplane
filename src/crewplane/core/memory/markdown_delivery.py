@@ -136,6 +136,17 @@ def inline_evidence_links(
     return _apply_evidence_edits(normalized, edits, resolve, remaining)
 
 
+def token_content_with_links(token: Token, resolve: Callable[[str], str]) -> str:
+    """Resolve HTML and CSS destinations without remapping token source lines."""
+    if token.type not in {"html_inline", "html_block"}:
+        return token.content
+    result = _Delivery(MAX_EXPANDED_SECTION_BYTES, resolve)
+    result.apply_edits(
+        token.content, html_evidence_edits(token.content, resolve, verify_styles=True)
+    )
+    return result.finish()[1]
+
+
 def normalize_html_evidence(text: str, resolve: Callable[[str], str]) -> str:
     normalized = _normalize_markdown(text)
     edits = _document_evidence_edits(normalized, {}, resolve, html_only=True)
@@ -180,7 +191,16 @@ def _document_evidence_edits(
             continue
         first, last = token.map
         if token.type == "definition" and not html_only:
-            if token.level:
+            # A definition on its own continuation lines can be removed after
+            # inlining. A list or quote marker on those lines must survive.
+            bullet_continuation = (
+                token.level == 2
+                and lines[first].lstrip(" \t").startswith("[")
+                and all(
+                    line.startswith(("  ", "\t", " \t")) for line in lines[first:last]
+                )
+            )
+            if token.level and not bullet_continuation:
                 raise ValueError("A nested definition shares its container markup.")
             document_edits.append((offsets[first], offsets[last], None))
         elif token.type in {"inline", "html_block"}:
@@ -399,5 +419,7 @@ def evidence_destination(source: str, destination: str, relative_to: str = "") -
         return destination
     path_and_query, hash_mark, fragment = destination.partition("#")
     path, query_mark, query = path_and_query.partition("?")
-    relative = relative_uri_path(resolve_uri_path(source, path), relative_to)
-    return relative + query_mark + query + hash_mark + fragment
+    resolved = resolve_uri_path(source, path)
+    if relative_to or not source.startswith("/"):
+        resolved = relative_uri_path(resolved, relative_to)
+    return resolved + query_mark + query + hash_mark + fragment

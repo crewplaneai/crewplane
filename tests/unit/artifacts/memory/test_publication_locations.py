@@ -4,7 +4,7 @@ from unittest.mock import patch
 from crewplane.artifacts.memory import publication_locations
 from crewplane.artifacts.memory.publication_journal import Operation
 from crewplane.artifacts.memory.publication_locations import (
-    DuplicateLocations,
+    PublicationLocations,
     publication_sources,
 )
 from crewplane.artifacts.memory.snapshot import SourceFile, SourceSnapshot
@@ -94,7 +94,7 @@ def test_only_eligible_duplicates_lose_an_unverifiable_recorded_path(tmp_path: P
         actual_paths=(str(tmp_path / "outside.md"),),
         disposition="duplicate",
     )
-    verifier = DuplicateLocations(root, {})
+    verifier = PublicationLocations(root, {})
     referred = proposal.model_copy(update={"duplicate_of": "2" * 64})
     pending = proposal.model_copy(update={"disposition": "pending"})
     no_location = proposal.model_copy(update={"actual_paths": ()})

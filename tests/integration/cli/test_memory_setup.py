@@ -568,7 +568,7 @@ def assert_offline_hybrid_recall(case, monkeypatch):
     )
 
     (case.root / MEMORY_ROOT / MEMORY_FILE).write_bytes(
-        b"## Protected reads\n\nPreserve protected read boundaries.\n"
+        b"- Protected reads: Preserve protected read boundaries.\n"
     )
     identity = case.profile.manifest.identity
     environment = ENVIRONMENT.model_copy(

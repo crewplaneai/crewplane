@@ -6,7 +6,7 @@ from crewplane.architecture.contracts.invocation_failures import (
 )
 
 from .evidence import collect_failure_evidence, failure_lines
-from .formatting import fallback_summary, with_condensed_context
+from .formatting import clip_failure_summary, fallback_summary, with_condensed_context
 
 GENERIC_QUOTA_PATTERNS = (
     "usage limit reached",
@@ -28,11 +28,10 @@ def classify_generic_failure(
     quota_patterns: tuple[str, ...] = GENERIC_QUOTA_PATTERNS,
 ) -> InvocationFailureSummary:
     lines = failure_lines(result)
-    evidence, candidate_lines, line_count = collect_failure_evidence(
+    best, candidate_lines, line_count = collect_failure_evidence(
         quota_patterns=quota_patterns,
         lines=lines,
     )
-    if evidence:
-        best = max(evidence, key=lambda item: (item.priority, item.sequence))
-        return with_condensed_context(best.summary, line_count)
+    if best is not None:
+        return with_condensed_context(clip_failure_summary(best.summary), line_count)
     return fallback_summary(candidate_lines)

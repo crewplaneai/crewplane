@@ -6,6 +6,8 @@ Production recall uses lexical retrieval, which met the eight-query checkout wor
 
 Seven current sections supply seven relevant fact–query pairs across eight prompts. The cold corpus contains an outdated v2 batch size and an XML importer procedure. The changed-file phase updates the v2 value from 18 to 12 and removes the importer from the indexed Markdown. A v1-only procedure recommends a conflicting batch size and remains indexed as a distractor. The grader checks the exact delivered assertions, exclusions and qualifications in the changed and warm phases. Two current prompts require abstention. Other prompts exercise identifiers, paths, paraphrases, multiple facts and checkout scope. Learning was disabled. Each condition had a budget of five complete lessons and 8,000 characters. The baseline runs the preserved record-overlap scorer from `876347bedceb` on the same cold and changed facts, qualifications and queries as Markdown retrieval. Warm reuse uses the changed-phase input. [Workload and gates](markdown-comparison.json)
 
+The compact-bullet lexical replay preserves each source fact's subject in its advice. In both changed and warm phases it found all seven relevant candidates, delivered six of seven relevant facts in seven selections, retained their qualifications, and abstained on both irrelevant queries. The timing, token and multi-scorer comparisons below use the archived headed corpus. [Compact recall regression](../../unit/core/memory/test_experiment_diagnostics.py)
+
 | Retrieval | Relevant candidates | Injection precision | Injection recall | Irrelevant prompts with injection | Budget exclusions | Injected tokens |
 | --- | ---: | ---: | ---: | ---: | ---: | ---: |
 | Base commit record overlap | 7/7 | 7/11 | 7/7 | 0/2 | 0 | 1550 |
@@ -49,7 +51,7 @@ Two repetitions of the coding and review tasks used the warm-phase contexts, wit
 
 Lexical, hybrid and bounded reranking matched the overlap reference on both paired gates. Both controls missed line 3 in both reviews and failed both coding trials. Every paired trial made zero tool calls. Token counts include provider-reported cached input. Subscription billing did not expose a per-trial charge. [Responses, usage and grading](markdown-trial-results.json)
 
-The shipped extraction prompt passed eight independent trials. In each repetition it produced one supported, applicable lesson and flagged one conflicting proposal for manual correction. It abstained on the duplicate and unsupported cases. Every proposed lesson referenced the retained evidence, and the grader required no corrections. The two abbreviated extraction probes included with the paired trials produced invalid output. [Extraction cases](extraction-workload.json) · [Shipped-prompt results](extraction-trial-results.json)
+The [nine extraction cases](extraction-workload.json) cover new lessons, duplicates, conflicts, approved replacements and abstentions. The grader checks each proposal’s decision and outcome and verifies that the prompt supplied the cited evidence and section IDs. In the approved replacement case, the new v2 `migrateBatch` limit is 12 items. The grader accepts 24 only as the previous limit in a reduction to 12. Review unusual phrasing manually because the grader uses fixed numeric and wording checks.
 
 ### Reproduce the comparison
 

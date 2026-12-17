@@ -6,7 +6,7 @@ from typing import Literal, Self
 from pydantic import Field, model_validator
 
 from crewplane.architecture.safe_file_reads import read_contained_bytes
-from crewplane.artifacts.atomic import atomic_write_json
+from crewplane.artifacts.atomic import atomic_write_bytes, json_bytes
 from crewplane.core.memory.learning import LearningIdentity
 from crewplane.core.memory.models import Digest, FrozenModel
 
@@ -18,18 +18,22 @@ class Operation(FrozenModel):
     before: Digest | None
     after: Digest
     proposals: tuple[str, ...]
-    stage: Literal["append", "copy", "links", "remove"]
+    stage: Literal["append", "update", "copy", "links", "remove"]
     observed: bool = False
     copied_lessons: dict[Digest, Digest] = Field(default_factory=dict)
+    removed_lessons: dict[Digest, Digest] = Field(default_factory=dict)
     repaired_lessons: dict[Digest, Digest] = Field(default_factory=dict)
+    section_digests: dict[Digest, Digest] = Field(default_factory=dict)
 
     @model_validator(mode="after")
-    def validate_copied_lessons(self) -> Self:
-        if self.copied_lessons and (
-            self.stage != "copy"
-            or not self.copied_lessons.keys() <= set(self.proposals)
-        ):
-            raise ValueError("Copied lessons must belong to the recorded copy.")
+    def validate_lesson_fingerprints(self) -> Self:
+        # A copy can carry lessons saved by earlier runs along with this run's proposals.
+        if self.copied_lessons and self.stage != "copy":
+            raise ValueError("Copied lesson fingerprints require a copy operation.")
+        if self.removed_lessons and self.stage != "remove":
+            raise ValueError("Removed lessons require a remove operation.")
+        if not self.section_digests.keys() <= set(self.proposals):
+            raise ValueError("Section fingerprints must identify published proposals.")
         return self
 
 
@@ -44,9 +48,10 @@ class WriteJournal(FrozenModel):
 
 
 def write_journal(result_dir: Path, journal: WriteJournal) -> None:
-    atomic_write_json(
-        result_dir / JOURNAL, journal.model_dump(mode="json"), ensure_parent=False
-    )
+    payload = json_bytes(journal.model_dump(mode="json"))
+    if len(payload) > REPORT_LIMIT:
+        raise ValueError("Memory write journal exceeds its read limit.")
+    atomic_write_bytes(result_dir / JOURNAL, payload, ensure_parent=False)
 
 
 def read_journal(result_dir: Path) -> WriteJournal:

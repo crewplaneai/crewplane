@@ -47,7 +47,7 @@ def test_invalid_or_nonfailure_json_does_not_become_failure_evidence(line: str) 
     evidence, candidates, count = collect_failure_evidence(
         GENERIC_QUOTA_PATTERNS, [(line, "stdout_json")]
     )
-    assert evidence == []
+    assert evidence is None
     assert candidates == [(line, "stdout_json")]
     assert count == 1
 
@@ -81,10 +81,10 @@ def test_failure_json_preserves_error_message_and_transport_classification(
     evidence, candidates, count = collect_failure_evidence(
         GENERIC_QUOTA_PATTERNS, [(json.dumps(payload), "stderr_json")]
     )
-    assert len(evidence) == 1
-    assert evidence[0].summary.message == message
-    assert evidence[0].summary.kind == "provider_transport_error"
-    assert evidence[0].summary.source == "stderr_json"
+    assert evidence is not None
+    assert evidence.summary.message == message
+    assert evidence.summary.kind == "provider_transport_error"
+    assert evidence.summary.source == "stderr_json"
     assert candidates == []
     assert count == 1
 
@@ -124,9 +124,9 @@ def test_malformed_output_has_specific_failure_classification(
     evidence, _, _ = collect_failure_evidence(
         GENERIC_QUOTA_PATTERNS, [("invalid json output", source)]
     )
-    assert len(evidence) == 1
-    assert evidence[0].summary.kind == "malformed_provider_output"
-    assert evidence[0].summary.phase == "provider_output"
+    assert evidence is not None
+    assert evidence.summary.kind == "malformed_provider_output"
+    assert evidence.summary.phase == "provider_output"
 
 
 @pytest.mark.parametrize(

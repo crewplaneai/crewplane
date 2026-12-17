@@ -117,6 +117,7 @@ def test_validate_portable_path_collisions(
     "relative,mode,allowed",
     [
         ("memory/MEMORY.md", "100644", True),
+        ("memory-state/permissions.json", "100644", False),
         ("memory/topics/retry.md", "100755", True),
         ("memory/linked.md", "120000", False),
         ("memory/notes.tmp.md", "100644", False),

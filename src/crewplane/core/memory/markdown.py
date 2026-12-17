@@ -147,6 +147,18 @@ def markdown_lines(text: str) -> list[str]:
     return re.findall(r"[^\r\n]*(?:\r\n|\r|\n)|[^\r\n]+$", text)
 
 
+def trim_blank_lines(text: str) -> str:
+    """Remove outer blank lines, retaining indentation and hard breaks on content."""
+    whitespace = " \t\r\n"
+    if not text or (text[0] not in whitespace and text[-1] not in whitespace):
+        return text
+    lines = markdown_lines(text)
+    while lines and not lines[-1].strip(whitespace):
+        lines.pop()
+    start = next((i for i, line in enumerate(lines) if line.strip(whitespace)), 0)
+    return "".join(lines[start:]).rstrip("\r\n")
+
+
 def parse_markdown(
     text: str,
     env: dict[str, object] | None = None,
@@ -324,6 +336,13 @@ class _RelativeHTMLLinkGuard(BoundedHTMLParser):
                     self.check_css(normalize_html_url(url.value))
 
 
+def validate_html_targets(
+    blocks: list[Token], supported: Mapping[str, set[str]]
+) -> None:
+    """Reject source-dependent attributes outside the supported HTML target set."""
+    _parse_html_tokens(blocks, _RelativeHTMLLinkGuard(supported))
+
+
 def validate_html_relocation(
     blocks: list[Token], supported: Mapping[str, set[str]], directory_changed: bool
 ) -> None:
@@ -343,33 +362,20 @@ def map_markdown_links(
     replace_link: Callable[[str, str], str],
     reject_unresolved_references: bool = False,
     reference_unchanged: Callable[[str], bool] | None = None,
-    reference_context: dict[str, ReferenceDefinition] | None = None,
     check_css: Callable[[str], None] | None = None,
     mapped_html: Mapping[str, set[str]] | None = None,
     block_structure: list[BlockStructure] | None = None,
 ) -> str:
     """Map verified inline destination prefixes, leaving link titles in place.
 
-    Unmodified source ranges retain their original line delimiters.
-    The replacement callback and optional definition omission can change delimiters.
-
-    Without a reference context, definitions must be accepted by reference_unchanged.
-    With a context, use its definitions during parsing and omit used local definitions.
+    Keep the original line delimiters outside replaced links. Every reference
+    definition needs explicit confirmation that its target remains valid.
     """
     if "[" not in text and "<" not in text:
         return text
-    env: dict[str, object] = (
-        {"references": reference_context.copy()}
-        if reference_context is not None
-        else {}
-    )
-    blocks = parse_markdown(
-        text,
-        env,
-        inline_definitions=reference_context is not None,
-        map_link_destinations=True,
-    )
-    if reference_context is None and any(
+    env: dict[str, object] = {}
+    blocks = parse_markdown(text, env, map_link_destinations=True)
+    if any(
         reference_unchanged is None or not reference_unchanged(ref["href"])
         for ref in reference_definitions(env).values()
     ):
@@ -378,7 +384,7 @@ def map_markdown_links(
     replacements: dict[int, tuple[int, str]] = {}
     html = _RelativeHTMLLinkGuard(mapped_html, check_css=check_css)
     for token in blocks:
-        if block_structure is not None and token.type != "definition":
+        if block_structure is not None:
             block_structure.append(_link_block_structure(token))
         replacement = _token_link_replacement(
             token, lines, html, replace_link, reject_unresolved_references
@@ -387,8 +393,6 @@ def map_markdown_links(
             first_line, last_line, content = replacement
             replacements[first_line] = (last_line, content)
 
-    if reference_context is not None:
-        _omit_used_definitions(blocks, lines)
     return _assemble_link_replacements(lines, replacements)
 
 
@@ -453,21 +457,3 @@ def _assemble_link_replacements(
         cursor = last_line
     chunks.extend(lines[cursor:])
     return "".join(chunks)
-
-
-def _omit_used_definitions(blocks: list[Token], lines: list[str]) -> None:
-    used = {label for token in blocks for label in reference_labels(token)}
-    for token in blocks:
-        if (
-            token.type != "definition"
-            or token.map is None
-            or token.meta["id"] not in used
-        ):
-            continue
-        first, end = token.map
-        prefix = lines[first].partition("[")[0]
-        lines[first:end] = [""] * (end - first)
-        if prefix.strip(" \t>"):  # A definition can share its line with a list marker.
-            lines[first] = prefix + "\n"
-        elif first and end < len(lines) and not (lines[first - 1] + lines[end]).strip():
-            lines[end] = ""

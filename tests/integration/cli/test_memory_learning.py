@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import asyncio
 import json
+import sys
 from pathlib import Path
 from unittest.mock import AsyncMock
 
@@ -23,7 +24,7 @@ from tests.helpers.foreach import (
     workflow_document,
     write_workflow_document,
 )
-from tests.helpers.memory import initialize_memory, lesson_document
+from tests.helpers.memory import compatible_lesson, initialize_memory, lesson_document
 from tests.helpers.platforms import requires_project_memory
 from tests.helpers.project_memory import (
     compile_memory_workflow,
@@ -104,7 +105,7 @@ def prepare_extraction_fixture(
             )
             document = lesson_document(
                 *(
-                    LessonProposal(
+                    compatible_lesson(
                         title=lesson_title,
                         body=lesson_body,
                         tags=tags,
@@ -131,6 +132,134 @@ def prepare_extraction_fixture(
     monkeypatch.setattr(cli.workflow_runner, "execute_workflow_run", run_and_prepare)
 
 
+@pytest.mark.parametrize(
+    "loss",
+    [
+        "history",
+        "permissions",
+        "denied",
+        pytest.param("corrupt", marks=pytest.mark.race),
+    ],
+)
+def test_current_permission_controls_replacement_after_loss(
+    tmp_path, monkeypatch, loss
+):
+    import shutil
+    from unittest.mock import Mock
+
+    from crewplane.artifacts.memory import writer
+    from crewplane.artifacts.memory.reports import read_outcome
+    from crewplane.core.memory.lesson_comparison import LessonComparison
+    from crewplane.core.memory.sections import section_markdown
+    from tests.helpers.memory import replacement_decision
+
+    monkeypatch.chdir(tmp_path)
+    fixtures, config, workflow = learning_project(tmp_path)
+    root = tmp_path / ".crewplane/memory/MEMORY.md"
+    permissions = tmp_path / ".crewplane/memory-state/permissions.json"
+    old = "Require one reviewer for each pull request."
+    new = "Require two reviewers for each pull request."
+    completed = []
+    runner = CliRunner()
+    args = [
+        "run",
+        "--tasks",
+        str(workflow),
+        "--config",
+        str(config),
+        "--no-live",
+        "--force",
+    ]
+
+    def run():
+        before = len(completed)
+        result = runner.invoke(cli.app, args)
+        assert result.exit_code == 0, result.output
+        assert len(completed) == before + 1
+        assert completed[-1].outcome == "succeeded"
+        return read_outcome(completed[-1].results_dir)
+
+    with monkeypatch.context() as patch:
+        prepare_extraction_fixture(patch, fixtures, completed, body=old)
+        assert run().counts()["added_count"] == 1
+    original = root.read_bytes()
+    (section,) = section_markdown(root.name, original)
+    if loss == "permissions":
+        permissions.unlink()
+    elif loss == "history":
+        for directory in ["execution-results", "execution-stages"]:
+            shutil.rmtree(tmp_path / ".crewplane" / directory)
+    elif loss == "corrupt":
+        from crewplane.cli.memory import learning
+
+        extract = learning.execute_extraction
+
+        async def corrupt_during_extraction(*args, **kwargs):
+            result = await extract(*args, **kwargs)
+            permissions.write_bytes(b"{")
+            return result
+
+        monkeypatch.setattr(learning, "execute_extraction", corrupt_during_extraction)
+    else:
+        root.write_bytes(b"# Project memory\n")
+        with monkeypatch.context() as patch:
+            prepare_extraction_fixture(
+                patch, fixtures, completed, body="Keep audit records."
+            )
+            patch.setattr(
+                writer, "publish_operation", Mock(side_effect=PermissionError)
+            )
+            assert run().proposals[0].reason == "permission_denied"
+        root.write_bytes(original)
+
+    decision = replacement_decision(old, new)
+    (fixtures / "memory.md").write_bytes(decision.encode())
+    execute = cli.workflow_runner.execute_workflow_run
+
+    async def replace_lesson(*args, **kwargs):
+        parent = await execute(*args, **kwargs)
+        completed.append(parent)
+        packet = capture_evidence(parent.plan, parent.stages_dir, parent.results_dir)
+        evidence = next(item for item in packet.evidence if decision in item.quote)
+        document = lesson_document(
+            LessonProposal(
+                title="Review policy",
+                body=new,
+                evidence_ids=(evidence.evidence_id,),
+                comparison=LessonComparison(
+                    decision="replace",
+                    section_ids=(section.identity,),
+                    authority_evidence_id=evidence.evidence_id,
+                    authority_quote=decision,
+                ),
+            )
+        )
+        (fixtures / "extract.md").write_bytes(
+            f"```crewplane-memory-candidates\n{document.model_dump_json()}\n```".encode()
+        )
+        return parent
+
+    monkeypatch.setattr(cli.workflow_runner, "execute_workflow_run", replace_lesson)
+    if loss == "history":
+        assert run().counts()["updated_count"] == 1
+        assert root.read_bytes() == original.replace(old.encode(), new.encode())
+        root.write_bytes(original)
+    blocked = run()
+    assert blocked.proposals[0].disposition == "unsaved"
+    assert blocked.proposals[0].markdown == f"- {new}"
+    assert root.read_bytes() == original
+    if loss == "permissions":
+        assert not permissions.exists()
+    if loss == "corrupt":
+        assert permissions.read_bytes() == b"{"
+        assert blocked.permission_issue == "unavailable"
+        assert blocked.proposals[0].reason == "permissions_unavailable"
+        assert (
+            "Inspect .crewplane/memory-state/permissions.json"
+            in Path(blocked.summary_path).read_text()
+        )
+
+
 @pytest.mark.parametrize("nodes", [("memory", "audit"), ("memory", "audit", "standby")])
 def test_short_lesson_citing_long_reports_fits_default_recall(
     tmp_path, monkeypatch, nodes
@@ -150,7 +279,7 @@ def test_short_lesson_citing_long_reports_fits_default_recall(
         )
         (fixtures / f"{node}.md").write_bytes(report.encode())
     runs = []
-    lesson = "Wait for the standby before rotating the ledger."
+    lesson = "Before ledger rotation, wait for the standby."
     prepare_extraction_fixture(
         monkeypatch,
         fixtures,
@@ -174,17 +303,19 @@ def test_short_lesson_citing_long_reports_fits_default_recall(
     assert receipt["saved_count"] == 1
     (proposal,) = receipt["proposals"]
     assert proposal["markdown"] in search.output
-    assert proposal["markdown"] in parent.summary_path.read_text(encoding="utf-8")
-    assert proposal["markdown"].count("Excerpt shortened.") == len(nodes)
+    assert lesson in parent.summary_path.read_text(encoding="utf-8")
+    assert "Excerpt shortened." not in proposal["markdown"]
     assert {item["node_id"] for item in proposal["evidence"]} == set(nodes)
     for item in proposal["evidence"]:
         assert len(item["excerpt"]) == 4096
-        assert f"Verified {item['node_id']} standby." in proposal["markdown"]
-        assert item["evidence_id"] in proposal["markdown"]
-        assert item["source_locator"] in proposal["markdown"]
-        assert item["source_sha256"] in proposal["markdown"]
-        assert all(entry in proposal["markdown"] for entry in item["provenance"])
-    assert all(limit in proposal["markdown"] for limit in proposal["qualifications"])
+        assert f"Verified {item['node_id']} standby." not in proposal["markdown"]
+        assert item["evidence_id"] not in proposal["markdown"]
+        assert item["source_locator"] not in proposal["markdown"]
+        assert item["source_sha256"] not in proposal["markdown"]
+        assert all(entry not in proposal["markdown"] for entry in item["provenance"])
+    assert receipt["proposals"][0][
+        "qualifications"
+    ]  # audit caveats retained, not pasted into advice
 
 
 def parent_manifests(root: Path):
@@ -222,11 +353,14 @@ def test_normal_run_learns_noninteractively_without_node_name_collision(
     assert (
         proposal["markdown"] in (tmp_path / ".crewplane/memory/MEMORY.md").read_text()
     )
-    assert proposal["markdown"] in (parent.stages_dir / "logs/summary.md").read_text()
-    search = runner.invoke(cli.app, ["memory", "search", "protected paths"])
+    assert (
+        "Keep protected project reads."
+        in (parent.stages_dir / "logs/summary.md").read_text()
+    )
+    search = runner.invoke(cli.app, ["memory", "search", "protected project reads"])
     assert search.exit_code == 0 and "Keep protected project reads." in search.output
     claim = runner.invoke(cli.app, ["memory", "search", "tests passed"])
-    assert claim.exit_code == 0 and "Keep protected project reads." in claim.output
+    assert claim.exit_code == 0 and "No memory context selected." in claim.output
     unrelated = runner.invoke(
         cli.app, ["memory", "search", "fix generated output indentation"]
     )
@@ -237,25 +371,553 @@ def test_normal_run_learns_noninteractively_without_node_name_collision(
         cli.app, ["memory", "report", "--run", parent.plan.run_key_name]
     )
     assert report.exit_code == 0, report.output
-    assert "0 newly emitted proposals" in report.output
+    assert "No new learning was run." in report.output
     assert "Keep protected project reads." in report.output
 
 
 @pytest.mark.parametrize(
-    ("learn", "status", "reason"),
+    ("already_current", "targets", "concurrent_edit"),
     [
-        (False, "skipped", "learning_disabled"),
-        (True, "failed", "missing_extractor"),
+        (False, ("alpha.md", "beta.md"), False),
+        (False, ("alpha.md", "alpha.md"), False),
+        (True, ("beta.md",), False),
+        pytest.param(True, ("beta.md",), True, marks=pytest.mark.race),
+    ],
+    ids=[
+        "distinct-targets",
+        "repeated-target",
+        "equivalent-elsewhere",
+        "equivalent-elsewhere-after-edit",
     ],
 )
-def test_yaml_extractor_lookup_only_affects_learning(
-    tmp_path, monkeypatch, learn, status, reason
+def test_replacements_deduplicate_only_the_same_target(
+    tmp_path, monkeypatch, already_current, targets, concurrent_edit
 ):
+    from crewplane.artifacts.memory.reports import read_outcome
+    from crewplane.core.memory.lesson_comparison import LessonComparison
+    from crewplane.core.memory.sections import section_markdown
+
+    monkeypatch.chdir(tmp_path)
+    fixtures, config, workflow = learning_project(tmp_path)
+    memory = tmp_path / ".crewplane/memory"
+    old_rule = "Require one reviewer for each pull request."
+    new_rule = "Require three reviewers for each pull request."
+    completed = []
+    runner = CliRunner()
+    args = [
+        "run",
+        "--tasks",
+        str(workflow),
+        "--config",
+        str(config),
+        "--no-live",
+        "--force",
+    ]
+    for topic in ("Alpha", "Beta"):
+        destination = memory / f"{topic.lower()}.md"
+        destination.write_bytes(f"# {topic}\n".encode())
+        with monkeypatch.context() as patch:
+            prepare_extraction_fixture(
+                patch,
+                fixtures,
+                completed,
+                title="Review policy",
+                body=f"For {topic}, "
+                + (new_rule if already_current and topic == "Alpha" else old_rule),
+                tags=(topic,),
+            )
+            result = runner.invoke(cli.app, args)
+        assert result.exit_code == 0, result.output
+        initial = read_outcome(completed[-1].results_dir)
+        assert initial.proposals[0].actual_paths == (str(destination),)
+
+    before = {path.name: path.read_bytes() for path in memory.glob("*.md")}
+    sections = {
+        path: next(
+            section
+            for section in section_markdown(path, before[path])
+            if section.markdown.startswith("- For ")
+        )
+        for path in set(targets)
+    }
+    from tests.helpers.memory import replacement_decision
+
+    decisions = {
+        path: replacement_decision(
+            section.markdown, f"For {path.removesuffix('.md').title()}, {new_rule}"
+        )
+        for path, section in sections.items()
+    }
+    (fixtures / "memory.md").write_bytes("\n\n".join(decisions.values()).encode())
+    execute = cli.workflow_runner.execute_workflow_run
+
+    async def run_and_prepare_replacements(*args, **kwargs):
+        parent = await execute(*args, **kwargs)
+        completed.append(parent)
+        packet = capture_evidence(parent.plan, parent.stages_dir, parent.results_dir)
+        evidence = next(
+            item
+            for item in packet.evidence
+            if all(text in item.quote for text in decisions.values())
+        )
+        document = lesson_document(
+            *(
+                LessonProposal(
+                    title="Updated review policy",
+                    body=f"For {path.removesuffix('.md').title()}, {new_rule}",
+                    evidence_ids=(evidence.evidence_id,),
+                    comparison=LessonComparison(
+                        decision="replace",
+                        section_ids=(sections[path].identity,),
+                        authority_evidence_id=evidence.evidence_id,
+                        authority_quote=decisions[path],
+                    ),
+                )
+                for path in targets
+            )
+        )
+        (fixtures / "extract.md").write_bytes(
+            f"```crewplane-memory-candidates\n{document.model_dump_json()}\n```".encode()
+        )
+        return parent
+
+    monkeypatch.setattr(
+        cli.workflow_runner, "execute_workflow_run", run_and_prepare_replacements
+    )
+    if concurrent_edit:
+        from crewplane.cli.memory import learning
+
+        extract = learning.execute_extraction
+
+        async def extract_then_edit(*args):
+            result = await extract(*args)
+            (memory / "concurrent.md").write_bytes(before[targets[0]])
+            return result
+
+        monkeypatch.setattr(learning, "execute_extraction", extract_then_edit)
+    result = runner.invoke(cli.app, args)
+
+    assert result.exit_code == 0, result.output
+    report = read_outcome(completed[-1].results_dir)
+    if concurrent_edit:
+        assert report.counts()["updated_count"] == 0
+        assert all(
+            p.disposition == "unsaved" and p.reason == "source_changed"
+            for p in report.proposals
+        )
+        assert all(
+            (memory / path).read_bytes() == data for path, data in before.items()
+        )
+        assert (memory / "concurrent.md").read_bytes() == before[targets[0]]
+        return
+    assert report.counts()["updated_count"] == len(set(targets))
+    assert report.counts()["duplicate_count"] == len(targets) - len(set(targets))
+    assert report.counts()["manual_action_count"] == 0
+    assert {write.path for write in report.writes} == set(targets)
+    for path, proposal in zip(targets, report.proposals, strict=True):
+        assert proposal.actual_paths == (str(memory / path),)
+        published = (memory / path).read_bytes()
+        assert published.count(b"\n- For ") == 1
+        assert b"Updated review policy" not in published
+        assert new_rule.encode() in published
+        assert old_rule.encode() not in published
+    for path in {"alpha.md", "beta.md"} - set(targets):
+        assert (memory / path).read_bytes() == before[path]
+
+
+def add_partially_failed_node(config, workflow):
+    settings = yaml.safe_load(config.read_bytes())
+    settings["agents"]["beta"] = settings["agents"]["alpha"].copy()
+    settings["settings"]["integrations"]["invoker"]["options"]["fail_when"] = [
+        {"node_id": "mixed", "provider": "beta"}
+    ]
+    config.write_bytes(yaml.safe_dump(settings).encode())
+    graph, body = workflow_document(workflow)
+    graph["nodes"].append(
+        {
+            "id": "mixed",
+            "providers": ["alpha", "beta"],
+            "mode": "parallel",
+            "failure_threshold": 1,
+        }
+    )
+    write_workflow_document(
+        workflow, graph, body + "\n\n## mixed\n\nCheck staging backups.\n"
+    )
+
+
+@pytest.mark.parametrize("conflict", [False, True])
+def test_partial_failure_does_not_split_matching_advice(
+    tmp_path, monkeypatch, conflict
+):
+    from crewplane.artifacts.memory.reports import read_outcome
+    from crewplane.core.memory.lesson_comparison import LessonComparison
+    from crewplane.core.memory.models import PARTIAL_VERIFICATION
+    from crewplane.core.memory.sections import section_markdown
+
+    monkeypatch.chdir(tmp_path)
+    fixtures, config, workflow = learning_project(tmp_path)
+    add_partially_failed_node(config, workflow)
+    advice = "Keep two staging backups."
+    for node in ("memory", "mixed"):
+        (fixtures / f"{node}.md").write_bytes(advice.encode())
+    memory = tmp_path / ".crewplane/memory/MEMORY.md"
+    before = b"- Keep one staging backup.\n" if conflict else b"# Project memory\n"
+    memory.write_bytes(before)
+    execute = cli.workflow_runner.execute_workflow_run
+    runs = []
+
+    async def prepare_batch(*args, **kwargs):
+        parent = await execute(*args, **kwargs)
+        runs.append(parent)
+        packet = capture_evidence(parent.plan, parent.stages_dir, parent.results_dir)
+        proposals = []
+        for node in ("memory", "mixed"):
+            evidence = next(item for item in packet.evidence if item.node_id == node)
+            assert (PARTIAL_VERIFICATION in evidence.qualifications) == (
+                node == "mixed"
+            )
+            candidate = compatible_lesson(
+                title="Staging", body=advice, evidence_ids=(evidence.evidence_id,)
+            )
+            if conflict and node == "mixed":
+                (section,) = section_markdown(memory.name, before)
+                candidate = candidate.model_copy(
+                    update={
+                        "comparison": LessonComparison(
+                            decision="conflict",
+                            section_ids=(section.identity,),
+                            explanation="The backup counts differ.",
+                            missing_decision="Choose the staging backup count.",
+                        )
+                    }
+                )
+            proposals.append(candidate)
+        document = lesson_document(*proposals)
+        (fixtures / "extract.md").write_bytes(
+            f"```crewplane-memory-candidates\n{document.model_dump_json()}\n```".encode()
+        )
+        return parent
+
+    monkeypatch.setattr(cli.workflow_runner, "execute_workflow_run", prepare_batch)
+    runner = CliRunner()
+    run = runner.invoke(
+        cli.app, ["run", "--tasks", str(workflow), "--config", str(config), "--no-live"]
+    )
+    assert run.exit_code == 0, run.output
+    (parent,) = runs
+    result = read_outcome(parent.results_dir)
+    assert result.counts()["added_count"] == int(not conflict)
+    assert result.counts()["manual_action_count"] == int(conflict)
+    assert result.counts()["duplicate_count"] == 1
+    duplicate, primary = result.proposals
+    assert duplicate.duplicate_of == primary.proposal_id
+    if conflict:
+        assert memory.read_bytes() == before
+    else:
+        assert memory.read_text().count(PARTIAL_VERIFICATION) == 1
+        assert memory.read_text().count(advice) == 1
+    report = runner.invoke(
+        cli.app, ["memory", "report", "--run", parent.plan.run_key_name]
+    )
+    assert report.exit_code == 0, report.output
+    for output in (run.output, report.output):
+        assert advice in output
+        assert PARTIAL_VERIFICATION in output
+        assert ("Choose the staging backup count." in output) == conflict
+
+
+@pytest.mark.parametrize("addition_first", [False, True])
+@pytest.mark.parametrize("scope", ["", " Only for scheduled releases."])
+def test_reflowed_partial_lesson_stays_unique_and_blocks_a_copied_update(
+    tmp_path, monkeypatch, addition_first, scope
+):
+    from crewplane.artifacts.memory.reports import read_outcome
+    from crewplane.core.memory.lesson_comparison import LessonComparison
+    from crewplane.core.memory.models import PARTIAL_VERIFICATION
+    from crewplane.core.memory.sections import section_markdown
+    from tests.helpers.memory import replacement_decision
+
+    monkeypatch.chdir(tmp_path)
+    fixtures, config, workflow = learning_project(tmp_path)
+    add_partially_failed_node(config, workflow)
+    root = tmp_path / ".crewplane/memory/MEMORY.md"
+    advice = "Keep one staging backup."
+    for node in ("memory", "mixed"):
+        (fixtures / f"{node}.md").write_bytes(advice.encode())
+    runner = CliRunner()
+    args = ["run", "--tasks", str(workflow), "--no-live", "--force"]
+    runs = []
+    wrapped = PARTIAL_VERIFICATION.replace(" invocation", "\ninvocation")
+    for body, disposition in [
+        (f"{advice} {wrapped}{scope}", "saved"),
+        (f"{advice} {PARTIAL_VERIFICATION}{scope}", "duplicate"),
+        (advice + scope, "duplicate"),
+    ]:
+        with monkeypatch.context() as patch:
+            prepare_extraction_fixture(
+                patch, fixtures, runs, body=body, evidence_count=2
+            )
+            run = runner.invoke(cli.app, args)
+        assert run.exit_code == 0, run.output
+        (proposal,) = read_outcome(runs[-1].results_dir).proposals
+        assert PARTIAL_VERIFICATION in proposal.qualifications
+        assert proposal.disposition == disposition
+        assert proposal.actual_paths == (str(root),)
+        (section,) = section_markdown(root.name, root.read_bytes())
+        expected = f"- {advice} {PARTIAL_VERIFICATION}{scope}"
+        assert " ".join(section.markdown.split()) == expected
+
+    copy = root.with_name("ops.md")
+    copy.write_bytes(f"- {advice}{scope}\n  {PARTIAL_VERIFICATION}\n".encode())
+    before = {path: path.read_bytes() for path in (root, copy)}
+    revised = "Keep two staging backups."
+    decision = replacement_decision(section.markdown, revised + scope)
+    (fixtures / "memory.md").write_bytes(decision.encode())
+    (fixtures / "mixed.md").write_bytes((revised + scope).encode())
+    execute = cli.workflow_runner.execute_workflow_run
+
+    async def prepare_batch(*args, **kwargs):
+        parent = await execute(*args, **kwargs)
+        runs.append(parent)
+        packet = capture_evidence(parent.plan, parent.stages_dir, parent.results_dir)
+        ids = {item.node_id: item.evidence_id for item in packet.evidence}
+        update = LessonProposal(
+            title="Staging backups",
+            body=revised + scope,
+            evidence_ids=(ids["memory"],),
+            comparison=LessonComparison(
+                decision="replace",
+                section_ids=(section.identity,),
+                authority_evidence_id=ids["memory"],
+                authority_quote=decision,
+            ),
+        )
+        addition = compatible_lesson(
+            title="Backup policy",
+            body=f"{revised} {wrapped}{scope}",
+            evidence_ids=(ids["mixed"],),
+        )
+        batch = (addition, update) if addition_first else (update, addition)
+        document = lesson_document(*batch)
+        (fixtures / "extract.md").write_bytes(
+            f"```crewplane-memory-candidates\n{document.model_dump_json()}\n```".encode()
+        )
+        return parent
+
+    monkeypatch.setattr(cli.workflow_runner, "execute_workflow_run", prepare_batch)
+    run = runner.invoke(cli.app, args)
+    assert run.exit_code == 0, run.output
+    report = read_outcome(runs[-1].results_dir)
+    update, addition = report.proposals[::-1] if addition_first else report.proposals
+    assert update.reason == "multiple_live_copies"
+    assert addition.duplicate_of == update.proposal_id
+    assert not report.writes
+    for path, data in before.items():
+        assert path.read_bytes() == data
+        assert str(path) in run.output
+
+    search = runner.invoke(cli.app, ["memory", "search", "staging backup"])
+    assert search.exit_code == 0, search.output
+    recalled = " ".join(search.output.split())
+    assert recalled.count(advice) == 1
+    assert recalled.count(PARTIAL_VERIFICATION) == 1
+    assert revised not in recalled
+
+
+@pytest.mark.parametrize("update_first", [False, True])
+@pytest.mark.parametrize(
+    ("owned", "conflict"), [(False, False), (True, False), (True, True)]
+)
+@pytest.mark.parametrize(
+    ("new_rule", "addition_rule"),
+    [
+        (
+            "Require three reviewers for each pull request.",
+            "Require three reviewers for each pull request.",
+        ),
+        (
+            "Require three reviewers for each pull request.",
+            "Require _three_ reviewers for each pull request.",
+        ),
+        pytest.param(
+            "Require three reviewers for each pull request.\n  ",
+            "Require three reviewers for each pull request.",
+            id="trailing-blank-line",
+        ),
+        (
+            "Require `three` reviewers for each pull request.",
+            "Require <code>three</code> reviewers for each pull request.",
+        ),
+        (
+            "For each pull request:\n1. Require three reviewers.\n2. Check approval.",
+            "For each pull request:\n  1. Require three reviewers.\n  2. Check approval.",
+        ),
+    ],
+)
+def test_matching_addition_cannot_bypass_replacement(
+    tmp_path,
+    monkeypatch,
+    update_first,
+    owned,
+    conflict,
+    new_rule,
+    addition_rule,
+):
+    from crewplane.artifacts.memory.reports import read_outcome
+    from crewplane.core.memory.lesson_comparison import LessonComparison
+    from crewplane.core.memory.sections import section_markdown
+    from tests.helpers.memory import replacement_decision
+
+    monkeypatch.chdir(tmp_path)
+    fixtures, config, workflow = learning_project(tmp_path)
+    memory = tmp_path / ".crewplane/memory/MEMORY.md"
+    old_rule = "Require one reviewer for each pull request."
+    runner = CliRunner()
+    args = [
+        "run",
+        "--tasks",
+        str(workflow),
+        "--config",
+        str(config),
+        "--no-live",
+        "--force",
+    ]
+    completed = []
+    if owned:
+        with monkeypatch.context() as patch:
+            prepare_extraction_fixture(patch, fixtures, completed, body=old_rule)
+            result = runner.invoke(cli.app, args)
+        assert result.exit_code == 0, result.output
+        assert (
+            read_outcome(completed[-1].results_dir).proposals[0].disposition == "saved"
+        )
+    else:
+        memory.write_bytes(f"# Project memory\n\n- {old_rule}\n".encode())
+    before = memory.read_bytes()
+    section = next(
+        item
+        for item in section_markdown(memory.name, before)
+        if old_rule in item.markdown
+    )
+    decision = replacement_decision(section.markdown, new_rule)
+    (fixtures / "memory.md").write_bytes(decision.encode())
+    execute = cli.workflow_runner.execute_workflow_run
+
+    async def prepare_batch(*args, **kwargs):
+        parent = await execute(*args, **kwargs)
+        completed.append(parent)
+        packet = capture_evidence(parent.plan, parent.stages_dir, parent.results_dir)
+        evidence = next(item for item in packet.evidence if decision in item.quote)
+        addition = compatible_lesson(
+            title="Add the review rule",
+            body=addition_rule,
+            evidence_ids=(evidence.evidence_id,),
+        )
+        update = addition.model_copy(
+            update={
+                "body": new_rule,
+                "comparison": LessonComparison(
+                    decision="replace",
+                    section_ids=(section.identity,),
+                    authority_evidence_id=evidence.evidence_id,
+                    authority_quote=decision,
+                ),
+            }
+        )
+        proposals = [update, addition]
+        if conflict:
+            proposals.append(
+                update.model_copy(
+                    update={
+                        "comparison": LessonComparison(
+                            decision="conflict",
+                            section_ids=(section.identity,),
+                            explanation="The team disagrees about increasing the review requirement.",
+                            missing_decision="Confirm how many reviewers are required.",
+                        )
+                    }
+                )
+            )
+        document = lesson_document(
+            *(proposals if update_first else reversed(proposals))
+        )
+        (fixtures / "extract.md").write_bytes(
+            f"```crewplane-memory-candidates\n{document.model_dump_json()}\n```".encode()
+        )
+        return parent
+
+    monkeypatch.setattr(cli.workflow_runner, "execute_workflow_run", prepare_batch)
+    result = runner.invoke(cli.app, args)
+    assert result.exit_code == 0, result.output
+    report = read_outcome(completed[-1].results_dir)
+    update, addition, *blocked = (
+        report.proposals if update_first else report.proposals[::-1]
+    )
+    assert update.operation == "update"
+    if conflict:
+        (primary,) = blocked
+        assert primary.reason == "conflicting_current_memory"
+        assert primary.comparison.missing_decision in result.output
+        assert addition.duplicate_of == update.duplicate_of == primary.proposal_id
+        assert report.counts()["manual_action_count"] == 1
+        assert report.counts()["updated_count"] == 0
+        assert not report.writes
+        assert memory.read_bytes() == before
+        return
+    assert addition.duplicate_of == update.proposal_id
+    assert report.counts()["updated_count"] == int(owned)
+    assert report.counts()["duplicate_count"] == 1
+    assert report.counts()["manual_action_count"] == int(not owned)
+    rendered = new_rule.rstrip().replace("\n", "\n  ").encode()
+    assert memory.read_bytes() == (
+        before.replace(old_rule.encode(), rendered) if owned else before
+    )
+
+
+@pytest.mark.parametrize("newline", [b"\n", b"\r\n"], ids=["lf", "crlf"])
+def test_repeated_tagged_lesson_preserves_line_endings(tmp_path, monkeypatch, newline):
+    from crewplane.artifacts.memory.reports import read_outcome
+
+    monkeypatch.chdir(tmp_path)
+    fixtures, config, workflow = learning_project(tmp_path)
+    completed = []
+    prepare_extraction_fixture(monkeypatch, fixtures, completed, tags=("Alpha",))
+    runner = CliRunner()
+    args = [
+        "run",
+        "--tasks",
+        str(workflow),
+        "--config",
+        str(config),
+        "--no-live",
+        "--force",
+    ]
+    first = runner.invoke(cli.app, args)
+    assert first.exit_code == 0, first.output
+    assert read_outcome(completed[-1].results_dir).counts()["saved_count"] == 1
+    canonical = tmp_path / ".crewplane/memory/MEMORY.md"
+    before = canonical.read_bytes().replace(b"\n", newline)
+    canonical.write_bytes(before)
+
+    repeated = runner.invoke(cli.app, args)
+
+    assert repeated.exit_code == 0, repeated.output
+    report = read_outcome(completed[-1].results_dir)
+    assert report.counts()["duplicate_count"] == 1
+    assert report.counts()["saved_count"] == report.counts()["manual_action_count"] == 0
+    assert report.proposals[0].actual_paths == (str(canonical),)
+    assert "already exists in project memory" in repeated.output
+    assert canonical.read_bytes() == before
+
+
+@pytest.mark.parametrize("learn", [False, True])
+def test_yaml_extractor_lookup_only_affects_learning(tmp_path, monkeypatch, learn):
     monkeypatch.chdir(tmp_path)
     _, config, workflow = learning_project(tmp_path)
     initialize_memory(
         tmp_path,
-        LessonProposal(title="Protect project paths", body="Resolve paths safely."),
+        compatible_lesson(title="Protect project paths", body="Resolve paths safely."),
     )
     data = yaml.safe_load(config.read_bytes())
     data["settings"]["memory"] = {"learn": learn, "extractor": "removed-agent"}
@@ -273,11 +935,70 @@ def test_yaml_extractor_lookup_only_affects_learning(
         "Resolve paths safely." in selection["rendered"]
         for selection in json.loads(plan.read_bytes())["memory_selections"]
     )
-    (receipt,) = tmp_path.glob(".crewplane/execution-results/*/memory-learning.json")
+    receipts = list(
+        tmp_path.glob(".crewplane/execution-results/*/memory-learning.json")
+    )
+    if learn:
+        assert "The selected extractor is unavailable" in result.output
+        assert not receipts
+        return
+    (receipt,) = receipts
     report = json.loads(receipt.read_bytes())
-    assert report["extraction_status"] == status
-    assert report["extraction_reason_code"] == reason
+    assert report["extraction_status"] == "skipped"
+    assert report["extraction_reason_code"] == "learning_disabled"
     assert report["child_artifact"] is None
+
+
+def test_redirected_run_omits_extractor_output_and_failure_report(
+    tmp_path, monkeypatch
+):
+    monkeypatch.chdir(tmp_path)
+    _, config, workflow = learning_project(tmp_path)
+    (tmp_path / "provider-token").write_bytes(b"test-provider-only-token")
+    data = yaml.safe_load(config.read_bytes())
+    data["settings"]["integrations"]["invoker"] = {"implementation": "cli"}
+    data["settings"]["memory"]["extractor"] = "extractor"
+    data["agents"] = {
+        "alpha": {"cli_cmd": [sys.executable, "-c", "print('Checked project paths.')"]},
+        "extractor": {
+            "cli_cmd": [
+                sys.executable,
+                "-c",
+                "import os, sys\nfrom pathlib import Path\nsys.stdin.read()\n"
+                "print('Invalid credentials:', Path('provider-token').read_text(), "
+                "os.environ['SERVICE_API_KEY'], *sys.argv[1:], file=sys.stderr)\n"
+                "sys.exit(2)",
+            ],
+            "extra_args": [
+                "--api-key=test-api-key",
+                "--header",
+                "Authorization: Bearer test-bearer-token",
+            ],
+            "environment": {"SERVICE_API_KEY": " test-service-key"},
+        },
+    }
+    config.write_bytes(yaml.safe_dump(data).encode())
+
+    run = CliRunner().invoke(cli.app, ["run", "--tasks", str(workflow), "--no-live"])
+
+    assert run.exit_code == 0, run.output
+    assert "Learning failed. Exit code 2." in run.output
+    assert not list(
+        tmp_path.glob(".crewplane/execution-results/*/memory-learning.json")
+    )
+    (attempt,) = tmp_path.glob(
+        ".crewplane/execution-stages/*/manifests/memory/extraction.json"
+    )
+    parent = attempt.parents[2]
+    summary = (parent / "logs/summary.md").read_text()
+    assert "Learning failed" not in summary
+    for secret in (
+        "test-provider-only-token",
+        "test-api-key",
+        "test-bearer-token",
+        "test-service-key",
+    ):
+        assert secret not in run.output + summary + attempt.read_text()
 
 
 @pytest.mark.parametrize("providers", [["alpha"], ["alpha", "alpha"]])
@@ -292,9 +1013,7 @@ def test_lessons_citing_one_stage_result_move_to_the_same_topic(
     root = tmp_path / ".crewplane/memory/MEMORY.md"
     root.write_bytes(
         root.read_bytes()
-        + "".join(
-            f"\n## Runbook {i}\n\nCheck service {i}.\n" for i in range(16)
-        ).encode()
+        + "".join(f"\n- Runbook {i}: Check service {i}.\n" for i in range(16)).encode()
     )
     runs = []
     lessons = (
@@ -322,7 +1041,8 @@ def test_lessons_citing_one_stage_result_move_to_the_same_topic(
     assert receipt["organization_status"] == "succeeded", receipt["organization_reason"]
     topic = root.with_name("queues.md")
     published = topic.read_text()
-    assert "[queues](queues.md)" in root.read_text()
+    assert "crewplane:topics" not in root.read_text()
+    assert all(body not in root.read_text() for _, body in lessons)
     for proposal in receipt["proposals"]:
         assert proposal["actual_paths"] == [str(topic)]
         assert proposal["markdown"] in published
@@ -332,14 +1052,16 @@ def test_lessons_citing_one_stage_result_move_to_the_same_topic(
         assert "> # memory Results" not in proposal["markdown"]
         assert "> ## Output" not in proposal["markdown"]
         if len(providers) == 2:
-            assert "> alpha (executor 1)" in proposal["markdown"]
-            assert "> alpha (executor 2)" in proposal["markdown"]
+            assert "alpha (executor 1)" in source["excerpt"]
+            assert "alpha (executor 2)" in source["excerpt"]
 
 
 @pytest.mark.parametrize(
     ("root", "saved"),
     [
         (b"# Project memory #\n", True),
+        ("- Verify the lease.\n".encode("utf-8-sig"), True),
+        ("# Project memory\n\n- Verify the lease.\n".encode("utf-8-sig"), True),
         (b"Project memory\n==============\n", True),
         (b"# Linux only\n", False),
         (b"# Project memory #\n\nOnly for Linux hosts.\n", False),
@@ -373,6 +1095,49 @@ def test_learning_respects_root_heading_meaning(tmp_path, monkeypatch, root, sav
         assert canonical.read_bytes() == root
 
 
+def test_append_identifies_the_new_bullet_when_a_related_rule_exists(
+    tmp_path, monkeypatch
+):
+    from crewplane.artifacts.memory.publication_journal import read_journal
+    from crewplane.core.memory.models import digest_payload
+    from crewplane.core.memory.sections import section_markdown
+
+    monkeypatch.chdir(tmp_path)
+    fixtures, config, workflow = learning_project(tmp_path)
+    canonical = tmp_path / ".crewplane/memory/MEMORY.md"
+    rule = "Read the deployment guide before release."
+    lesson = f"- During legacy deployment, {rule}"
+    original = f"# Project memory\n\n{lesson}\n".encode()
+    canonical.write_bytes(original)
+    completed = []
+    prepare_extraction_fixture(
+        monkeypatch,
+        fixtures,
+        completed,
+        "Deployment checks",
+        rule,
+        additional_lessons=(("Version checks", "Check the version before tagging."),),
+    )
+    result = CliRunner().invoke(
+        cli.app, ["run", "--tasks", str(workflow), "--config", str(config), "--no-live"]
+    )
+    assert result.exit_code == 0, result.output
+    (parent,) = completed
+    receipt = json.loads((parent.results_dir / "memory-learning.json").read_bytes())
+    assert receipt["added_count"] == 2
+    published = canonical.read_bytes()
+    assert published.startswith(original)
+    appended = section_markdown(canonical.name, published)[-2:]
+    assert [s.markdown for s in appended] == [
+        p["markdown"] for p in receipt["proposals"]
+    ]
+    (operation,) = read_journal(parent.results_dir).operations
+    assert operation.section_digests == {
+        p["proposal_id"]: digest_payload(s.content)
+        for p, s in zip(receipt["proposals"], appended, strict=True)
+    }
+
+
 @pytest.mark.parametrize("complete", [True, False])
 @pytest.mark.parametrize(
     ("title", "body"),
@@ -403,6 +1168,8 @@ def test_guarded_learning_saves_only_complete_procedures(
     canonical = tmp_path / ".crewplane/memory/MEMORY.md"
     before = canonical.read_bytes()
     if complete:
+        if "below" in title and "below" not in body:
+            body += " Run Check 1 and Check 2 below."
         body += "\n\n### Check 1\n\nVerify the lease.\n\n### Check 2\n\nVerify the queue length."
     observed = []
     prepare_extraction_fixture(
@@ -429,12 +1196,8 @@ def test_guarded_learning_saves_only_complete_procedures(
         assert b"Verify the lease." in selection
         assert b"Verify the queue length." in selection
         if title == "Step 1":
-            edited = canonical.read_bytes().replace(
-                b"## Step 1\n\n<!--",
-                b"## Step 1\n\nRestart only the active queue.\n\n<!--",
-            )
             canonical.write_bytes(
-                edited.replace(b"### Check 2\n\nVerify the queue length.\n\n", b"")
+                b"# Project memory\n\n- Restart only the active queue.\n"
             )
             recalled = CliRunner().invoke(
                 cli.app, ["memory", "search", "Protect project paths"]
@@ -448,7 +1211,7 @@ def test_guarded_learning_saves_only_complete_procedures(
         assert proposal["reason"] == "unsafe_markdown_append"
         assert Path(proposal["intended_path"]) == canonical.resolve()
         assert proposal["actual_paths"] == []
-        assert body in proposal["markdown"]
+        assert all(line in proposal["markdown"] for line in body.splitlines() if line)
         assert (
             proposal["markdown"] in (parent.stages_dir / "logs/summary.md").read_text()
         )
@@ -487,6 +1250,16 @@ def test_guarded_learning_saves_only_complete_procedures(
             "unsafe_markdown_append",
         ),
         (
+            "Queue restart policy",
+            "Run Check 1 _below_ before restarting.",
+            "unsafe_markdown_append",
+        ),
+        (
+            "Queue restart policy (run Check 1 __below__)",
+            "Protect project paths.",
+            "unsafe_markdown_append",
+        ),
+        (
             "Queue restart policy (run Check 1 below)",
             "Protect project paths.",
             "unsafe_markdown_append",
@@ -514,6 +1287,8 @@ def test_guarded_learning_saves_only_complete_procedures(
         "quoted-warning",
         "empty-check",
         "empty-sequence-member",
+        "emphasized-request",
+        "emphasized-request-in-title",
         "forward-request-in-title",
         "verification-title",
         "empty-final-heading",
@@ -559,14 +1334,19 @@ def test_learning_publishes_compatible_lesson_and_recovers_mixed_batch(
         assert "Project memory reporting failed separately" in result.output
         prepared = json.loads(receipt_path.read_bytes())
         assert [p["disposition"] for p in prepared["proposals"]] == [
-            "pending",
+            "unsaved",
             "pending",
         ]
         report = runner.invoke(
             cli.app, ["memory", "report", "--run", parent.plan.run_key_name]
         )
         assert report.exit_code == 0, report.output
-        assert "0 newly emitted proposals" in report.output
+        assert "No new learning was run." in report.output
+        assert json.loads(receipt_path.read_bytes()) == prepared
+        assert "Saving is pending" in report.output
+        assert prepared["proposals"][0]["reason"] == reason
+        assert prepared["proposals"][1]["markdown"].encode() in canonical.read_bytes()
+        return
 
     report = json.loads(receipt_path.read_bytes())
     assert report["saved_count"] == report["manual_action_count"] == 1
@@ -591,7 +1371,7 @@ def test_empty_topic_preserves_recall_and_learning(tmp_path, monkeypatch):
     prepare_extraction_fixture(monkeypatch, fixtures, observed)
     canonical = tmp_path / ".crewplane/memory/MEMORY.md"
     canonical.write_bytes(
-        b"# Project memory\n\n## Project paths\n\nProtect project paths by checking the root.\n"
+        b"# Project memory\n\n- Protect project paths by checking the root.\n"
     )
     topic = canonical.with_name("notes.md")
     topic.touch()
@@ -655,7 +1435,9 @@ def test_disabling_selected_config_during_parent_run_skips_extraction(
     assert report["extraction_status"] == "skipped"
     assert report["extraction_reason_code"] == "learning_disabled"
     assert report["proposals"] == []
-    assert "Learning skipped because memory learning is disabled" in result.output
+    assert (
+        "Learning skipped because project memory learning is disabled" in result.output
+    )
     assert not (parent.stages_dir / "manifests/memory/evidence.json").exists()
     assert canonical.read_bytes() == before
     assert parent_manifests(tmp_path)[0]["status"] == "succeeded"
@@ -698,12 +1480,12 @@ def test_disabling_selected_config_during_extraction_keeps_manual_proposal(
     assert proposal["disposition"] == "unsaved"
     assert proposal["reason"] == "learning_disabled"
     assert proposal["intended_path"] == str(canonical)
-    assert proposal["markdown"] in parent.summary_path.read_text()
+    assert "Keep protected project reads." in parent.summary_path.read_text()
     assert "Keep protected project reads." in result.output
 
 
 @pytest.mark.race
-@pytest.mark.parametrize("disable_before", ["copy", "links", "remove"])
+@pytest.mark.parametrize("disable_before", ["copy", "remove"])
 def test_disabling_selected_config_stops_each_organizer_publication(
     tmp_path, monkeypatch, disable_before
 ):
@@ -718,7 +1500,7 @@ def test_disabling_selected_config_stops_each_organizer_publication(
     selected.write_bytes(yaml.safe_dump(enabled).encode())
     root = tmp_path / ".crewplane/memory/MEMORY.md"
     topic = root.with_name("queues.md")
-    topic.write_bytes(b"# Queues\n\nExisting procedure.\n")
+    topic.write_bytes(b"# Project memory\n\n- Existing procedure.\n")
     handbook = root.with_name("handbook.md")
     original_link = b"See [lesson](MEMORY.md#protected-reads).\n"
     handbook.write_bytes(original_link)
@@ -743,7 +1525,7 @@ def test_disabling_selected_config_stops_each_organizer_publication(
     assert (b"Keep protected project reads." in topic.read_bytes()) == (
         disable_before != "copy"
     )
-    assert (handbook.read_bytes() == original_link) == (disable_before != "remove")
+    assert handbook.read_bytes() == original_link
     assert read_outcome(parent.results_dir) == outcome
 
 
@@ -778,7 +1560,7 @@ def test_run_reuses_the_adapter_summary_path_when_a_second_lookup_would_fail(
     assert parent.summary_path == parent.stages_dir / "adapter-logs/execution.md"
     assert receipt["summary_path"] == str(parent.summary_path)
     assert receipt["saved_count"] == 1
-    assert receipt["proposals"][0]["markdown"] in parent.summary_path.read_text()
+    assert "Keep protected project reads." in parent.summary_path.read_text()
     assert parent_manifests(tmp_path)[0]["status"] == (
         "failed" if failed else "succeeded"
     )
@@ -789,6 +1571,12 @@ def test_each_repeat_pass_recalls_confirmed_lessons_and_reports_separately(
 ):
     monkeypatch.chdir(tmp_path)
     fixtures, config, workflow = learning_project(tmp_path, repeat=2)
+    graph, body = workflow_document(workflow)
+    write_workflow_document(
+        workflow,
+        graph,
+        body.replace("Protect project paths.", "Inspect protected project reads."),
+    )
     completed = []
     prepare_extraction_fixture(monkeypatch, fixtures, completed)
     result = CliRunner().invoke(
@@ -810,7 +1598,7 @@ def test_each_repeat_pass_recalls_confirmed_lessons_and_reports_separately(
     assert first.plan.workflow_signature != second.plan.workflow_signature
 
 
-def test_recall_keeps_generated_headings_qualifications_and_evidence_together(tmp_path):
+def test_recall_keeps_bullet_qualifications_and_retains_evidence_separately(tmp_path):
     from crewplane.cli.memory.learning import learn_from_run
     from crewplane.cli.memory.preflight import search_memory
     from crewplane.core.config import MemorySettings
@@ -820,8 +1608,7 @@ def test_recall_keeps_generated_headings_qualifications_and_evidence_together(tm
     write_extraction(
         fixtures,
         packet,
-        body="Keep protected project reads.\n\n## Applicability\n\nOnly on Linux.",
-        qualifications=("Use only in the active checkout.",),
+        body="Keep protected project reads. Only on Linux.\nUse only in the active checkout.",
     )
     outcome = asyncio.run(learn_from_run(config, parent, console))
     assert outcome.proposals[0].disposition == "saved"
@@ -832,7 +1619,11 @@ def test_recall_keeps_generated_headings_qualifications_and_evidence_together(tm
     assert outcome.proposals[0].markdown in selection.rendered
     assert "Only on Linux." in selection.rendered
     assert "Use only in the active checkout." in selection.rendered
-    assert packet.evidence[0].source_sha256 in selection.rendered
+    assert packet.evidence[0].source_sha256 not in selection.rendered
+    assert (
+        packet.evidence[0].source_sha256
+        == outcome.proposals[0].evidence[0].source_sha256
+    )
 
 
 def test_failed_parent_can_learn_earlier_completed_work_then_returns_failure(
@@ -970,7 +1761,7 @@ def test_imported_executor_order_survives_reverse_parallel_completion(
     monkeypatch.setattr(MockAgentInvoker, "invoke", invoke)
     result = project.run("--no-live")
     assert result.exit_code == 0, result.output
-    assert "No new lesson proposed." in result.output
+    assert "Learning completed. No new lessons." in result.output
     assert finished.index("node0") < finished.index("imported.participating")
     assert extractor == [override or "beta"]
     (packet_path,) = (tmp_path / ".crewplane/execution-stages").glob(
@@ -1014,7 +1805,7 @@ def test_organization_interference_reports_confirmed_copies_and_preserves_editor
     config, parent, packet, fixtures, console = setup_parent(tmp_path)
     root = tmp_path / ".crewplane/memory/MEMORY.md"
     topic = root.with_name("queues.md")
-    topic.write_text("## Existing queues\n\nOld content.\n")
+    topic.write_text("- Existing queues: Old content.\n")
     separate = root.with_name("handbook.md")
     separate.write_text("User guide.\n")
     write_extraction(fixtures, packet, tags=("Queues",))
@@ -1040,7 +1831,7 @@ def test_duplicate_displays_the_receipt_for_the_matched_signature_among_multiple
     monkeypatch.chdir(tmp_path)
     fixtures, config, workflow = learning_project(tmp_path)
     target = tmp_path / ".crewplane/memory/MEMORY.md"
-    target.write_text("## Protected paths\n\nCurrent user policy.\n")
+    target.write_text("- Protected paths: Current user policy.\n")
     completed = []
     prepare_extraction_fixture(monkeypatch, fixtures, completed)
     runner = CliRunner()
@@ -1052,9 +1843,10 @@ def test_duplicate_displays_the_receipt_for_the_matched_signature_among_multiple
     )
     assert runner.invoke(cli.app, args).exit_code == 0
     first, second = completed
+    target.write_text("- Protected paths: Current user policy.\n")
     workflow.write_bytes(before)
     result = runner.invoke(cli.app, args)
     assert result.exit_code == 0, result.output
     assert "Historical learning report for " + first.plan.run_key_name in result.output
-    assert str(first.results_dir / "memory-learning.json") in result.output
+    assert str(first.summary_path) in result.output
     assert str(second.results_dir / "memory-learning.json") not in result.output

@@ -28,11 +28,10 @@ from crewplane.cli.app import app
 from crewplane.cli.memory import preflight
 from crewplane.cli.run.preflight import compile_workflow_preview
 from crewplane.core.memory import policy
-from crewplane.core.memory.candidates import LessonProposal
 from crewplane.core.preflight.models import PreflightExecutionPlan
 from crewplane.core.preflight.source import PreflightWorkflowSource
 from tests.helpers.hybrid_memory import IDENTITY, enable_numerical_evaluation
-from tests.helpers.memory import initialize_memory
+from tests.helpers.memory import compatible_lesson, initialize_memory
 from tests.helpers.memory_asset_profile import (
     install_fixture_runtime,
     write_release_bundle,
@@ -57,7 +56,7 @@ def test_workflow_runs_when_markdown_capture_exhausts_the_deadline(
     project.config["settings"]["memory"] = {"learn": False}
     project.write()
     initialize_memory(
-        tmp_path, LessonProposal(title="Protected reads", body="Retain protections.")
+        tmp_path, compatible_lesson(title="Protected reads", body="Retain protections.")
     )
     now = [0.0]
     clock = SimpleNamespace(monotonic=lambda: now[0])
@@ -109,7 +108,7 @@ def test_semantic_timeout_preserves_lexical_search_and_a_runnable_plan(
     project.prompts["node0"] = "Review protected reads."
     project.write()
     initialize_memory(
-        tmp_path, LessonProposal(title="Protected reads", body="Retain protections.")
+        tmp_path, compatible_lesson(title="Protected reads", body="Retain protections.")
     )
     now = [0.0]
     clock = SimpleNamespace(monotonic=lambda: now[0])
@@ -177,7 +176,7 @@ def test_expired_recall_budget_preserves_the_workflow_plan(
     tmp_path, monkeypatch, phase
 ):
     initialize_memory(
-        tmp_path, LessonProposal(title="Protected reads", body="Retain protections.")
+        tmp_path, compatible_lesson(title="Protected reads", body="Retain protections.")
     )
     now = [0.0]
     clock = SimpleNamespace(monotonic=lambda: now[0])
@@ -284,7 +283,7 @@ def test_readiness_deadline_stops_verification_before_numerical_launch(
 
     role = markdown_role(
         "protected reads",
-        LessonProposal(title="protected reads", body="Retain protections."),
+        compatible_lesson(title="protected reads", body="Retain protections."),
     )
     monkeypatch.setattr(preflight, "SCORING_TIMEOUT_SECONDS", 0.5)
     monkeypatch.setattr(

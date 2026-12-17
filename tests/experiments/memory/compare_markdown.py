@@ -20,15 +20,15 @@ from crewplane.artifacts.memory.index import keyword_rankings
 from crewplane.cli.memory import preflight
 from crewplane.cli.memory.setup_project import initialize_directory
 from crewplane.cli.run.preflight import compile_workflow_preview
-from crewplane.core.memory.lexical import lexically_relevant
 from crewplane.core.memory.query import QueryContribution, build_query
 from crewplane.core.memory.retrieval import (
     RoleRetrieval,
-    fuse_candidates,
+    select_lexical_sections,
     select_sections,
 )
 from crewplane.core.memory.selection import MemorySelection
 from crewplane.core.preflight.source import PreflightWorkflowSource
+from tests.helpers.memory import memory_bullet
 from tests.helpers.project_memory import memory_config, memory_workflow
 
 from . import overlap_query, overlap_reference
@@ -149,6 +149,7 @@ def hybrid_selection(role: RoleRetrieval, reranked: MemorySelection) -> MemorySe
 
 async def measure(root, workload, phase):
     facts = workload["facts"]
+    title_for = _fact_titles(workload, phase)
     started = time.monotonic()
     view = preflight.prepare_project(root, True)
     prepare = time.monotonic() - started
@@ -213,19 +214,7 @@ async def measure(root, workload, phase):
     for query, role, selection in zip(
         workload["queries"], roles, selections, strict=True
     ):
-        ranks = fuse_candidates(role, lexical[role.node_id], ())
-        keyword = select_sections(
-            role,
-            ranks,
-            tuple(
-                r.section_id
-                for r in ranks
-                if lexically_relevant(
-                    role.corpus.by_id[r.section_id], role.query, r.identifier
-                )
-            ),
-            "lexical",
-        )
+        keyword = select_lexical_sections(role, lexical[role.node_id])
         fused = hybrid_selection(role, selection)
         for mode, delivery in (
             ("lexical", keyword),
@@ -236,8 +225,11 @@ async def measure(root, workload, phase):
                 measure_row(
                     query,
                     facts,
-                    [s.headings[-1] for s in delivery.selected],
-                    [view.by_id[r.section_id].headings[-1] for r in delivery.ranks],
+                    [title_for[s.markdown] for s in delivery.selected],
+                    [
+                        title_for[view.by_id[r.section_id].markdown]
+                        for r in delivery.ranks
+                    ],
                     delivery.rendered,
                     len(delivery.budget_exclusions),
                 )
@@ -309,20 +301,21 @@ def planning_times(root, workload, repetitions):
     return samples
 
 
+def _fact_markdown(fact):
+    return memory_bullet(f"{fact['title']}. {fact['body']}", *fact["qualifications"])
+
+
+def _fact_titles(workload, phase):
+    return {
+        _fact_markdown(fact): fact["title"] for fact in facts_for_phase(workload, phase)
+    }
+
+
 def write_facts(root, workload, initial=False):
     target = initialize_directory(root)
     facts = facts_for_phase(workload, "cold" if initial else "changed")
     target.write_text(
-        "\n\n".join(
-            "## "
-            + f["title"]
-            + "\n\n"
-            + f["body"]
-            + "\n\n"
-            + "\n".join(f["qualifications"])
-            for f in facts
-        )
-        + "\n",
+        "\n\n".join(_fact_markdown(fact) for fact in facts) + "\n",
         encoding="utf-8",
     )
     return target
@@ -357,6 +350,7 @@ async def lexical_timings(workload, repetitions):
             for phase in ("cold", "changed", "warm"):
                 if phase == "changed":
                     write_facts(root, workload)
+                title_for = _fact_titles(workload, phase)
                 started = time.monotonic()
                 view = preflight.prepare_project(root, True)
                 prepared = time.monotonic()
@@ -388,7 +382,8 @@ async def lexical_timings(workload, repetitions):
                         prepare=prepared - started,
                         total=elapsed,
                         selected=[
-                            [s.headings[-1] for s in row.selected] for row in selections
+                            [title_for[s.markdown] for s in row.selected]
+                            for row in selections
                         ],
                     )
                 )

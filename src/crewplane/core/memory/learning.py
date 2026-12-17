@@ -2,42 +2,18 @@
 
 from __future__ import annotations
 
-import hashlib
-from dataclasses import dataclass
 from pathlib import Path
-from typing import TYPE_CHECKING, Literal, Self, TypedDict
+from typing import Literal, Self, TypedDict
 
 from pydantic import Field, model_validator
 
-from . import learning_match as _learning_match
-from .generated_evidence import EVIDENCE_END, LESSON_END, LESSON_START
-from .markdown import (
-    MAX_EXPANDED_SECTION_BYTES,
-    parse_markdown,
-    reference_bindings,
-    reference_definitions,
-    reference_target,
+from .lesson_comparison import (
+    LessonComparison,
+    PreparedWrite,
+    SectionRevision,
 )
-from .markdown_delivery import evidence_destination, inline_evidence_links
-from .models import Digest, EvidenceReceipt, FrozenModel, digest_payload
-from .project import MEMORY_ROOT
-from .settings import MemorySettings
-
-if TYPE_CHECKING:
-    from collections.abc import Mapping
-
-    from .candidates import CandidateDocument, LessonProposal
-    from .packets import EvidencePacket
-    from .sections import MarkdownSection
-
-find_duplicate_section = _learning_match.find_duplicate_section
-has_standalone_scope = _learning_match.has_standalone_scope
-lesson_assertion_meaning = _learning_match.lesson_assertion_meaning
-
-_LESSON_QUOTE_CHARS = 2_000
-_SHORTENED = "\n\nExcerpt shortened."
-# Leave room for generated delimiters, the source heading and the recall header.
-_LESSON_CONTENT_CHARS = MemorySettings().max_chars - 512
+from .lesson_matcher import LessonMatcher
+from .models import Digest, EvidenceReceipt, FrozenModel
 
 
 class LearningIdentity(FrozenModel):
@@ -65,6 +41,32 @@ class Proposal(FrozenModel):
     ] = "pending"
     reason: str = ""
     duplicate_of: Digest | None = None
+    operation: Literal["add", "update"] = "add"
+    comparison: LessonComparison = LessonComparison(decision="compatible")
+    target: SectionRevision | None = None
+    permission_id: Digest | None = None
+    conflicting_sections: tuple[SectionRevision, ...] = ()
+    equivalent_section_digest: Digest | None = None
+    last_confirmed_paths: tuple[str, ...] = ()
+    organized_markdown: str | None = None
+
+    @property
+    def source_path(self) -> str:
+        """Relative source for interpreting links in the extracted proposal."""
+        return self.target.path if self.target else Path(self.intended_path).name
+
+    def unsaved(self, reason: str) -> Self:
+        return self.model_copy(update={"disposition": "unsaved", "reason": reason})
+
+    def already_present(self, path: str, equivalent_digest: str | None = None) -> Self:
+        return self.model_copy(
+            update={
+                "disposition": "duplicate",
+                "reason": "already_present",
+                "actual_paths": (path,),
+                "equivalent_section_digest": equivalent_digest,
+            }
+        )
 
     @property
     def current_location_unconfirmed(self) -> bool:
@@ -88,8 +90,14 @@ class Proposal(FrozenModel):
             raise ValueError(
                 "A confirmed save requires a location or an unconfirmed current location."
             )
+        if self.operation == "update" and self.target is None:
+            raise ValueError("An update requires an exact replacement section.")
+        if self.operation == "add" and (
+            self.target is not None or self.permission_id is not None
+        ):
+            raise ValueError("An add cannot carry replacement permission.")
         if self.duplicate_of is not None and self.disposition != "duplicate":
-            raise ValueError("Only duplicates can refer to an earlier proposal.")
+            raise ValueError("Only duplicates can refer to another proposal.")
         return self
 
 
@@ -106,10 +114,12 @@ type _SaveStatus = Literal[
 class LearningCounts(TypedDict):
     """Fixed learning-report counts and the aggregate saving status."""
 
-    validated_extracted_count: int
+    validated_extracted_count: int | None
     new_proposal_count: int | None
     duplicate_count: int
     saved_count: int
+    added_count: int
+    updated_count: int
     unsaved_count: int
     unconfirmed_count: int
     manual_action_count: int
@@ -117,9 +127,21 @@ class LearningCounts(TypedDict):
     save_status: _SaveStatus
 
 
+type PermissionIssue = Literal[
+    "unavailable",
+    "revocation_failed",
+    "grant_failed",
+    "grant_unconfirmed",
+    "grant_sync_failed",
+    "interrupted",
+    "capacity_limit",
+]
+
+
 class LearningOutcome(FrozenModel):
     """A run's extraction, saving, organization and report-delivery record."""
 
+    format_version: Literal[2] = 2
     identity: LearningIdentity
     summary_path: str
     receipt_path: str
@@ -127,6 +149,8 @@ class LearningOutcome(FrozenModel):
     extraction_reason_code: str
     extraction_reason: str
     child_artifact: str | None = None
+    reevaluation_artifact: str | None = None
+    reevaluation_failure: str = ""
     baseline_id: Digest | None = None
     proposals: tuple[Proposal, ...] = Field(default=(), max_length=5)
     organization_status: Literal[
@@ -143,45 +167,76 @@ class LearningOutcome(FrozenModel):
     delivery_errors: tuple[str, ...] = ()
     delivery_revision: int = Field(default=0, ge=0)
     terminal_delivery: Literal["unavailable", "emitted", "failed"] = "unavailable"
+    preparation_revision: int = Field(default=0, ge=0, le=1)
+    writes: tuple[PreparedWrite, ...] = ()
+    permission_issue: PermissionIssue | None = None
+    permission_retirement_failed: bool = False
+    interrupted_replacements: tuple[Digest, ...] = Field(default=(), max_length=5)
 
     @model_validator(mode="after")
     def validate_outcome(self) -> Self:
-        """Enforce extraction/report state and require links to earlier proposals."""
+        """Enforce extraction/report state and require links to primary proposals."""
         if self.extraction_status != "succeeded" and self.proposals:
             raise ValueError("Incomplete extraction cannot publish proposals.")
         if self.report_status != "prepared" and any(
             p.disposition == "pending" for p in self.proposals
         ):
             raise ValueError("A final report cannot contain pending proposals.")
-        earlier: set[str] = set()
+        by_id = {p.proposal_id: p for p in self.proposals}
+        interrupted = set(self.interrupted_replacements)
+        updates = {p.proposal_id for p in self.proposals if p.operation == "update"}
+        if (
+            len(interrupted) != len(self.interrupted_replacements)
+            or not interrupted <= updates
+        ):
+            raise ValueError("Interrupted replacements must identify distinct updates.")
+        if len(by_id) != len(self.proposals):
+            raise ValueError("Duplicate proposal identity.")
         for proposal in self.proposals:
-            if proposal.proposal_id in earlier:
-                raise ValueError("Duplicate proposal identity.")
-            if (
-                proposal.duplicate_of is not None
-                and proposal.duplicate_of not in earlier
-            ):
-                raise ValueError("A duplicate must refer to an earlier proposal.")
-            earlier.add(proposal.proposal_id)
+            if proposal.duplicate_of is None:
+                continue
+            primary = by_id.get(proposal.duplicate_of)
+            if primary is None:
+                raise ValueError(
+                    "A duplicate must refer to a proposal in the same receipt."
+                )
+            if primary.disposition == "duplicate":
+                raise ValueError("Duplicate chains are not permitted.")
+        written_ids = [key for write in self.writes for key in write.proposal_ids]
+        if (
+            len(written_ids) != len(set(written_ids))
+            or not set(written_ids) <= by_id.keys()
+        ):
+            raise ValueError(
+                "Prepared writes must identify distinct validated proposals."
+            )
         return self
 
-    def with_duplicate_locations(self) -> Self:
-        """Copy known locations from earlier saved proposals to their duplicates."""
-        saved = {
-            p.proposal_id: p.actual_paths
-            for p in self.proposals
-            if p.disposition == "saved"
-        }
-        return self.model_copy(
-            update={
-                "proposals": tuple(
-                    p.model_copy(update={"actual_paths": saved.get(p.duplicate_of, ())})
-                    if p.duplicate_of is not None
-                    else p
-                    for p in self.proposals
+    def with_duplicate_locations(self, matcher: LessonMatcher | None = None) -> Self:
+        """Only matching complete advice can inherit a primary's location."""
+        matcher = matcher or LessonMatcher(())
+        owners = {p.proposal_id: p for p in self.proposals}
+        linked = []
+        for proposal in self.proposals:
+            owner = owners.get(proposal.duplicate_of or "")
+            if owner is not None:
+                paths: tuple[str, ...] = ()
+                if owner.actual_paths and owner.disposition in {"saved", "duplicate"}:
+                    key = matcher.proposal_key(proposal.source_path, proposal.markdown)
+                    if key is not None and key == matcher.proposal_key(
+                        owner.source_path, owner.markdown
+                    ):
+                        paths = owner.actual_paths
+                proposal = proposal.model_copy(
+                    update={
+                        "actual_paths": paths,
+                        "duplicate_of": None
+                        if owner.disposition == "duplicate"
+                        else owner.proposal_id,
+                    }
                 )
-            }
-        )
+            linked.append(proposal)
+        return self.model_copy(update={"proposals": tuple(linked)})
 
     def counts(self) -> LearningCounts:
         """Count duplicates, new proposals and saves without conflating skipped and zero-new."""
@@ -212,10 +267,20 @@ class LearningOutcome(FrozenModel):
         else:
             saving = "none_saved" if unsaved else "not_needed"
         return {
-            "validated_extracted_count": len(states),
+            "validated_extracted_count": len(states)
+            if self.extraction_status == "succeeded"
+            else None,
             "new_proposal_count": total,
             "duplicate_count": duplicates,
             "saved_count": saved,
+            "added_count": sum(
+                p.disposition == "saved" and p.operation == "add"
+                for p in self.proposals
+            ),
+            "updated_count": sum(
+                p.disposition == "saved" and p.operation == "update"
+                for p in self.proposals
+            ),
             "unsaved_count": unsaved,
             "unconfirmed_count": uncertain,
             "manual_action_count": unsaved + uncertain,
@@ -224,267 +289,22 @@ class LearningOutcome(FrozenModel):
         }
 
     def payload(self) -> dict[str, object]:
-        """Serialize a receipt, omitting a zero revision and absent duplicate links."""
+        """Omit absent duplicate evidence and a zero delivery revision."""
         exclude: dict[str, bool | dict[int, set[str]]] = {
             "proposals": {
-                index: {"duplicate_of"}
+                index: {
+                    field
+                    for field in ("duplicate_of", "equivalent_section_digest")
+                    if getattr(proposal, field) is None
+                }
                 for index, proposal in enumerate(self.proposals)
-                if proposal.duplicate_of is None
             }
         }
+        if not self.permission_retirement_failed:
+            exclude["permission_retirement_failed"] = True
+        if not self.interrupted_replacements:
+            exclude["interrupted_replacements"] = True
         if not self.delivery_revision:
             exclude["delivery_revision"] = True
         payload = self.model_dump(mode="json", exclude=exclude)
         return {**payload, **self.counts()}
-
-
-def _quoted_evidence(item: EvidenceReceipt, target: Path) -> str:
-    quote = item.quote
-    if "[" in quote or "<" in quote:
-        source = item.source_locator
-        destination = (
-            target.as_posix()
-            if Path(source).is_absolute()
-            else f"{MEMORY_ROOT}/{target.name}"
-        )
-        env: dict[str, object] = {}
-        if item.quote_reference_definitions or "]:" in quote:
-            parse_markdown(f"{item.quote_reference_definitions}\n\n{quote}", env)
-        definitions = reference_definitions(env)
-        _, rendered = inline_evidence_links(
-            source, quote, definitions, MAX_EXPANDED_SECTION_BYTES, destination
-        )
-        # The lesson can use a reference defined only in its source report.
-        bindings = []
-        for label, ref in definitions.items():
-            href = evidence_destination(source, ref["href"], destination)
-            bindings.append(f"[{label}]: {reference_target(href, ref['title'])}")
-        quote = "\n\n".join(filter(None, (rendered, "\n".join(bindings))))
-    return "\n".join("> " + line for line in quote.splitlines())
-
-
-def _shorten_quote(quote: str, limit: int, assertion: str) -> str:
-    if len(quote) <= limit:
-        return quote
-    required_links = ""
-    # A shortened report can contain a link definition used by the lesson itself.
-    if "[" in assertion and "]:" in quote:
-        env: dict[str, object] = {}
-        parse_markdown(quote, env)
-        definitions = reference_definitions(env)
-        bindings = dict.fromkeys(
-            f"> [{label}]: {reference_target(href, title)}"
-            for _, label, href, title in reference_bindings(
-                assertion, inherited=definitions
-            )
-            if label in definitions
-        )
-        if bindings:
-            required_links = "\n".join(bindings) + "\n>\n"
-    preview = quote[: max(0, limit - len(required_links))]
-    if preview and not preview.endswith("\n") and quote[len(preview)] != "\n":
-        # A cut through a destination must not create a valid reference definition.
-        preview += " …"
-    return required_links + preview + _SHORTENED
-
-
-def _lesson_evidence(
-    evidence: tuple[EvidenceReceipt, ...],
-    assertion: str,
-    context_chars: int,
-    target: Path,
-) -> str:
-    citations = [
-        (
-            f"{item.source_locator} ({item.evidence_id}, {item.source_sha256})\n",
-            _quoted_evidence(item, target),
-            "\n" + "\n".join("- " + entry for entry in item.provenance),
-        )
-        for item in evidence
-    ]
-    available = (
-        _LESSON_CONTENT_CHARS
-        - len(assertion)
-        - context_chars
-        - sum(
-            len(source) + len(provenance) + len(_SHORTENED) + 2
-            for source, _, provenance in citations
-        )
-    )
-    limit = _LESSON_QUOTE_CHARS
-    # When mandatory content already uses the budget, keep evidence for the report.
-    if available >= len(citations):
-        limit = min(limit, available)
-    if sum(len(quote) for _, quote, _ in citations) > limit:
-        limit //= len(citations)
-    return "\n\n".join(
-        source + _shorten_quote(quote, limit, assertion) + provenance
-        for source, quote, provenance in citations
-    )
-
-
-@dataclass(frozen=True)
-class _RenderedCandidate:
-    markdown: str
-    heading: str
-    qualifications: tuple[str, ...]
-    evidence: tuple[EvidenceReceipt, ...]
-    topic: str | None
-
-
-def _render_candidate(
-    candidate: LessonProposal,
-    packet: EvidencePacket,
-    evidence_by_id: dict[str, EvidenceReceipt],
-    target: Path,
-) -> _RenderedCandidate:
-    if (
-        not candidate.evidence_ids
-        or not set(candidate.evidence_ids) <= evidence_by_id.keys()
-    ):
-        raise ValueError("Unknown or missing evidence reference.")
-    if (
-        "\n" in candidate.title
-        or not candidate.title.strip()
-        or not candidate.body.strip()
-    ):
-        raise ValueError("Incomplete candidate title or body.")
-    evidence = tuple(evidence_by_id[key] for key in candidate.evidence_ids)
-    qualifications = tuple(
-        dict.fromkeys(
-            (
-                *candidate.qualifications,
-                *packet.qualifications,
-                *(q for item in evidence for q in item.qualifications),
-            )
-        )
-    )
-    assertion = f"## {candidate.title}\n\n{LESSON_START}\n\n{candidate.body}"
-    if candidate.qualifications:
-        assertion += "\n\n" + "\n".join("- " + q for q in candidate.qualifications)
-    topic = candidate.tags[0] if candidate.tags else None
-    topic_line = f"\n\nTopic: {topic}" if topic else ""
-    limits = "\n".join(
-        "- " + item for item in qualifications if item not in candidate.qualifications
-    )
-    excerpts = _lesson_evidence(
-        evidence, assertion, len(limits) + len(topic_line), target
-    )
-    evidence_text = f"Evidence:\n{limits}\n\n{excerpts.strip()}{topic_line}"
-    evidence_text = evidence_text.replace("\r\n", "\n").replace("\r", "\n")
-    evidence_hash = hashlib.sha256(evidence_text.encode()).hexdigest()
-    markdown = (
-        f"{assertion}\n\n<!-- crewplane:evidence {evidence_hash} -->\n"
-        f"{evidence_text}\n{EVIDENCE_END}\n\n{LESSON_END}"
-    )
-    return _RenderedCandidate(
-        markdown, assertion.split("\n", 1)[0], qualifications, evidence, topic
-    )
-
-
-@dataclass(frozen=True)
-class _CandidateDecision:
-    disposition: Literal["duplicate", "unsaved", "pending"]
-    reason: str = ""
-    duplicate_path: str | None = None
-    duplicate_of: Digest | None = None
-
-
-def _decide_candidate(
-    candidate: LessonProposal,
-    rendered: _RenderedCandidate,
-    sections: tuple[MarkdownSection, ...],
-    proposals: list[Proposal],
-    target_source: str,
-    root_aliases: Mapping[str, str] | None,
-) -> _CandidateDecision:
-    substantive = lesson_assertion_meaning(
-        target_source, rendered.markdown, root_aliases
-    )
-    duplicate = find_duplicate_section(
-        sections, rendered.heading, substantive, rendered.topic, root_aliases
-    )
-    # Duplicates add no assertion beyond the canonical section or earlier proposal.
-    prior_assertions = tuple(p for p in proposals if p.disposition != "duplicate")
-    prior = next(
-        (
-            p
-            for p in prior_assertions
-            if _learning_match.topics_overlap(rendered.topic, p.topic)
-            and lesson_assertion_meaning(target_source, p.markdown, root_aliases)
-            == substantive
-        ),
-        None,
-    )
-    title = _learning_match.comparison_title(candidate.title).casefold()
-    conflict = (
-        candidate.conflicts_with_current_memory
-        or any(
-            s.headings
-            and _learning_match.comparison_title(s.headings[-1]).casefold() == title
-            and _learning_match.topics_overlap(
-                rendered.topic, _learning_match.section_topic(s)
-            )
-            for s in sections
-        )
-        or any(
-            _learning_match.comparison_title(p.title).casefold() == title
-            and _learning_match.topics_overlap(rendered.topic, p.topic)
-            for p in prior_assertions
-        )
-    )
-    if duplicate:
-        return _CandidateDecision(
-            "duplicate", "already_present", duplicate_path=duplicate.path
-        )
-    if prior:
-        return _CandidateDecision(
-            "duplicate", "duplicate_proposal", duplicate_of=prior.proposal_id
-        )
-    if conflict:
-        return _CandidateDecision("unsaved", "conflicting_current_memory")
-    return _CandidateDecision("pending")
-
-
-def classify_candidates(
-    document: CandidateDocument,
-    packet: EvidencePacket,
-    sections: tuple[MarkdownSection, ...],
-    target: Path,
-    identity: LearningIdentity,
-    root_aliases: Mapping[str, str] | None = None,
-) -> tuple[Proposal, ...]:
-    """Validate and classify lessons in document order using retained evidence."""
-    evidence_by_id = {item.evidence_id: item for item in packet.evidence}
-    target_source = target.name
-    proposals: list[Proposal] = []
-    for index, candidate in enumerate(document.lessons):
-        rendered = _render_candidate(candidate, packet, evidence_by_id, target)
-        decision = _decide_candidate(
-            candidate, rendered, sections, proposals, target_source, root_aliases
-        )
-        proposals.append(
-            Proposal(
-                proposal_id=digest_payload(
-                    (
-                        identity.artifact_key,
-                        identity.workflow_signature,
-                        index,
-                        rendered.markdown,
-                    )
-                ),
-                title=candidate.title,
-                markdown=rendered.markdown,
-                qualifications=rendered.qualifications,
-                evidence=rendered.evidence,
-                intended_path=str(target),
-                actual_paths=(str(target.parent / decision.duplicate_path),)
-                if decision.duplicate_path is not None
-                else (),
-                topic=rendered.topic,
-                disposition=decision.disposition,
-                duplicate_of=decision.duplicate_of,
-                reason=decision.reason,
-            )
-        )
-    return tuple(proposals)

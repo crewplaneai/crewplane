@@ -1,45 +1,63 @@
 """Move complete, verified Markdown sections with copy-before-removal publication."""
 
 import hashlib
-from collections import defaultdict
+from collections import Counter, defaultdict
 from collections.abc import Callable
 from dataclasses import dataclass, replace
 from functools import partial
+from itertools import chain
 from pathlib import Path
 from typing import Literal
 
-from crewplane.core.memory.learning import LearningOutcome, find_duplicate_section
+from crewplane.core.memory.learning import LearningOutcome
+from crewplane.core.memory.lesson_comparison import revision_digest
 from crewplane.core.memory.models import digest_payload
 from crewplane.core.memory.project import MEMORY_ROOT
-from crewplane.core.memory.sections import (
-    MarkdownSection,
-    SectionBudget,
-    section_markdown,
-)
+from crewplane.core.memory.sections import MarkdownSection
 
 from .io import complete_memory_io
+from .lesson_metadata import verified_section_topics
+from .lesson_publication import reconcile_publications
 from .organizer_links import FindMovedTarget, rewrite_links
 from .organizer_plan import Move, choose_move, plan_move
-from .publication_journal import Operation, WriteJournal, read_journal, write_journal
+from .permission_session import (
+    PermissionSession,
+    RetirementFailed,
+    RevocationFailed,
+    report_unretired_losses,
+)
+from .permissions import (
+    Permission,
+    PermissionChanged,
+    PermissionObservation,
+    permission_scope,
+)
+from .publication_io import (
+    LearningDisabled,
+    publish_operation,
+    validate_corpus,
+    verified_snapshot,
+    writer_lock,
+)
+from .publication_journal import (
+    Operation,
+    WriteJournal,
+    read_journal,
+    write_journal,
+)
 from .publication_locations import (
-    DuplicateLocations,
+    PublicationLocations,
+    PublicationView,
     confirmed_append_path,
-    duplicate_assertion,
     duplicate_path,
 )
 from .publication_recovery import (
     reconcile_append,
     verify_append_locations,
 )
-from .snapshot import SourceFile, SourceSnapshot, capture_snapshot
-from .writer import (
-    LearningDisabled,
-    expect_snapshot,
-    publish_operation,
-    validate_corpus,
-    writer_lock,
-)
+from .snapshot import SourceFile, SourceSnapshot
 
+type Revision = tuple[str, str]
 type _SectionInventory = dict[str, tuple[MarkdownSection, ...]]
 
 
@@ -49,71 +67,129 @@ class _PreparedMove:
     operations: tuple[Operation, ...]
     sections: _SectionInventory
     moved_proposal_ids: tuple[str, ...]
+    rewrites: dict[Revision, str]
 
 
 @dataclass(frozen=True)
 class _ReadyToOrganize:
     snapshot: SourceSnapshot
-    append_path: str
-    locations: DuplicateLocations
+    locations: PublicationLocations
+    journal: WriteJournal
+    deferred: LearningOutcome | None
+    lost_issuance_ids: frozenset[str]
+
+    def permission_failure(
+        self,
+        outcome: LearningOutcome,
+        issue: Literal["unavailable", "retirement_failed", "revocation_failed"],
+    ) -> LearningOutcome:
+        deferred = self.deferred or _defer_organization(
+            self.locations.verify_outcome(outcome)
+        )
+        if issue == "retirement_failed":
+            return deferred.model_copy(update={"permission_retirement_failed": True})
+        return deferred.model_copy(update={"permission_issue": issue})
 
 
-def _repaired_lesson_digests(
-    outcome: LearningOutcome,
-    memory_root: Path,
+def _rewritten_sections(
+    path: str,
+    previous: tuple[MarkdownSection, ...],
+    current: tuple[MarkdownSection, ...],
+    removed: set[int],
+    find_moved: FindMovedTarget,
+) -> dict[tuple[str, str], str]:
+    before = Counter(section.content for section in previous)
+    after = Counter(section.content for section in current)
+    rewrites = {}
+    # Removal preserves section order and copies append after existing sections.
+    retained = (section for section in previous if section.line not in removed)
+    for original, final in zip(retained, current, strict=False):
+        content = original.content
+        if (
+            content == final.content
+            or before[content] != 1
+            or after[final.content] != 1
+        ):
+            continue
+        try:
+            rewritten = rewrite_links(content, path, path, find_moved)
+        except ValueError:
+            continue
+        if rewritten == final.content:
+            rewrites[path, digest_payload(content)] = digest_payload(rewritten)
+    return rewrites
+
+
+def _move_link_rewrites(
+    move: Move,
     before: _SectionInventory,
     after: _SectionInventory,
     find_moved: FindMovedTarget,
-    root_path: str,
-    root_aliases: dict[str, str],
+) -> dict[Revision, str]:
+    removed = {section.line for section in move.sections}
+    return {
+        revision: digest
+        for path, previous in before.items()
+        if previous != after[path]
+        for revision, digest in _rewritten_sections(
+            path,
+            previous,
+            after[path],
+            removed if path == move.source else set(),
+            find_moved,
+        ).items()
+    }
+
+
+def _repaired_lesson_digests(
+    snapshot: SourceSnapshot,
+    outcome: LearningOutcome,
+    before: _SectionInventory,
+    after: _SectionInventory,
+    rewrites: dict[Revision, str],
+    published_digests: dict[tuple[str, str], str],
 ) -> dict[str, dict[str, str]]:
     repairs: dict[str, dict[str, str]] = defaultdict(dict)
+    for (published_path, proposal_id), published_digest in published_digests.items():
+        if new_digest := rewrites.get((published_path, published_digest)):
+            repairs[published_path][proposal_id] = new_digest
+    memory_root = snapshot.project_root / MEMORY_ROOT
     for proposal in outcome.proposals:
-        saved = proposal.disposition == "saved"
-        path = root_path if saved else duplicate_path(proposal, memory_root)
+        path = duplicate_path(proposal, memory_root)
         if path is None or before.get(path) == after.get(path):
             continue
-        heading, meaning = duplicate_assertion(proposal, root_aliases)
-        original = find_duplicate_section(
-            before.get(path, ()), heading, meaning, proposal.topic, root_aliases
-        )
-        if original is None or (saved and original.markdown != proposal.markdown):
-            continue
-        try:
-            rewritten = rewrite_links(original.markdown, path, path, find_moved)
-        except ValueError:
-            continue
-        if rewritten == original.markdown:
-            continue
-        retained = next(
-            (
-                section
-                for section in after.get(path, ())
-                if section.markdown == rewritten and section.scope == original.scope
-            ),
-            None,
-        )
-        if retained is not None:
-            repairs[path][proposal.proposal_id] = digest_payload(retained.content)
+        original_digest = proposal.equivalent_section_digest
+        if original_digest is None:
+            matcher = replace(snapshot.lesson_matcher, sections=before.get(path, ()))
+            matches = matcher.find_matching_advice(
+                proposal.source_path, proposal.markdown
+            )
+            if len(matches) != 1:
+                continue
+            original_digest = digest_payload(matches[0].content)
+        if digest := rewrites.get((path, original_digest)):
+            repairs[path][proposal.proposal_id] = digest
     return repairs
 
 
-def _copied_lesson_digests(
-    proposals: dict[str, str],
-    source: tuple[MarkdownSection, ...],
+def _moved_lesson_evidence(
+    move: Move,
     destination: tuple[MarkdownSection, ...],
-) -> dict[str, str]:
-    if not proposals:
-        return {}
-    meanings = {section.markdown: section.meaning for section in source}
-    contents: dict[str, set[str]] = defaultdict(set)
-    for section in destination:
-        contents[section.meaning].add(digest_payload(section.content))
-    digests = {}
-    for proposal_id, markdown in proposals.items():
-        if len(matches := contents[meanings[markdown]]) == 1:
-            digests[proposal_id] = next(iter(matches))
-    return digests
+    current_proposals: dict[str, str],
+) -> tuple[dict[str, str], dict[str, str]]:
+    current_ids = {digest: key for key, digest in current_proposals.items()}
+    copied = {}
+    removed = {}
+    for original, revised in zip(
+        move.sections, destination[-len(move.sections) :], strict=True
+    ):
+        digest = digest_payload(original.content)
+        # Earlier lessons have no proposal in this run. Pair their copy and removal
+        # using the current source section, without consulting another run.
+        key = current_ids.get(digest, original.identity)
+        removed[key] = digest
+        copied[key] = digest_payload(revised.content)
+    return copied, removed
 
 
 def _move_operations(
@@ -168,74 +244,62 @@ def _validate_intermediate_corpora(
     return parsed
 
 
-def _partially_overlaps_saved_proposal(
-    sections: tuple[MarkdownSection, ...], outcome: LearningOutcome
-) -> bool:
-    saved_markdown = tuple(
-        proposal.markdown
-        for proposal in outcome.proposals
-        if proposal.disposition == "saved"
-    )
-    return any(
-        section.markdown != markdown
-        and (section.markdown in markdown or markdown in section.markdown)
-        for section in sections
-        for markdown in saved_markdown
-    )
-
-
 def _prepare_move(
     snapshot: SourceSnapshot,
     outcome: LearningOutcome,
     move: Move,
     original_sections: _SectionInventory,
-    append: Operation,
+    journal: WriteJournal,
 ) -> _PreparedMove:
-    if move.source == append.path and _partially_overlaps_saved_proposal(
-        move.sections, outcome
-    ):
-        raise ValueError("The move would split a confirmed proposal.")
+    memory_root = snapshot.project_root / MEMORY_ROOT
+    saved = {p.proposal_id: p for p in outcome.proposals if p.disposition == "saved"}
+    published_digests = {
+        (op.path, key): digest
+        for op in journal.operations
+        for key, digest in op.section_digests.items()
+        if key in saved and str(memory_root / op.path) in saved[key].actual_paths
+    }
     proposed_sections: _SectionInventory = {}
     replacements, find_moved = plan_move(
-        snapshot, move, original_sections, proposed_sections, append.path
+        snapshot, move, original_sections, proposed_sections
     )
     manifest = dict(snapshot.manifest)
-    appended_ids = set(append.proposals)
-    moved_markdown = {s.markdown for s in move.sections}
+    moved_digests = {digest_payload(section.content) for section in move.sections}
     moved_proposals = {
-        p.proposal_id: p.markdown
-        for p in outcome.proposals
-        if p.proposal_id in appended_ids and p.markdown in moved_markdown
+        key: digest
+        for (path, key), digest in published_digests.items()
+        if path == move.source and digest in moved_digests
     }
     moved_proposal_ids = tuple(moved_proposals)
     operations = _move_operations(move, replacements, manifest, moved_proposal_ids)
     parsed = _validate_intermediate_corpora(
         snapshot, original_sections, proposed_sections, replacements, operations
     )
-    memory_root = snapshot.project_root / MEMORY_ROOT
-    root_aliases = snapshot.root_aliases
+    rewrites = _move_link_rewrites(move, original_sections, parsed, find_moved)
     repairs = _repaired_lesson_digests(
+        snapshot,
         outcome,
-        memory_root,
         original_sections,
         parsed,
-        find_moved,
-        append.path,
-        root_aliases,
+        rewrites,
+        published_digests,
     )
-    copied_digests = _copied_lesson_digests(
-        moved_proposals, move.sections, parsed[move.destination]
+    copied_digests, removed_lessons = _moved_lesson_evidence(
+        move,
+        parsed[move.destination],
+        moved_proposals,
     )
-    evidenced_operations = tuple(
+    operations = tuple(
         op.model_copy(
             update={
                 "repaired_lessons": repairs.get(op.path, {}),
                 "copied_lessons": copied_digests if op.stage == "copy" else {},
+                "removed_lessons": removed_lessons if op.stage == "remove" else {},
             }
         )
         for op in operations
     )
-    return _PreparedMove(replacements, evidenced_operations, parsed, moved_proposal_ids)
+    return _PreparedMove(replacements, operations, parsed, moved_proposal_ids, rewrites)
 
 
 def _publish_move(
@@ -244,8 +308,8 @@ def _publish_move(
     result_dir: Path,
     journal: WriteJournal,
     prepared: _PreparedMove,
-    learning_enabled: Callable[[], bool] | None,
-) -> SourceSnapshot:
+    check_authority: Callable[[], None],
+) -> tuple[SourceSnapshot, WriteJournal]:
     operations = prepared.operations
     completed = list(journal.operations)
     write_journal(
@@ -254,7 +318,7 @@ def _publish_move(
     expected = snapshot
     for index, operation in enumerate(operations):
         payload = prepared.replacements[operation.path]
-        publish_operation(fd, expected, operation, payload, learning_enabled)
+        publish_operation(fd, expected, operation, payload, check_authority)
         completed.append(operation.model_copy(update={"observed": True}))
         write_journal(
             result_dir,
@@ -269,7 +333,7 @@ def _publish_move(
         expected = replace(
             expected, files=tuple(confirmed_files[p] for p in sorted(confirmed_files))
         )
-    return expected
+    return expected, journal.model_copy(update={"operations": tuple(completed)})
 
 
 def _confirmed_move_outcome(
@@ -280,47 +344,191 @@ def _confirmed_move_outcome(
 ) -> LearningOutcome:
     memory_root = snapshot.project_root / MEMORY_ROOT
     destination = memory_root / move.destination
-    duplicates = DuplicateLocations(
+    locations = PublicationLocations(
         memory_root,
         prepared.sections,
-        (move.source, move.destination),
-        prepared.operations,
-        snapshot.root_aliases,
+        relocations={move.source: move.destination},
+        operations=prepared.operations,
+        aliases=snapshot.root_aliases,
+        rewrites=prepared.rewrites,
+        resolve_alias=snapshot.link_target_uri,
     )
     updated = outcome.model_copy(
         update={
             "organization_status": "succeeded",
             "proposals": tuple(
-                p.model_copy(update={"actual_paths": (str(destination),)})
+                p.model_copy(
+                    update={
+                        "actual_paths": (str(destination),),
+                        "last_confirmed_paths": (str(destination),),
+                    }
+                )
                 if p.proposal_id in prepared.moved_proposal_ids
                 else p
                 for p in outcome.proposals
             ),
         }
     )
-    return duplicates.verify_outcome(updated)
+    return locations.verify_outcome(updated)
+
+
+def _transfers(
+    snapshot: SourceSnapshot,
+    move: Move,
+    prepared: _PreparedMove,
+    permissions: dict[str, Permission],
+    attempt: str,
+) -> dict[Permission, Permission]:
+    """Pair moved sections by append order and retained sections by source order."""
+    final = replace(
+        snapshot.lesson_matcher,
+        sections=tuple(chain.from_iterable(prepared.sections.values())),
+    )
+    moved = dict(
+        zip(
+            (section.identity for section in move.sections),
+            prepared.sections[move.destination][-len(move.sections) :],
+            strict=True,
+        )
+    )
+    transfers = {}
+    for path, previous in snapshot.sections_by_path.items():
+        retained = iter(prepared.sections[path])
+        for original in previous:
+            updated = moved.get(original.identity)
+            if updated is None:
+                updated = next(retained, None)
+                if updated is None:
+                    raise ValueError("Filing would remove an unrelated lesson.")
+                if revision_digest(original) == revision_digest(updated):
+                    continue
+                # The plan verifies retained context before repairing document links.
+                # A prose-only repair changes the revision without changing the bullet.
+                if original.content != updated.content:
+                    key = (path, digest_payload(original.content))
+                    if prepared.rewrites.get(key) != digest_payload(updated.content):
+                        raise ValueError("Filing would change unrelated guidance.")
+            entry = permissions.get(original.identity)
+            if entry is None:
+                continue
+            if (
+                len(snapshot.lesson_matcher.find_equivalent_copies(original)) != 1
+                or len(final.find_equivalent_copies(updated)) != 1
+            ):
+                raise ValueError("Filing would create an ambiguous permission.")
+            transfers[entry] = Permission.issue(
+                updated, attempt, entry.issuance_id, entry.topic, entry.replaced
+            )
+    return transfers
+
+
+@dataclass
+class _Filing:
+    """Keep the confirmed save, attempted move and its evidence together."""
+
+    ready: _ReadyToOrganize
+    session: PermissionSession
+    journal: WriteJournal
+    outcome: LearningOutcome
+    revoked_move: Move | None = None
+
+    def publish(
+        self, fd: int, result_dir: Path, permissions: dict[str, Permission]
+    ) -> LearningOutcome:
+        if self.ready.deferred is not None:
+            return self.ready.deferred
+        snapshot = self.session.snapshot
+        locations = self.ready.locations
+        topics = verified_section_topics(snapshot, permissions)
+        move = choose_move(snapshot, locations.sections, snapshot.root_path, topics)
+        if move is None:
+            return locations.verify_outcome(self.outcome)
+        prepared = _prepare_move(
+            snapshot, self.outcome, move, locations.sections, self.journal
+        )
+        transfers = _transfers(
+            snapshot, move, prepared, permissions, self.outcome.identity.attempt_id
+        )
+        try:
+            self.session.revoke(
+                {entry.issuance_id for entry in transfers}, self.session.authorize
+            )
+        except RevocationFailed:
+            return self.ready.permission_failure(self.outcome, "revocation_failed")
+        except PermissionChanged:
+            return self.ready.permission_failure(self.outcome, "unavailable")
+
+        self.revoked_move = move
+        expected, self.journal = _publish_move(
+            fd, snapshot, result_dir, self.journal, prepared, self.session.authorize
+        )
+        verified = verified_snapshot(expected)
+        confirmed = _confirmed_move_outcome(verified, self.outcome, move, prepared)
+        if issue := self.session.grant(verified, tuple(transfers.values())):
+            confirmed = confirmed.model_copy(update={"permission_issue": issue})
+        return confirmed
+
+    def refresh_locations(self, outcome: LearningOutcome) -> LearningOutcome:
+        try:
+            refreshed = reconcile_publications(
+                outcome,
+                self.session.snapshot.project_root,
+                self.journal,
+                self.session.current,
+            )
+        except (OSError, ValueError):
+            return _clear_unverified_locations(
+                outcome, self.ready.locations.memory_root
+            )
+        return outcome.model_copy(update={"proposals": refreshed.proposals})
 
 
 def _execute(
     fd: int,
-    snapshot: SourceSnapshot,
+    ready: _ReadyToOrganize,
     result_dir: Path,
     outcome: LearningOutcome,
-    move: Move,
-    original_sections: _SectionInventory,
     learning_enabled: Callable[[], bool] | None,
 ) -> LearningOutcome:
-    journal = read_journal(result_dir)
-    if journal.identity != outcome.identity:
-        raise ValueError("Original learning attempt changed.")
-    prepared = _prepare_move(
-        snapshot, outcome, move, original_sections, journal.operations[0]
-    )
-    expected = _publish_move(
-        fd, snapshot, result_dir, journal, prepared, learning_enabled
-    )
-    expect_snapshot(expected)
-    return _confirmed_move_outcome(snapshot, outcome, move, prepared)
+    try:
+        session = PermissionSession.open(ready.snapshot, learning_enabled)
+    except PermissionChanged:
+        deferred = ready.permission_failure(outcome, "unavailable")
+        return report_unretired_losses(deferred, ready.lost_issuance_ids)
+    verified = session.snapshot
+    if verified is not ready.snapshot:
+        ready = replace(
+            ready,
+            snapshot=verified,
+            locations=replace(
+                ready.locations,
+                sections=verified.sections_by_path,
+                aliases=verified.root_aliases,
+                resolve_alias=verified.link_target_uri,
+            ),
+        )
+    filing = _Filing(ready, session, ready.journal, outcome)
+    try:
+        with session.publishing(ready.lost_issuance_ids) as permissions:
+            if read_journal(result_dir) != ready.journal:
+                raise ValueError("Original learning attempt changed.")
+            result = filing.publish(fd, result_dir, permissions)
+    except RetirementFailed:
+        return ready.permission_failure(outcome, "retirement_failed")
+    except (OSError, ValueError) as error:
+        result = _inspect_interruption(
+            outcome,
+            verified.project_root,
+            result_dir,
+            ready.locations.memory_root,
+            error,
+            filing.revoked_move,
+            session.current,
+        )
+    else:
+        if result.permission_issue or session.current != session.snapshot:
+            result = filing.refresh_locations(result)
+    return session.report(result)
 
 
 def _defer_organization(
@@ -343,7 +551,7 @@ def _defer_organization(
 def _clear_unverified_locations(
     outcome: LearningOutcome, memory_root: Path
 ) -> LearningOutcome:
-    verified = DuplicateLocations(memory_root, {}).verify_outcome(outcome)
+    verified = PublicationLocations(memory_root, {}).verify_outcome(outcome)
     return verify_append_locations(verified, ())
 
 
@@ -375,72 +583,105 @@ async def _preflight_organization(
     snapshot = None
     try:
         journal = await complete_memory_io(partial(read_journal, results))
-        snapshot = await complete_memory_io(partial(capture_snapshot, project))
+        observation = await complete_memory_io(
+            partial(PermissionObservation.capture, project)
+        )
+        snapshot = observation.snapshot
         memory_root = snapshot.project_root / MEMORY_ROOT
         if (
             journal.identity != outcome.identity
             or journal.baseline_id != outcome.baseline_id
-            or (snapshot.checkout, snapshot.directory)
-            != (journal.checkout, journal.directory)
+            or permission_scope(snapshot) != permission_scope(journal)
         ):
-            raise ValueError("The original append could not be verified.")
-        append = journal.operations[0]
+            raise ValueError("The original publication could not be verified.")
+        publications = {
+            op.path: op for op in journal.operations if op.stage in {"append", "update"}
+        }
         manifest = dict(snapshot.manifest)
-        append_path = confirmed_append_path(manifest, append, True)
-        if append_path not in (None, append.path) or append.path not in manifest:
+        renamed = any(
+            confirmed_append_path(manifest, op, True) not in (None, op.path)
+            for op in publications.values()
+        )
+        verified = outcome
+        checkout_changed = snapshot.checkout != journal.checkout
+        if checkout_changed or any(
+            manifest.get(path) != op.after for path, op in publications.items()
+        ):
             verified = await complete_memory_io(
                 partial(reconcile_append, outcome, project, journal, snapshot)
             )
-            return _defer_organization(verified, renamed=True)
         root_aliases = snapshot.root_aliases
-        budget = SectionBudget()
-        parsed = {
-            f.path: section_markdown(f.path, f.data, budget) for f in snapshot.files
-        }
+        parsed = snapshot.sections_by_path
     except (OSError, ValueError):
         return await _recover_preflight(
             outcome, project, memory_root, journal, snapshot
         )
-    verified = (
-        outcome
-        if manifest[append.path] == append.after
-        else verify_append_locations(outcome, parsed[append.path], snapshot.root_file)
+    current = PublicationLocations(
+        memory_root,
+        parsed,
+        aliases=root_aliases,
+        resolve_alias=snapshot.link_target_uri,
     )
-    current = DuplicateLocations(memory_root, parsed, aliases=root_aliases)
-    if verified != outcome:
-        return _defer_organization(current.verify_outcome(verified))
-    return _ReadyToOrganize(snapshot, append.path, current)
+    deferred = None
+    if checkout_changed or renamed or not publications.keys() <= manifest.keys():
+        deferred = _defer_organization(verified, renamed=renamed)
+    elif any(
+        (before.disposition, before.actual_paths)
+        != (after.disposition, after.actual_paths)
+        for before, after in zip(outcome.proposals, verified.proposals, strict=True)
+    ):
+        deferred = _defer_organization(current.verify_outcome(verified))
+    return _ReadyToOrganize(
+        snapshot, current, journal, deferred, observation.lost_issuance_ids
+    )
 
 
-async def _recover_move(
+def _inspect_interruption(
     outcome: LearningOutcome,
     project: Path,
     results: Path,
     memory_root: Path,
     error: OSError | ValueError,
+    move: Move | None = None,
+    current: PublicationView | None = None,
 ) -> LearningOutcome:
+    if move is not None:
+        outcome = outcome.model_copy(update={"permission_issue": "interrupted"})
     try:
         journal = read_journal(results)
-        verified = await complete_memory_io(
-            partial(reconcile_append, outcome, project, journal)
+        verified = reconcile_append(outcome, project, journal, current)
+        moves = tuple(
+            op for op in journal.operations if op.stage in {"copy", "links", "remove"}
         )
+        if moves and move is None:
+            verified = verified.model_copy(update={"permission_issue": "interrupted"})
         if isinstance(error, LearningDisabled):
+            observed = any(op.observed for op in moves)
+            reason = str(error)
+            if observed and verified.organization_reason:
+                reason = f"{reason} {verified.organization_reason}"
             return verified.model_copy(
                 update={
-                    "organization_status": "unconfirmed"
-                    if any(op.observed for op in journal.operations[1:])
-                    else "deferred",
-                    "organization_reason": str(error),
+                    "organization_status": "unconfirmed" if observed else "deferred",
+                    "organization_reason": reason,
                 }
             )
-        if len(journal.operations) > 1:
+        if moves:
             return verified
     except (OSError, ValueError):
         verified = _clear_unverified_locations(outcome, memory_root)
+    inspection = "Inspect the original and destination files."
+    if move is not None:
+        inspection = (
+            f"From the checkout root, inspect {MEMORY_ROOT}/{move.source} "
+            f"and {MEMORY_ROOT}/{move.destination}."
+        )
     return verified.model_copy(
         update={
             "organization_status": "failed",
-            "organization_reason": "Organization stopped before all moves could be confirmed. Inspect the original and destination files.",
+            "organization_reason": (
+                f"Organization stopped before all moves could be confirmed. {inspection}"
+            ),
         }
     )
 
@@ -464,26 +705,21 @@ async def organize_lessons(
     ready = await _preflight_organization(project, results, outcome)
     if isinstance(ready, LearningOutcome):
         return ready
-    snapshot = ready.snapshot
-    current = ready.locations
     try:
-        move = choose_move(snapshot, outcome, current.sections, ready.append_path)
-        if move is None:
-            return current.verify_outcome(outcome)
-        async with writer_lock(snapshot) as fd:
+        async with writer_lock(ready.snapshot) as fd:
             return await complete_memory_io(
-                partial(
-                    _execute,
-                    fd,
-                    snapshot,
-                    results,
-                    outcome,
-                    move,
-                    current.sections,
-                    learning_enabled,
-                )
+                partial(_execute, fd, ready, results, outcome, learning_enabled)
             )
     except (OSError, ValueError) as error:
-        return await _recover_move(
-            outcome, project, results, current.memory_root, error
+        if not isinstance(error, LearningDisabled):
+            outcome = report_unretired_losses(outcome, ready.lost_issuance_ids)
+        return await complete_memory_io(
+            partial(
+                _inspect_interruption,
+                outcome,
+                project,
+                results,
+                ready.locations.memory_root,
+                error,
+            )
         )

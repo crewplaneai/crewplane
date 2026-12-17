@@ -14,7 +14,7 @@ from .heading_qualifications import (
     named_step_qualifications,
 )
 from .procedure_checks import resolve_check_spans, step_runs
-from .section_scope import joined_spans, uncovered_spans
+from .section_scope import joined_spans
 
 _STEP_ID = r"(\d+(?:\.\d+)*)\b"
 _STEP = re.compile(rf"^step\s+{_STEP_ID}", re.IGNORECASE)
@@ -112,47 +112,6 @@ class HeadingTree:
     parents: dict[int, int]
     auxiliary: set[int]
     ordinary_topics: set[int]
-
-    def ancestors(self, index: int) -> tuple[int, ...]:
-        """Return source lines of enclosing headings, outermost first."""
-        parents = []
-        while (index := self.parents[index]) != -1:
-            parents.append(index)
-        return tuple(reversed(parents))
-
-    def qualification_spans(self, index: int) -> list[tuple[int, int]]:
-        """Join the qualification's subtree and resolved check spans."""
-        return joined_spans(
-            [(index, self.ends[index]), *self.qualification_checks.get(index, ())]
-        )
-
-    def document_restriction_spans(self) -> list[tuple[int, int]]:
-        """Return source-ordered spans for document-wide waivers and restrictions."""
-        spans: dict[int, int] = {}
-        checks: list[tuple[int, int]] = []
-        scopes: set[int] = set()
-        for index in self.file_wide_exceptions:
-            ancestors = self.ancestors(index)
-            for ancestor in ancestors:
-                spans.setdefault(ancestor, self.children[ancestor][0])
-            scopes.update(ancestors)
-            spans[index] = self.ends[index]
-            checks.extend(self.qualification_checks.get(index, ()))
-        if self.file_wide_exceptions:
-            scopes.add(-1)
-        for scope in scopes:
-            for restriction in self.qualifications[scope]:
-                if restriction in self.restrictive:
-                    spans[restriction] = self.ends[restriction]
-                    checks.extend(self.qualification_checks.get(restriction, ()))
-        end = -1
-        result = []
-        for first, last in sorted(spans.items()):
-            if first >= end:
-                result.append((first, last))
-                end = last
-        result.extend(uncovered_spans(joined_spans(checks), joined_spans(result)))
-        return sorted(result)
 
 
 def _is_shared_condition(title: str, parent: str | None) -> bool:

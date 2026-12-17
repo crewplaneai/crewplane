@@ -230,7 +230,11 @@ def _handle_parallel_results(
         successful=len(invocations) - failed_count,
         failed=failed_count,
     )
-    should_warn_partial = enforce_parallel_failure_policy(node, summary, telemetry)
+    try:
+        should_warn_partial = enforce_parallel_failure_policy(node, summary, telemetry)
+    except NodeExecutionError as exc:
+        failures = [result for result in results if isinstance(result, Exception)]
+        raise exc from ExceptionGroup("Parallel invocation failures", failures)
     if should_warn_partial:
         _warn_on_partial_parallel_failures(node, summary, telemetry)
     return summary

@@ -9,4 +9,3 @@ from crewplane.architecture.contracts.invocation_failures import (
 class FailureEvidence:
     summary: InvocationFailureSummary
     priority: int
-    sequence: int

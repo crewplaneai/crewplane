@@ -4,9 +4,8 @@ import pytest
 from typer.testing import CliRunner
 
 from crewplane.cli.app import app
-from crewplane.core.memory.candidates import LessonProposal
 from tests.helpers.hybrid_memory import install_cli_fixture
-from tests.helpers.memory import initialize_memory
+from tests.helpers.memory import compatible_lesson, initialize_memory
 from tests.helpers.platforms import requires_project_memory, symlink_or_skip
 
 
@@ -34,8 +33,8 @@ def test_search_inherits_each_limit_unless_overridden(tmp_path, monkeypatch):
     install_cli_fixture(monkeypatch)
     initialize_memory(
         tmp_path,
-        LessonProposal(title="Parking A", body="Parking rules for visitors"),
-        LessonProposal(title="Parking B", body="Parking rules for staff"),
+        compatible_lesson(title="Parking A", body="Parking rules for visitors"),
+        compatible_lesson(title="Parking B", body="Parking rules for staff"),
     )
     config = tmp_path / ".crewplane/config.yml"
     config.write_bytes(b"settings: {memory: {max_records: 1, max_chars: 1}}\n")
@@ -58,9 +57,7 @@ def test_search_honors_a_character_budget_above_the_default(tmp_path, monkeypatc
     memory = tmp_path / ".crewplane/memory"
     memory.mkdir(parents=True)
     (memory / "MEMORY.md").write_bytes(
-        b"## LedgerBatch\n\n"
-        + b"Retain every ledger entry. " * 320
-        + b"End of ledger.\n"
+        b"- LedgerBatch: " + b"Retain every ledger entry. " * 320 + b"End of ledger.\n"
     )
     runner = CliRunner()
     default = runner.invoke(app, ["memory", "search", "LedgerBatch"])
@@ -86,7 +83,7 @@ def test_search_ignores_the_initialized_root_title_and_filename_for_admission(
     path = tmp_path / ".crewplane/memory/MEMORY.md"
     path.write_bytes(
         (root_heading or path.read_bytes())
-        + b"\n## Payment retry\n\nUse an idempotency key.\n"
+        + b"\n- Payment retry: Use an idempotency key.\n"
     )
 
     unrelated = runner.invoke(
@@ -99,7 +96,7 @@ def test_search_ignores_the_initialized_root_title_and_filename_for_admission(
     assert relevant.exit_code == 0, relevant.output
     assert "Use an idempotency key." in relevant.output
 
-    path.write_bytes(path.read_bytes() + b"\nMonitor project memory consumption.\n")
+    path.write_bytes(path.read_bytes() + b"\n- Monitor project memory consumption.\n")
     substantive = runner.invoke(
         app, ["memory", "search", "Reduce project memory consumption"]
     )
@@ -121,7 +118,7 @@ def test_search_abstains_for_generated_root_filename_across_case_only_rename(
     if not observed.exists():
         pytest.skip("The test volume uses case-sensitive names.")
     root.write_bytes(
-        root.read_bytes() + b"\n## Payment retry\n\nUse an idempotency key.\n"
+        root.read_bytes() + b"\n- Payment retry: Use an idempotency key.\n"
     )
     before = runner.invoke(app, ["memory", "search", "Reduce MEMORY.md consumption"])
     assert before.exit_code == 0, before.output

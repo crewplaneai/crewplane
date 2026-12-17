@@ -22,8 +22,9 @@ from tests.helpers.platforms import requires_project_memory
 pytestmark = requires_project_memory
 
 
+@pytest.mark.parametrize("matching", [False, True])
 def test_finish_pending_distinguishes_empty_selection_and_refreshes_duplicates(
-    tmp_path,
+    tmp_path, matching
 ):
     initialize_directory(tmp_path)
     snapshot = capture_snapshot(tmp_path)
@@ -36,6 +37,7 @@ def test_finish_pending_distinguishes_empty_selection_and_refreshes_duplicates(
             update={
                 "disposition": "duplicate",
                 "duplicate_of": pending.proposal_id,
+                "markdown": pending.markdown if matching else "- Different advice.",
                 "actual_paths": (pending.intended_path,),
             }
         )
@@ -49,7 +51,8 @@ def test_finish_pending_distinguishes_empty_selection_and_refreshes_duplicates(
     assert cleared == duplicate.model_copy(update={"actual_paths": ()})
     assert saved.disposition == "saved"
     assert saved.reason == "confirmed"
-    assert saved.actual_paths == inherited.actual_paths == (pending.intended_path,)
+    assert saved.actual_paths == (pending.intended_path,)
+    assert inherited.actual_paths == (saved.actual_paths if matching else ())
     assert outcome.proposals == (pending, duplicate)
 
 

@@ -27,6 +27,7 @@ from crewplane.artifacts.naming import node_state_relative_path
 from crewplane.cli.run.execution import execute_workflow_run
 from crewplane.core.config import MemorySettings
 from crewplane.core.execution_state import ResumeOrigin, ReviewCheckpointResumeSummary
+from crewplane.core.memory.lesson_rendering import render_candidate
 from crewplane.core.memory.markdown import MAX_MARKDOWN_LINES
 from crewplane.core.memory.models import EvidenceReceipt, digest_payload
 from crewplane.core.memory.packets import EvidencePacket
@@ -36,7 +37,7 @@ from tests.helpers.foreach import (
     workflow_document,
     write_workflow_document,
 )
-from tests.helpers.memory import evidence_receipt, initialize_memory
+from tests.helpers.memory import compatible_lesson, evidence_receipt, initialize_memory
 from tests.helpers.memory_runtime import setup_parent
 from tests.helpers.mock_resume import write_executor_fixture
 from tests.helpers.platforms import requires_project_memory
@@ -459,6 +460,21 @@ def test_partial_invocation_failure_is_preserved_despite_completed_node(tmp_path
     packet = capture_evidence(parent.plan, parent.stages_dir, parent.results_dir)
     assert any("1 failed" in value for value in packet.qualifications)
     assert any("second_provider" in value for value in packet.evidence[0].provenance)
+    failed_source = packet.evidence[0]
+    clean_source = evidence_receipt()
+    by_id = {item.evidence_id: item for item in (failed_source, clean_source)}
+    caveat = (
+        "Verify this guidance independently because a contributing invocation failed."
+    )
+    for source in (failed_source, clean_source):
+        candidate = compatible_lesson(
+            title="Verification",
+            body="Check both backends.",
+            evidence_ids=(source.evidence_id,),
+        )
+        rendered = render_candidate(candidate, by_id, tmp_path / "MEMORY.md")
+        assert (caveat in rendered.markdown) == (source is failed_source)
+        assert "second_provider" not in rendered.markdown
 
 
 @requires_project_memory

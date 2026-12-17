@@ -1,18 +1,19 @@
 """Verify protected Markdown locations recorded by learning attempts."""
 
 import os
-from collections.abc import Mapping
+from collections.abc import Callable
 from contextlib import suppress
 from dataclasses import dataclass, field
 from functools import cached_property
 from pathlib import Path
+from typing import Literal
 
 from crewplane.core.memory.learning import (
     LearningOutcome,
     Proposal,
-    find_duplicate_section,
-    lesson_assertion_meaning,
 )
+from crewplane.core.memory.lesson_comparison import SectionRevision
+from crewplane.core.memory.lesson_matcher import LessonMatcher
 from crewplane.core.memory.models import digest_payload
 from crewplane.core.memory.project import MEMORY_FILE, MEMORY_ROOT
 from crewplane.core.memory.sections import (
@@ -21,6 +22,7 @@ from crewplane.core.memory.sections import (
     section_markdown,
 )
 
+from .publication_append_evidence import same_lesson_evidence
 from .publication_journal import Operation
 from .snapshot import (
     SourceFile,
@@ -31,6 +33,8 @@ from .snapshot import (
     memory_directory,
     read_source_files,
 )
+
+type PublicationView = SourceSnapshot | Literal["partial"]
 
 
 @dataclass(frozen=True)
@@ -46,6 +50,7 @@ class PublicationSources:
     files: dict[str, SourceFile | None]
     complete: bool = False
     aliases: dict[str, str] = field(default_factory=dict)
+    resolve_alias: Callable[[str], str | None] | None = None
 
     def current_path(self, path: str) -> str:
         """Return the observed spelling of a verified alias, or the input path."""
@@ -59,6 +64,12 @@ class PublicationSources:
         """Verify the before-digest, or require confirmed absence if it is None."""
         path = self.current_path(append.path)
         return path in self.files and self.manifest.get(path) == append.before
+
+    def operation_path(self, operation: Operation) -> str:
+        """Use a verified rename only for operations that publish lesson content."""
+        if operation.stage in {"append", "update", "copy"}:
+            return self.confirmed_append(operation) or self.current_path(operation.path)
+        return self.current_path(operation.path)
 
     def confirmed_append(self, append: Operation) -> str | None:
         """Prefer the verified spelling before considering a unique observed move."""
@@ -120,61 +131,91 @@ def _path_relative_to_memory(recorded: str, memory_root: Path) -> str | None:
     return path.relative_to(memory_root).as_posix()
 
 
-def duplicate_assertion(
-    proposal: Proposal, link_aliases: Mapping[str, str] | None = None
-) -> tuple[str, str]:
-    """Return the heading and assertion identity using the intended source and aliases."""
-    return (
-        proposal.markdown.partition("\n")[0],
-        lesson_assertion_meaning(
-            Path(proposal.intended_path).name, proposal.markdown, link_aliases
-        ),
-    )
-
-
 @dataclass(frozen=True)
-class DuplicateLocations:
-    """Verify recorded duplicate locations against sections and publication evidence."""
+class PublicationLocations:
+    """Verify saved, duplicate and conflicting lessons against published Markdown."""
 
     memory_root: Path
     sections: dict[str, tuple[MarkdownSection, ...]]
-    relocation: tuple[str, str] | None = None
+    relocations: dict[str, str] = field(default_factory=dict)
     operations: tuple[Operation, ...] = ()
     aliases: dict[str, str] = field(default_factory=dict)
+    rewrites: dict[tuple[str, str], str] = field(default_factory=dict)
+    resolve_alias: Callable[[str], str | None] | None = None
 
     def verify(self, proposal: Proposal) -> Proposal:
-        """Update or clear a recorded existing-memory duplicate; leave others alone."""
+        """Refresh report locations without changing the extractor's comparison."""
+        if proposal.conflicting_sections:
+            current = tuple(
+                self._current_conflict(section)
+                for section in proposal.conflicting_sections
+            )
+            return proposal.model_copy(update={"conflicting_sections": current})
+        if proposal.disposition == "saved":
+            return self.with_organized_markdown(proposal)
         recorded = _recorded_duplicate_path(proposal)
         if recorded is None:
             return proposal
         path = _path_relative_to_memory(recorded, self.memory_root)
         if path is not None and (confirmed := self._confirmed_path(proposal, path)):
-            return proposal.model_copy(
+            located = proposal.model_copy(
                 update={"actual_paths": (str(self.memory_root / confirmed),)}
             )
+            return self.with_organized_markdown(located)
         return proposal.model_copy(update={"actual_paths": ()})
 
+    def _current_conflict(self, original: SectionRevision) -> SectionRevision:
+        path = self.aliases.get(original.path, original.path)
+        digest = self.rewrites.get(
+            (path, original.content_digest), original.content_digest
+        )
+        matches = [
+            section
+            for section in self.sections.get(path, ())
+            if digest_payload(section.content) == digest
+        ]
+        if len(matches) == 1:
+            return SectionRevision.capture(matches[0])
+        if not matches and (copy := self._verified_copy(path, original.content_digest)):
+            return SectionRevision.capture(copy)
+        return original.model_copy(update={"location_unconfirmed": True})
+
     @cached_property
-    def repaired_contents(self) -> dict[str, set[str]]:
-        """Cache current section digests by distinct observed path of a repair."""
-        repaired_paths = {
-            self.aliases.get(op.path, op.path)
-            for op in self.operations
-            if op.repaired_lessons
-        }
-        return {
-            path: {
-                digest_payload(section.content)
+    def organized_sections(self) -> dict[tuple[str, str], MarkdownSection]:
+        """Index verified sections by absolute location and this operation's key."""
+        organized = {}
+        for op in self.operations:
+            fingerprints = op.copied_lessons | op.repaired_lessons
+            if not fingerprints:
+                continue
+            path = self.aliases.get(op.path, op.path)
+            location = str(self.memory_root / path)
+            sections = {
+                digest_payload(section.content): section
                 for section in self.sections.get(path, ())
             }
-            for path in repaired_paths
-        }
+            for key, digest in fingerprints.items():
+                if digest in sections:
+                    organized[location, key] = sections[digest]
+        return organized
+
+    def with_organized_markdown(self, proposal: Proposal) -> Proposal:
+        if len(proposal.actual_paths) == 1:
+            key = (proposal.actual_paths[0], proposal.proposal_id)
+            if section := self.organized_sections.get(key):
+                return proposal.model_copy(
+                    update={"organized_markdown": section.markdown}
+                )
+        return proposal
 
     def verify_outcome(self, outcome: LearningOutcome) -> LearningOutcome:
-        """Verify existing-memory duplicates, then inherit locations from saved proposals."""
+        """Check reported locations and resolve inherited advice in the same snapshot."""
+        matcher = LessonMatcher(
+            (), self.resolve_alias or self.root_aliases.get, self.memory_root
+        )
         return outcome.model_copy(
             update={"proposals": tuple(self.verify(p) for p in outcome.proposals)}
-        ).with_duplicate_locations()
+        ).with_duplicate_locations(matcher)
 
     @cached_property
     def root_aliases(self) -> dict[str, str]:
@@ -187,38 +228,64 @@ class DuplicateLocations:
 
     def _confirmed_path(self, proposal: Proposal, recorded: str) -> str | None:
         path = self.aliases.get(recorded, recorded)
-        heading, meaning = duplicate_assertion(proposal, self.root_aliases)
 
         def matches_assertion(candidate: str) -> bool:
+            current = self.sections.get(candidate, ())
+            if proposal.equivalent_section_digest and any(
+                digest_payload(section.content) == proposal.equivalent_section_digest
+                and same_lesson_evidence(path, candidate, section.content)
+                for section in current
+            ):
+                return True
             return bool(
-                find_duplicate_section(
-                    self.sections.get(candidate, ()),
-                    heading,
-                    meaning,
-                    proposal.topic,
-                    self.root_aliases,
-                )
+                LessonMatcher(
+                    current,
+                    self.resolve_alias or self.root_aliases.get,
+                    self.memory_root,
+                ).find_matching_advice(proposal.source_path, proposal.markdown)
             )
 
-        if matches_assertion(path) or self._matches_repair(proposal.proposal_id, path):
+        if (
+            matches_assertion(path)
+            or (str(self.memory_root / path), proposal.proposal_id)
+            in self.organized_sections
+        ):
             return path
-        if self.relocation is None or self.relocation[0] not in {recorded, path}:
+        if proposal.equivalent_section_digest:
+            copied = self._verified_copy(path, proposal.equivalent_section_digest)
+            if copied is not None:
+                return copied.path
+        destination = self.relocations.get(recorded) or self.relocations.get(path)
+        if destination is None:
             return None
-        destination = self.aliases.get(self.relocation[1], self.relocation[1])
+        destination = self.aliases.get(destination, destination)
         return destination if matches_assertion(destination) else None
 
-    def _matches_repair(self, proposal_id: str, path: str) -> bool:
-        return any(
-            digest in self.repaired_contents[path]
+    def _verified_copy(
+        self, source: str, original_digest: str
+    ) -> MarkdownSection | None:
+        """Follow a rebased lesson using this move's copy and removal fingerprints."""
+        keys = {
+            key
             for op in self.operations
-            if self.aliases.get(op.path, op.path) == path
-            and (digest := op.repaired_lessons.get(proposal_id))
-        )
+            if self.aliases.get(op.path, op.path) == source
+            for key, digest in op.removed_lessons.items()
+            if digest == original_digest
+        }
+        for op in self.operations:
+            for move_key in keys & op.copied_lessons.keys():
+                destination = self.aliases.get(op.path, op.path)
+                key = (str(self.memory_root / destination), move_key)
+                if section := self.organized_sections.get(key):
+                    return section
+        return None
 
 
-def duplicate_paths(outcome: LearningOutcome, memory_root: Path) -> set[str]:
-    """Collect distinct in-root paths recorded for existing-memory duplicates."""
-    return {path for p in outcome.proposals if (path := duplicate_path(p, memory_root))}
+def report_paths(outcome: LearningOutcome, memory_root: Path) -> set[str]:
+    """Collect paths to recheck for existing duplicates and unresolved conflicts."""
+    return {
+        section.path for p in outcome.proposals for section in p.conflicting_sections
+    } | {path for p in outcome.proposals if (path := duplicate_path(p, memory_root))}
 
 
 def _sections_at(
@@ -236,18 +303,18 @@ def _sections_at(
     return sections
 
 
-def verify_duplicate_locations(
+def verify_report_locations(
     project: Path,
     outcome: LearningOutcome,
     baseline: SourceSnapshot | None = None,
 ) -> LearningOutcome:
-    """Refresh recorded duplicates against current files and the baseline identity.
+    """Refresh duplicate and conflict locations against the original checkout.
 
     If no baseline is supplied, use the checkout and directory found at entry.
     If there are no in-root paths to verify, return the outcome unchanged.
     """
     memory_root = project / MEMORY_ROOT
-    paths = duplicate_paths(outcome, memory_root)
+    paths = report_paths(outcome, memory_root)
     if not paths:
         return outcome
     if baseline is None:
@@ -258,17 +325,19 @@ def verify_duplicate_locations(
     else:
         checkout, directory = baseline.checkout, baseline.directory
     intended = {
-        Path(p.intended_path).name
+        path
         for p in outcome.proposals
         if p.disposition == "duplicate"
+        and (path := _path_relative_to_memory(p.intended_path, memory_root)) is not None
     }
     sources = publication_sources(
         project, checkout, directory, (*sorted(paths), *sorted(intended - paths))
     )
-    return DuplicateLocations(
+    return PublicationLocations(
         memory_root,
         sources.sections_at(paths),
         aliases=sources.aliases,
+        resolve_alias=sources.resolve_alias,
     ).verify_outcome(outcome)
 
 
@@ -277,18 +346,19 @@ def publication_sources(
     checkout: tuple[str, ...],
     directory: tuple[int, int],
     paths: tuple[str, ...],
-    current: SourceSnapshot | None = None,
+    current: PublicationView | None = None,
 ) -> PublicationSources:
     """Get protected evidence from the expected checkout and memory directory.
 
-    Prefer a complete snapshot; if capture fails, inspect only the requested
-    paths and root spellings. Reject a snapshot from a different identity.
+    Read-only callers can request a fresh capture by omitting the view.
+    A locked publisher supplies its final view, including explicit partial
+    evidence when the complete corpus could not be captured.
     """
     paths = tuple(dict.fromkeys((*paths, MEMORY_FILE, MEMORY_FILE.lower())))
     if current is None:
         with suppress(OSError, ValueError):
             current = capture_snapshot(project)
-    if current is None:
+    if current is None or current == "partial":
         return _partial_publication_sources(project, checkout, directory, paths)
     if (current.checkout, current.directory) != (checkout, directory):
         return PublicationSources(project / MEMORY_ROOT, {})
@@ -306,6 +376,7 @@ def _complete_publication_sources(
         files,
         complete=True,
         aliases=aliases,
+        resolve_alias=current.link_target_uri,
     )
 
 
