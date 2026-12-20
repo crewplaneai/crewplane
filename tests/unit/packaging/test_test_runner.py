@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import argparse
+import errno
 import io
 import json
 import os
@@ -27,7 +28,11 @@ def test_shutdown_cleans_only_surviving_descendants(
     started = "Sun Oct 11 10:00:00 2026"
     later = "Sun Oct 11 10:00:01 2026"
     table = Mock(
-        return_value=f"101 100 {started}\n102 101 {started}\n999 500 {started}\n"
+        return_value=(
+            f"101 100 100 S {started}\n"
+            f"102 101 102 Ss {started}\n"
+            f"999 500 500 S {started}\n"
+        )
     )
     monkeypatch.setattr(test_process.subprocess, "check_output", table)
     kill = Mock()
@@ -45,10 +50,10 @@ def test_shutdown_cleans_only_surviving_descendants(
     owned.signal_shutdown()
     group_signal.assert_called_once_with(100, signal.SIGINT)
 
-    table.return_value = f"101 500 {later}\n999 500 {started}\n"
+    table.return_value = f"101 500 500 S {later}\n999 500 500 S {started}\n"
     if provider_state != "exited":
         provider_start = started if provider_state == "reparented" else later
-        table.return_value += f"102 1 {provider_start}\n"
+        table.return_value += f"102 1 102 Ss {provider_start}\n"
     owned.close(timeout=0.3)
 
     if provider_state == "reparented":
@@ -57,6 +62,68 @@ def test_shutdown_cleans_only_surviving_descendants(
     else:
         kill.assert_not_called()
     process.wait.assert_called_once_with(timeout=0.3)
+
+
+@requires_posix
+@pytest.mark.parametrize("detached_running", [False, True])
+def test_macos_shutdown_handles_zombie_only_group(
+    monkeypatch: pytest.MonkeyPatch, detached_running: bool
+) -> None:
+    monkeypatch.setattr(sys, "platform", "darwin")
+    denied = PermissionError(errno.EPERM, "Operation not permitted")
+    monkeypatch.setattr(os, "killpg", Mock(side_effect=denied))
+    kill = Mock()
+    monkeypatch.setattr(os, "kill", kill)
+    started = "Sun Oct 11 10:00:00 2026"
+    table = f"101 1 100 Z+ {started}\n999 1 999 S {started}\n"
+    if detached_running:
+        table += f"102 1 102 Ss {started}\n"
+    monkeypatch.setattr(subprocess, "check_output", Mock(return_value=table))
+    process = Mock(pid=100)
+    process.poll.return_value = -signal.SIGKILL
+    owned = test_process.OwnedProcess(process)
+    owned.descendants = {101: started, 102: started}
+
+    assert owned.has_children() is detached_running
+    owned.close(timeout=0.3)
+
+    if detached_running:
+        kill.assert_called_once_with(102, signal.SIGKILL)
+    else:
+        kill.assert_not_called()
+    process.wait.assert_called_once_with(timeout=0.3)
+
+
+@requires_posix
+@pytest.mark.parametrize(
+    ("platform", "leader_status", "member_state", "error_number"),
+    [
+        ("darwin", None, "Z", errno.EPERM),
+        ("darwin", 0, "S", errno.EPERM),
+        ("darwin", 0, "Z", errno.EACCES),
+        ("linux", 0, "Z", errno.EPERM),
+    ],
+)
+def test_group_permission_errors_surface_during_probe_and_shutdown(
+    monkeypatch: pytest.MonkeyPatch,
+    platform: str,
+    leader_status: int | None,
+    member_state: str,
+    error_number: int,
+) -> None:
+    monkeypatch.setattr(sys, "platform", platform)
+    denied = PermissionError(error_number, os.strerror(error_number))
+    monkeypatch.setattr(os, "killpg", Mock(side_effect=denied))
+    table = f"101 1 100 {member_state} Sun Oct 11 10:00:00 2026\n"
+    monkeypatch.setattr(subprocess, "check_output", Mock(return_value=table))
+    process = Mock(pid=100)
+    process.poll.return_value = leader_status
+    owned = test_process.OwnedProcess(process)
+
+    with pytest.raises(PermissionError):
+        owned.has_children()
+    with pytest.raises(PermissionError):
+        owned.kill()
 
 
 @requires_posix
