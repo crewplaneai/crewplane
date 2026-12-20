@@ -15,6 +15,7 @@ from crewplane.architecture.contracts.invocation import (
 from crewplane.core.value_checks import optional_strict_int
 from crewplane.core.workflow.keywords import ProviderRole
 
+from .checks import CheckCapture
 from .json import JsonObject
 from .logging import LogLevel
 
@@ -194,6 +195,7 @@ class InvocationEventPayload(EventPayload):
     failure_source: str | None = None
     failure_advice: str | None = None
     provider_usage_report_count: int | None = None
+    checks: CheckCapture | None = None
 
     def __post_init__(self) -> None:
         if self.provider_tokens is not None:
@@ -206,6 +208,7 @@ class InvocationEventPayload(EventPayload):
     @override
     def as_event_fields(self) -> JsonObject:
         return {
+            **({"checks": self.checks.model_dump(mode="json")} if self.checks else {}),
             "attempt_count": self.attempt_count,
             "cli_captured": self.cli_captured,
             "output_extraction_status": self.output_extraction_status,

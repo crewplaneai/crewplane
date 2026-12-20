@@ -61,6 +61,21 @@ def test_stream_selection_is_eager_and_file_reads_are_lazy(
         list(removed_file_lines)
 
 
+def test_check_capture_is_immutable_and_optional():
+    from crewplane.architecture.contracts import OutputExtractionResult
+    from crewplane.architecture.contracts.checks import CheckCapture, CheckObservation
+
+    assert OutputExtractionResult("answer", "success").checks is None
+    item = CheckObservation(result="failed", ordinal=1, passed=0, failed=1, skipped=0)
+    capture = CheckCapture(observations=(item,))
+    assert capture.at_attempt(2).observations[0].attempt == 2
+    assert item.attempt == 1
+    with pytest.raises(ValueError):
+        item.failed = 0
+    with pytest.raises(ValueError):
+        CheckCapture(observations=(item, item))
+
+
 def test_log_presentation_profile_normalizes_safe_unknown_profiles() -> None:
     assert (
         normalize_log_presentation_profile(" Vendor.Profile-1 ") == "vendor.profile-1"

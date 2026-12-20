@@ -104,6 +104,28 @@ class ReviewCheckpointResumeSummary(BaseModel):
         return self
 
 
+class MemoryOutput(BaseModel):
+    """One successful invocation bound to its published Markdown bytes."""
+
+    model_config = ConfigDict(extra="forbid", frozen=True, strict=True)
+
+    task_id: str = Field(min_length=1)
+    role: Literal["executor", "reviewer"]
+    audit_round_num: int | None = Field(default=None, ge=1)
+    round_num: int = Field(ge=0)
+    relative_path: str
+    size_bytes: int = Field(gt=0)
+    sha256: str = Field(pattern=r"^[0-9a-f]{64}$")
+    selected: bool
+
+    @field_validator("relative_path")
+    @classmethod
+    def validate_locator(cls, value: str) -> str:
+        if not is_safe_relative_path(value):
+            raise ValueError("Invocation output must be a relative POSIX path.")
+        return value
+
+
 class NodeState(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
@@ -119,9 +141,35 @@ class NodeState(BaseModel):
     status: Literal["succeeded"] = "succeeded"
     completed_at: str
     artifacts: list[ArtifactDescriptor] = Field(default_factory=list)
+    memory_outputs: list[MemoryOutput] | None = None
+    omitted_memory_outputs: int | None = Field(default=None, ge=1, strict=True)
     generated_files: list[ArtifactDescriptor] = Field(default_factory=list)
     workspace: JsonObject | None = None
     resume_origin: ResumeOrigin | None = None
+
+    @model_validator(mode="before")
+    @classmethod
+    def isolate_invalid_history(cls, value: object) -> object:
+        """A rejected optional descriptor must not invalidate canonical resume data."""
+        if not isinstance(value, dict) or not isinstance(
+            value.get("memory_outputs"), list
+        ):
+            return value
+        retained = []
+        for item in value["memory_outputs"]:
+            try:
+                retained.append(MemoryOutput.model_validate(item))
+            except ValueError:
+                continue
+        rejected = len(value["memory_outputs"]) - len(retained)
+        omitted = value.get("omitted_memory_outputs")
+        if rejected and (omitted is None or type(omitted) is int and omitted > 0):
+            return {
+                **value,
+                "memory_outputs": retained,
+                "omitted_memory_outputs": (omitted or 0) + rejected,
+            }
+        return value
 
     @field_validator(
         "workflow_identity",

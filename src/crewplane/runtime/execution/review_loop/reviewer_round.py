@@ -413,6 +413,9 @@ def evaluate_reviewer_output(
                 invocation_result.output_file,
                 evaluation,
             )
+    request.runtime_context.runtime_publications.retain_invocation(
+        request.node.id, invocation_result.output_file
+    )
     emit_review_evaluation_warnings(
         telemetry=request.telemetry,
         node_id=request.node.id,

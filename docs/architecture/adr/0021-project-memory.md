@@ -64,8 +64,23 @@ flowchart TD
 
 Successful and failed runs can supply evidence. The packaged extraction
 workflow uses standard invocation, retry and quota policies with recall and
-learning disabled. The model judges scope and approval from bounded excerpts
-that preserve qualifications on provider claims.
+learning disabled. It considers demonstrated fixes and adopted decisions
+within the frozen task scope. The model evaluates causality, contradictions,
+adoption and approval conditions for each claim. An assertion alone cannot
+establish a fix. A successful pass may yield no proposals.
+
+Runtime binds individual agent outputs to their published bytes, including
+earlier attempts and selected final work. Invoker adapters may recognize
+bounded observations from structured provider events. Runtime associates
+those observations with the accepted invocation attempt. Artifacts verify
+sources and preserve missing evidence and execution uncertainty in the
+bounded packet. A provider observation can support a claim about behavior.
+Only an explicit decision in quotable agent output can supply replacement
+authority. Lifecycle outcomes and process exits supply context alone.
+
+Core validates work citations and contiguous authority quotations. Execution
+warnings accompany affected proposals in run reports and stay out of newly
+saved guidance.
 
 Core evaluates the whole batch regardless of proposal order.
 

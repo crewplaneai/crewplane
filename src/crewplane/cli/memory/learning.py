@@ -167,6 +167,7 @@ async def _extract(
     if classified.extraction_status == "failed":
         emit_provider_diagnostic(console, result.provider_diagnostic)
         return classified, None
+    classified = classified.model_copy(update={"evidence_omissions": packet.omissions})
     return authorize_updates(classified, observation.matching or {}), observation
 
 

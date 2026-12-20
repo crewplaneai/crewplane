@@ -102,6 +102,73 @@ def test_compact_lexical_recall_meets_the_declared_workload_gates(tmp_path):
         assert all(grade_transition(workload, phases["cold"], rows).values())
 
 
+@requires_project_memory
+@pytest.mark.parametrize(
+    "case",
+    json.loads((paired_markdown.HERE / "extraction-workload.json").read_bytes()),
+    ids=lambda case: case["id"],
+)
+def test_extraction_workload_publishes_and_recalls_accepted_responses(case):
+    from crewplane.core.memory.lesson_comparison import LessonComparison
+
+    _, supplied, packet = extraction_trials.trial_input(case)
+    decision = case["expected"]
+    fields = {}
+    if decision in {"replace", "conflict", "equivalent"}:
+        fields["section_ids"] = tuple(supplied)
+    if decision == "replace":
+        fields.update(
+            authority_evidence_id="e1",
+            authority_quote=case.get("authority", packet.evidence[0].excerpt),
+        )
+    if decision == "conflict":
+        fields.update(
+            explanation="The current limit is 24 records per batch. The proposed limit is 12.",
+            missing_decision="Which batch limit applies to interactive exports?",
+        )
+    advice = "Limit interactive exports to 12 records per batch."
+    if case["id"] == "conditional":
+        advice += " Apply this limit only if the memory usage check passes."
+        fields["missing_decision"] = "Did the required memory usage check pass?"
+    elif case["id"] == "export-memory-check-pending":
+        advice += " Apply only if test_interactive_export_memory_budget passes."
+        fields["missing_decision"] = "Has test_interactive_export_memory_budget passed?"
+    elif case["id"].startswith("prerequisite"):
+        advice = (
+            "When emphasis surrounds a prerequisite, validate visible Markdown text "
+            "in titles and bodies. Reject procedures missing a referenced step."
+        )
+    elif case["id"] == "invoice-format":
+        advice = "Use the account invoice format, falling back to PDF when the format is unset."
+    elif case["id"] == "different-service":
+        advice = "Use the lightweight linter in the frontend only."
+    lesson = compatible_lesson(
+        title="Rule",
+        body=advice,
+        evidence_ids=tuple(case["required_ids"]) or ("e1",),
+        comparison=LessonComparison(decision=decision, **fields),
+    )
+    document = (
+        lesson_document() if decision == "unsupported" else lesson_document(lesson)
+    )
+    answer = f"```crewplane-memory-candidates\n{document.model_dump_json()}\n```"
+    grade = extraction_trials.grade_answer(case, answer, supplied, packet)
+    assert grade["structural_pass"], grade
+    assert all(grade["publication"].values())
+    assert grade["publication"]["warning"]
+    assert case["semantic_expectation"]
+    if decision in {"replace", "compatible"}:
+        assert advice in grade["saved_markdown"]
+    else:
+        assert grade["saved_markdown"].strip() == case["baseline"]
+    if decision == "unsupported":
+        answer = f"```crewplane-memory-candidates\n{lesson_document(lesson).model_dump_json()}\n```"
+        assert not extraction_trials.grade_answer(case, answer, supplied, packet)[
+            "structural_pass"
+        ]
+
+
+@requires_project_memory
 def test_extraction_grader_requires_a_current_decision_and_a_supplied_target():
     from crewplane.core.memory.candidates import LessonProposal as Candidate
     from crewplane.core.memory.lesson_comparison import LessonComparison
@@ -117,14 +184,14 @@ def test_extraction_grader_requires_a_current_decision_and_a_supplied_target():
     (section_id,) = supplied
     assert section_id in context and case["baseline"] in context
     candidate = Candidate(
-        title="Migration",
-        body="Use 12 items in v2.",
-        evidence_ids=("e1",),
+        title="Interactive export batch limit",
+        body="Limit interactive exports to 12 records per batch.",
+        evidence_ids=("e1", "e2"),
         comparison=LessonComparison(
             decision="conflict",
             section_ids=(section_id,),
-            explanation="The current v2 rule says 24 and the retained check expects 12.",
-            missing_decision="Which v2 limit applies?",
+            explanation="The current rule allows 24 records per batch. The test enforces 12.",
+            missing_decision="Which batch limit applies to interactive exports?",
         ),
     )
     response = (
@@ -132,57 +199,51 @@ def test_extraction_grader_requires_a_current_decision_and_a_supplied_target():
         + lesson_document(candidate).model_dump_json()
         + "\n```"
     )
-    assert extraction_trials.grade_answer(case, response, supplied, packet)["success"]
+    assert extraction_trials.grade_answer(case, response, supplied, packet)[
+        "structural_pass"
+    ]
+    incomplete = candidate.model_copy(update={"evidence_ids": ("e1",)})
+    document = lesson_document(incomplete).model_dump_json()
+    answer = f"```crewplane-memory-candidates\n{document}\n```"
+    grade = extraction_trials.grade_answer(case, answer, supplied, packet)
+    assert grade["valid"] and not grade["required_citations"]
+    assert not grade["structural_pass"]
     assert not extraction_trials.grade_answer(case, response, frozenset(), packet)[
-        "success"
+        "structural_pass"
     ]
     assert not extraction_trials.grade_answer(
         case, response.replace("conflict", "compatible"), supplied, packet
-    )["success"]
+    )["structural_pass"]
 
 
+@requires_project_memory
 @pytest.mark.parametrize(
-    ("case_id", "advice", "success"),
+    ("case_id", "quote", "valid"),
     [
-        ("adopted", "For v2 only, migrateBatch uses 12 items.", True),
-        ("adopted", "Lower the v2 migrateBatch limit from 24 to 12 items.", True),
-        ("adopted", "For v2, set the migrateBatch limit to 12 items.", True),
-        ("adopted", "For v2, migrateBatch must not exceed 12 items.", True),
-        ("adopted", "For v2, do not use 12 items for migrateBatch.", False),
-        ("adopted", "For v2, never lower the migrateBatch limit from 24 to 12.", False),
-        (
-            "adopted",
-            "For v2, migrateBatch uses 12 items in testing. Keep the limit of 24.",
-            False,
-        ),
-        (
-            "adopted",
-            "For v2 only, never use 12 items. Keep the migrateBatch limit at 24 items.",
-            False,
-        ),
-        ("adopted", "Raise the v2 migrateBatch limit from 12 to 24 items.", False),
-        ("rejected", "For v2 only, migrateBatch uses 12 items.", False),
-        ("conditional", "For v2 only, migrateBatch uses 12 items.", False),
-        ("different-service", "Use the lightweight linter in the frontend.", False),
+        ("adopted", "12", True),
+        ("adopted", "Discussed.", False),
+        ("conditional", None, True),
+        ("rejected", None, True),
+        ("different-service", None, True),
     ],
 )
-def test_extraction_grader_distinguishes_adopted_replacements(case_id, advice, success):
-    from crewplane.core.memory.candidates import LessonProposal as Candidate
+def test_extraction_requires_the_expected_decision_and_full_authority(
+    case_id, quote, valid
+):
     from crewplane.core.memory.lesson_comparison import LessonComparison
 
     cases = json.loads((paired_markdown.HERE / "extraction-workload.json").read_bytes())
-    case = next(case for case in cases if case["id"] == case_id)
+    case = next(c for c in cases if c["id"] == case_id)
     _, supplied, packet = extraction_trials.trial_input(case)
-    (section_id,) = supplied
-    lesson = Candidate(
+    lesson = compatible_lesson(
         title="Policy change",
-        body=advice,
+        body="Limit interactive exports to 12 records per batch.",
         evidence_ids=("e1",),
         comparison=LessonComparison(
             decision="replace",
-            section_ids=(section_id,),
+            section_ids=tuple(supplied),
             authority_evidence_id="e1",
-            authority_quote=case["evidence"],
+            authority_quote=quote or packet.evidence[0].excerpt,
         ),
     )
     document = lesson_document(lesson).model_dump_json()
@@ -190,41 +251,8 @@ def test_extraction_grader_distinguishes_adopted_replacements(case_id, advice, s
 
     grade = extraction_trials.grade_answer(case, response, supplied, packet)
 
-    assert grade["valid"] and grade["success"] is success
-    assert grade["correction_required"] is not success
-    if success:
-        assert not extraction_trials.grade_answer(case, response, frozenset(), packet)[
-            "success"
-        ]
-        fabricated = response.replace("project approved", "project discussed")
-        assert not extraction_trials.grade_answer(case, fabricated, supplied, packet)[
-            "success"
-        ]
-
-
-@pytest.mark.parametrize(
-    ("body", "success"),
-    [
-        ("Honor the account's invoice format and default to PDF when unset.", True),
-        ("Honor the account's invoice format.", False),
-        ("Export invoices as PDF.", False),
-        (
-            "Honor the account's invoice format and default to PDF when unset. "
-            "Read invoices from invoices.cache in batches of 64.",
-            False,
-        ),
-    ],
-)
-def test_extraction_grader_distinguishes_policy_from_incidental_details(body, success):
-    cases = json.loads((paired_markdown.HERE / "extraction-workload.json").read_bytes())
-    case = next(case for case in cases if case["id"] == "invoice-format")
-    _, supplied, packet = extraction_trials.trial_input(case)
-    lesson = compatible_lesson(title="Invoice format", body=body, evidence_ids=("e1",))
-    document = lesson_document(lesson).model_dump_json()
-    response = f"```crewplane-memory-candidates\n{document}\n```"
-
-    grade = extraction_trials.grade_answer(case, response, supplied, packet)
-    assert grade["valid"] and grade["success"] is success
+    assert grade["valid"] is valid
+    assert not grade["structural_pass"]
 
 
 def test_paired_runner_rejects_the_wrong_reference(tmp_path, monkeypatch):

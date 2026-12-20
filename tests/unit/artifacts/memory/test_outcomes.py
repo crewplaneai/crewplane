@@ -11,7 +11,7 @@ from crewplane.artifacts.memory.outcomes import (
     EVENT_LIMIT_BYTES,
     read_invocations,
     read_process_evidence,
-    review_qualifiers,
+    read_review,
 )
 from tests.helpers.resume import make_plan
 from tests.unit.artifacts.review_loop_status_support import (
@@ -64,8 +64,15 @@ def test_invocations_preserve_source_order_and_hash_the_complete_log(tmp_path: P
         {"event_type": "workflow_finished", "run_id": "run", "timestamp": "bad"},
         _invocation_record("task") | {"task_id": ""},
         _invocation_record("task") | {"round_num": True},
+        _invocation_record("task") | {"audit_round_num": True},
     ],
-    ids=["non-object", "non-invocation-timestamp", "empty-identity", "boolean-round"],
+    ids=[
+        "non-object",
+        "non-invocation-timestamp",
+        "empty-identity",
+        "boolean-round",
+        "boolean-audit",
+    ],
 )
 def test_invalid_later_record_discards_all_invocation_evidence(
     tmp_path: Path, invalid_record: object
@@ -97,7 +104,7 @@ def test_review_descriptor_bounds_are_checked_before_output_resolution(
     payload[key] = entries
     write_status(tmp_path / node.id, payload)
 
-    qualifiers = review_qualifiers(tmp_path, node)
+    qualifiers = read_review(tmp_path, node).qualifications
 
     assert len(qualifiers) == 1
     assert "(ValueError)" in qualifiers[0]
@@ -109,7 +116,7 @@ def test_review_metadata_validation_precedes_descriptor_bounds(tmp_path: Path):
     payload["reviewer_outputs"] = None
     write_status(tmp_path / node.id, payload)
 
-    qualifiers = review_qualifiers(tmp_path, node)
+    qualifiers = read_review(tmp_path, node).qualifications
 
     assert len(qualifiers) == 1
     assert "(ReviewLoopStatusError)" in qualifiers[0]
@@ -135,6 +142,21 @@ def _process_payload(task_id: str, run_id: str = "run") -> bytes:
             "returncode": 0,
         }
     ).encode()
+
+
+def test_large_process_inventory_keeps_failure_counts_and_unknown_outcomes(tmp_path):
+    root = tmp_path / "manifests/provider-processes"
+    root.mkdir(parents=True)
+    for index in range(100):
+        payload = json.loads(_process_payload(str(index)))
+        if index == 42:
+            payload["returncode"] = 1
+        (root / f"{index}.json").write_bytes(json.dumps(payload).encode())
+        (root / f"other-{index}.json").write_bytes(b"invalid")
+    facts = read_process_evidence(tmp_path, "run").qualifications("node")
+    assert len(facts) == 2
+    assert "100" in facts[0] and "unknown" in facts[0]
+    assert "1 nonzero exit" in facts[1] and "99 zero exit" in facts[1]
 
 
 def test_process_receipts_keep_sorted_facts_across_invalid_receipts(tmp_path: Path):

@@ -22,6 +22,7 @@ from crewplane.core.preflight.workspace.observability import (
 )
 
 from ..atomic import atomic_write_json
+from ..memory.outputs import bound_memory_outputs
 from ..naming import node_state_relative_path
 from ..results.review_loop_status import (
     REVIEW_LOOP_STATUS_RELATIVE_PATH,
@@ -126,6 +127,7 @@ def publish_node_workspace_descriptor(
         update={"workspace": build_node_workspace_descriptor(node, plan, output)}
     )
     validated = NodeState.model_validate(refreshed.model_dump(mode="json"))
+    bound_memory_outputs(validated)
     return atomic_write_json(
         node_state_path,
         validated.model_dump(mode="json", exclude_none=True),

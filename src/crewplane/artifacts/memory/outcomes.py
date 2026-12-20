@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import hashlib
 import json
+from collections import Counter
 from dataclasses import dataclass
 from datetime import datetime
 from itertools import islice
@@ -11,8 +12,9 @@ from crewplane.architecture.contracts import JsonObject
 from crewplane.architecture.contracts.execution_event import EventType
 from crewplane.architecture.safe_file_reads import read_contained_bytes
 from crewplane.architecture.safe_files import contained_directory
-from crewplane.artifacts.naming import safe_stage_name
+from crewplane.artifacts.naming import build_stage_directory_name
 from crewplane.artifacts.results.review_loop_status import (
+    ReviewLoopStatusEntry,
     ReviewLoopStatusError,
     resolve_status_outputs,
     task_specs_for_producers,
@@ -20,12 +22,13 @@ from crewplane.artifacts.results.review_loop_status import (
     validate_status_metadata,
 )
 from crewplane.core.execution_state import NodeState, RunManifest
-from crewplane.core.memory.models import PARTIAL_VERIFICATION
 from crewplane.core.preflight.compiled_records import PreflightExecutionNode
 from crewplane.core.provider_process_state import ProviderProcessState
 
 STRUCTURED_LIMIT_BYTES = 64 * 1024
 EVENT_LIMIT_BYTES = 8 * 1024 * 1024
+# Larger process inventories stay in the run artifacts. Reserve packet space for work.
+PROCESS_DETAIL_LIMIT = 8
 
 
 @dataclass(frozen=True)
@@ -49,7 +52,7 @@ def read_invocations(stages_dir: Path, run_id: str) -> InvocationEvidence:
 
     Validate every record, including non-invocation events, before returning
     invocation records in source order and the complete source's SHA256.
-    OSError, ValueError, and UnicodeError discard all records and the digest,
+    Malformed, deeply nested or unreadable data discards the records and digest,
     returning a limitation instead. Other exceptions propagate.
     """
     try:
@@ -67,7 +70,7 @@ def read_invocations(stages_dir: Path, run_id: str) -> InvocationEvidence:
         return InvocationEvidence(
             tuple(records), hashlib.sha256(payload).hexdigest(), None
         )
-    except (OSError, ValueError, UnicodeError) as exc:
+    except (OSError, ValueError, RecursionError) as exc:
         return InvocationEvidence(
             (),
             None,
@@ -93,38 +96,35 @@ def _validate_invocation_identity(record: JsonObject) -> None:
         for key in ("node_id", "task_id", "provider", "role")
     ):
         raise ValueError("incomplete invocation identity")
+    audit = record.get("audit_round_num")
+    number = record.get("round_num")
     if (
         record["role"] not in {"executor", "reviewer"}
-        or type(record.get("round_num")) is not int
+        or type(number) is not int
+        or number < 0
+        or (audit is not None and (type(audit) is not int or audit < 1))
     ):
         raise ValueError("invalid invocation role or round")
 
 
-def node_invocation_qualifiers(
+def node_invocation_outcome(
     node_id: str, evidence: InvocationEvidence
-) -> tuple[str, ...]:
-    """Return a node's invocation uncertainty or lifecycle counts without I/O.
-
-    A capture limitation takes precedence over retained events; absent node
-    events produce an unknown-outcome qualification. Otherwise return terminal
-    outcome counts followed by start/terminal counts. A recorded failure also
-    qualifies guidance drawn from this node.
-    """
-    events = tuple(item for item in evidence.events if item.get("node_id") == node_id)
+) -> tuple[int | None, tuple[str, ...]]:
+    """Return the failure count and context, leaving unobserved outcomes unknown."""
     if evidence.limitation is not None:
-        return (evidence.limitation,)
+        return None, (evidence.limitation,)
+    events = tuple(item for item in evidence.events if item.get("node_id") == node_id)
     if not events:
-        return (
+        return None, (
             "No current-run invocation evidence was retained; invocation outcomes are unknown.",
         )
     failed = sum(item.get("event_type") == "invocation_failed" for item in events)
     finished = sum(item.get("event_type") == "invocation_finished" for item in events)
     started = sum(item.get("event_type") == "invocation_started" for item in events)
-    qualifications = (
+    return failed, (
         f"Framework recorded {finished} successful and {failed} failed invocations for this node, including partial failures; this is not proof that tests passed.",
         f"Invocation lifecycle completeness: {started} starts and {finished + failed} terminal events; unmatched events are unknown outcomes.",
     )
-    return (*qualifications, PARTIAL_VERIFICATION) if failed else qualifications
 
 
 def has_new_execution(
@@ -135,42 +135,35 @@ def has_new_execution(
 ) -> bool:
     """Return whether invocation evidence or resume metadata indicates new work.
 
-    A finished or failed invocation for the node returns True even for resumed
-    work. Without such an event, including missing or invalid capture, return
-    True only when the state has no resume origin and the manifest records
-    neither node reuse nor review-checkpoint reuse for this node. No I/O occurs.
+    Entirely restored nodes are always excluded. Checkpoint recovery requires
+    a current terminal event, even if the earlier work is still on disk.
     """
+    if node.id in manifest.resumed_nodes:
+        return False
     if any(
         item.get("node_id") == node.id
         and item.get("event_type") in {"invocation_finished", "invocation_failed"}
         for item in evidence.events
     ):
         return True
-    return (
-        state.resume_origin is None
-        and node.id not in manifest.resumed_nodes
-        and not any(
-            item.node_id == node.id for item in manifest.resumed_review_checkpoints
-        )
+    return state.resume_origin is None and not any(
+        item.node_id == node.id for item in manifest.resumed_review_checkpoints
     )
 
 
-def review_qualifiers(
-    stages_dir: Path, node: PreflightExecutionNode
-) -> tuple[str, ...]:
-    """Return review consensus and selected-artifact lineage qualifications.
+@dataclass(frozen=True)
+class ReviewEvidence:
+    qualifications: tuple[str, ...]
+    selected: tuple[ReviewLoopStatusEntry, ...] | None
 
-    Without a reviewer, return a no-review qualification without I/O. Otherwise
-    validate the contained review status (64 KiB maximum) and its selected
-    artifacts (8 MiB each), including producer identities, sizes, and hashes.
-    Return consensus context followed by executor and then reviewer identities;
-    agreement does not establish that tests passed. OSError, ValueError, and
-    ReviewLoopStatusError become an unknown-evidence qualification; other
-    exceptions propagate.
-    """
+
+def read_review(stages_dir: Path, node: PreflightExecutionNode) -> ReviewEvidence:
+    """Validate consensus and the exact selected outputs together."""
     if not any(provider.role == "reviewer" for provider in node.provider_records):
-        return ("No review consensus was requested for this node.",)
-    relative = f"{safe_stage_name(node.id)}/review-state/review-loop-status.json"
+        return ReviewEvidence(("No review consensus was requested for this node.",), ())
+    relative = (
+        f"{build_stage_directory_name(node.id)}/review-state/review-loop-status.json"
+    )
     try:
         payload = json.loads(
             read_contained_bytes(stages_dir, relative, STRUCTURED_LIMIT_BYTES)
@@ -179,7 +172,7 @@ def review_qualifiers(
             raise ValueError("review status is not an object")
         validate_status_metadata(payload, node.id)
         _validate_review_output_descriptors(payload)
-        stage_dir = stages_dir / safe_stage_name(node.id)
+        stage_dir = stages_dir / build_stage_directory_name(node.id)
         canonical, reviewers = resolve_status_outputs(
             payload, stage_dir, EVENT_LIMIT_BYTES
         )
@@ -193,13 +186,19 @@ def review_qualifiers(
             f"Selected {item.role} artifact: {item.task_id}; audit {item.audit_round_num}; round {item.round_num}; {item.relative_path}; SHA256 {item.sha256}."
             for item in (*canonical, *reviewers)
         )
-        return (
-            f"Review consensus reached: {payload['consensus_reached']}; continued after exhaustion: {payload['continued_after_consensus_exhaustion']}; stop reason: {payload.get('stop_reason', 'not recorded')}. Review agreement is not proof that tests passed.",
-            *identities,
+        return ReviewEvidence(
+            (
+                f"Review consensus reached: {payload['consensus_reached']}; continued after exhaustion: {payload['continued_after_consensus_exhaustion']}; stop reason: {payload.get('stop_reason', 'not recorded')}. Review agreement is not proof that tests passed.",
+                *identities,
+            ),
+            (*canonical, *reviewers),
         )
-    except (OSError, ValueError, ReviewLoopStatusError) as exc:
-        return (
-            f"Review consensus and selected-artifact lineage are unknown: retained review evidence is unavailable or invalid ({type(exc).__name__}). Do not infer approval from node success.",
+    except (OSError, ValueError, RecursionError, ReviewLoopStatusError) as exc:
+        return ReviewEvidence(
+            (
+                f"Review consensus and selected-artifact lineage are unknown: retained review evidence is unavailable or invalid ({type(exc).__name__}). Do not infer approval from node success.",
+            ),
+            None,
         )
 
 
@@ -220,8 +219,8 @@ class ProcessEvidence:
     """Process receipt facts retained even when other receipts cannot be captured.
 
     Attributes:
-        facts: Per-node receipt qualifications in sorted receipt-path order,
-            including process status, return code, source path, and digest.
+        facts: Per-node receipt qualifications in sorted receipt-path order.
+            Large inventories are summarized by outcome.
         limitations: Capture-wide uncertainty retained alongside valid facts;
             process exits do not establish that tests passed.
     """
@@ -268,6 +267,7 @@ def read_process_evidence(stages_dir: Path, run_id: str) -> ProcessEvidence:
     """
     paths, inventory_limitations = _read_process_receipt_inventory(stages_dir)
     facts: dict[str, list[str]] = {}
+    outcomes: dict[str, Counter[str]] = {}
     limitations = list(inventory_limitations)
     examined = 0
     for path in paths:
@@ -286,15 +286,35 @@ def read_process_evidence(stages_dir: Path, run_id: str) -> ProcessEvidence:
                 )
                 break
             state = _validate_process_receipt(payload, run_id)
-            facts.setdefault(state.node_id, []).append(
-                _process_receipt_qualification(
-                    state, path.relative_to(stages_dir).as_posix(), payload
-                )
+            status = (
+                "unknown"
+                if state.returncode is None
+                else "nonzero exit"
+                if state.returncode
+                else "zero exit"
             )
+            outcomes.setdefault(state.node_id, Counter())[status] += 1
+            details = facts.setdefault(state.node_id, [])
+            if len(details) < PROCESS_DETAIL_LIMIT:
+                details.append(
+                    _process_receipt_qualification(
+                        state, path.relative_to(stages_dir).as_posix(), payload
+                    )
+                )
         except (OSError, ValueError):
             limitations.append(
                 f"Provider-process receipt {path.name} is invalid or unavailable; its process outcome is unknown."
             )
+    for node_id, counts in outcomes.items():
+        if counts.total() > PROCESS_DETAIL_LIMIT:
+            summary = ", ".join(f"{n} {status}" for status, n in sorted(counts.items()))
+            facts[node_id] = [
+                f"Provider process outcomes: {summary}. Detailed receipts retained separately. Process exits do not verify tests."
+            ]
+    if len(limitations) > PROCESS_DETAIL_LIMIT:
+        limitations = [
+            f"{len(limitations)} provider-process capture limitations. Affected outcomes are unknown."
+        ]
     return ProcessEvidence(
         {key: tuple(value) for key, value in facts.items()}, tuple(limitations)
     )

@@ -9,12 +9,15 @@ import pytest
 from pydantic import ValidationError
 
 from crewplane.artifacts.manager import OutputManager
+from crewplane.artifacts.memory.outcomes import STRUCTURED_LIMIT_BYTES
+from crewplane.artifacts.memory.outputs import retain_memory_outputs
 from crewplane.artifacts.naming import build_node_state_filename
 from crewplane.artifacts.workspace.node_state import (
     WorkspaceDescriptorLookup,
     build_node_workspace_descriptor,
     refresh_node_workspace_descriptor,
 )
+from crewplane.core.execution_state import NodeState
 from crewplane.core.preflight.workspace.observability import node_workspace_descriptor
 from crewplane.version import SCHEMA_VERSION
 from tests.helpers.artifacts import node_artifact_request
@@ -382,6 +385,49 @@ def test_branch_export_parses_manifest_before_skipping_absent_stage(
     else:
         assert record_node_branch_export(plan, node, tmp_path, state_path) is None
     assert path.read_text(encoding="utf-8") == original
+
+
+def test_branch_export_rebudgets_optional_history_after_fulfillment(
+    tmp_path: Path,
+) -> None:
+    output = OutputManager("Workflow", base_dir=tmp_path)
+    plan = _workspace_plan()
+    node = plan.nodes[0]
+    node.memory = True
+    node.execution_policy.depth = 400
+    stage = output.create_node_dir(node_artifact_request(node.id))
+    bundle = stage / "workspace-bundles" / "a.bundle"
+    bundle.parent.mkdir(parents=True)
+    bundle.write_bytes(b"bundle")
+    state_path = stage / "workspace-state.json"
+    state_path.write_bytes(
+        json.dumps(_workspace_state_payload(plan, b"bundle")).encode()
+    )
+    manifest = make_run_manifest(output.run_id, output.run_key_name)
+    result = write_result(output.results_dir, "a-result.md", "a output")
+    state = make_node_state(manifest, node.id, [result])
+    state.workspace = build_node_workspace_descriptor(node, plan, output)
+    task = node.provider_records[0].task_id
+    publications = {stage / f"{task}_round{i}.md": (7, "a" * 64) for i in range(1, 401)}
+    selected = (next(reversed(publications)),)
+    retain_memory_outputs(state, node, output.stages_dir, selected, publications)
+    path = output.write_node_success_state(state)
+    assert path.stat().st_size <= STRUCTURED_LIMIT_BYTES
+    assert state.memory_outputs and state.omitted_memory_outputs
+
+    record_node_branch_export(plan, node, output.stages_dir, state_path)
+
+    raw = path.read_bytes()
+    assert len(raw) <= STRUCTURED_LIMIT_BYTES
+    refreshed = NodeState.model_validate_json(raw)
+    assert refreshed.workspace == build_node_workspace_descriptor(node, plan, output)
+    assert refreshed.workspace["states"][0]["branch_export"]["status"] == "fulfilled"
+    assert refreshed.artifacts == state.artifacts
+    assert refreshed.memory_outputs and refreshed.memory_outputs[0].selected
+    kept = len(refreshed.memory_outputs)
+    assert refreshed.memory_outputs == state.memory_outputs[:kept]
+    assert refreshed.omitted_memory_outputs == len(publications) - kept
+    assert refreshed.omitted_memory_outputs > state.omitted_memory_outputs
 
 
 def _workspace_plan():

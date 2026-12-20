@@ -8,8 +8,7 @@ from crewplane.core.memory.learning import (
     Proposal,
 )
 from crewplane.core.memory.lesson_comparison import LessonComparison
-from crewplane.core.memory.models import digest_payload
-from crewplane.core.memory.packets import EvidencePacket
+from crewplane.core.memory.packets import PacketContents
 from crewplane.core.memory.proposal_batch_classifier import classify_candidates
 from crewplane.core.memory.sections import section_markdown
 from tests.helpers.memory import compatible_lesson, evidence_receipt, lesson_document
@@ -28,23 +27,16 @@ def identity():
 @pytest.fixture
 def packet(identity):
     evidence = evidence_receipt(run_id=identity.run_id)
-    semantic = {
-        "parent_run_id": identity.run_id,
-        "parent_run_key": identity.artifact_key,
-        "workflow_signature": identity.workflow_signature,
-        "parent_outcome": "succeeded",
-        "qualifications": ("Review required.",),
-        "evidence": [evidence.semantic_payload()],
-        "omissions": (),
-    }
-    return EvidencePacket.model_validate(
-        {
-            **semantic,
-            "captured_at": evidence.captured_at,
-            "evidence": (evidence,),
-            "packet_digest": digest_payload(semantic),
-        }
-    )
+    return PacketContents(
+        parent_run_id=identity.run_id,
+        parent_run_key=identity.artifact_key,
+        workflow_signature=identity.workflow_signature,
+        parent_outcome="succeeded",
+        qualifications=("Review required.",),
+        evidence=(evidence,),
+        captured_at=evidence.captured_at,
+        nodes=(),
+    ).seal()
 
 
 @pytest.mark.parametrize("revision", [0, 3])
@@ -61,6 +53,7 @@ def test_receipt_json_omits_unset_revision_and_absent_duplicate_evidence(
         intended_path="MEMORY.md",
         disposition="saved",
         reason="current_location_unconfirmed",
+        verification_group_id="4" * 64,
     )
     linked = saved.model_copy(
         update={
@@ -74,6 +67,7 @@ def test_receipt_json_omits_unset_revision_and_absent_duplicate_evidence(
         update={
             "proposal_id": "3" * 64,
             "disposition": "save_unconfirmed",
+            "verification_group_id": None,
             "reason": "",
         }
     )
@@ -97,6 +91,7 @@ def test_receipt_json_omits_unset_revision_and_absent_duplicate_evidence(
         del expected["delivery_revision"]
     del expected["proposals"][0]["duplicate_of"]
     del expected["proposals"][2]["duplicate_of"]
+    del expected["proposals"][2]["verification_group_id"]
     for proposal in expected["proposals"]:
         del proposal["equivalent_section_digest"]
     expected.update(
@@ -116,7 +111,7 @@ def test_receipt_json_omits_unset_revision_and_absent_duplicate_evidence(
     assert json.dumps(outcome.payload()) == json.dumps(expected)
 
 
-def test_candidate_validation_stops_before_inspecting_later_evidence(
+def test_citations_are_validated_before_classifying_the_batch(
     packet, identity, tmp_path
 ):
     oversized = compatible_lesson(
@@ -129,6 +124,10 @@ def test_candidate_validation_stops_before_inspecting_later_evidence(
     )
 
     with pytest.raises(ValueError, match="Complete extracted lesson exceeds"):
+        classify_candidates(
+            lesson_document(oversized), packet, (), tmp_path / "MEMORY.md", identity
+        )
+    with pytest.raises(ValueError, match="Unknown or missing evidence reference"):
         classify_candidates(
             lesson_document(oversized, missing),
             packet,

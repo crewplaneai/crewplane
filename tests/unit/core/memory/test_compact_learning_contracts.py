@@ -15,7 +15,7 @@ from crewplane.core.memory.learning import (
 from crewplane.core.memory.lesson_comparison import LessonComparison
 from crewplane.core.memory.lesson_matcher import LessonMatcher
 from crewplane.core.memory.models import PARTIAL_VERIFICATION, digest_payload
-from crewplane.core.memory.packets import EvidencePacket
+from crewplane.core.memory.packets import PacketContents
 from crewplane.core.memory.proposal_batch_classifier import classify_candidates
 from crewplane.core.memory.sections import section_markdown
 from crewplane.version import SCHEMA_VERSION
@@ -44,6 +44,101 @@ def identity():
     )
 
 
+@pytest.mark.parametrize("kind", ["framework_outcome", "provider_process"])
+def test_metadata_alone_cannot_support_a_lesson(identity, kind):
+    packet = packet_for(identity)
+    packet = packet.model_copy(
+        update={"evidence": (packet.evidence[0].model_copy(update={"kind": kind}),)}
+    )
+    candidate = compatible_lesson(
+        title="Staging", body="Keep backups.", evidence_ids=("e-0",)
+    )
+    with pytest.raises(ValueError, match="work evidence"):
+        classify_candidates(
+            lesson_document(candidate), packet, (), Path("/project/MEMORY.md"), identity
+        )
+
+
+def test_mixed_metadata_and_work_citations_keep_only_contributing_warnings(identity):
+    from crewplane.core.memory.packets import NodeEvidenceContext
+
+    packet = packet_for(identity, rounds=3)
+    agent, metadata, unrelated = packet.evidence
+    packet = packet.model_copy(
+        update={
+            "evidence": (
+                agent,
+                metadata.model_copy(update={"kind": "framework_outcome"}),
+                unrelated.model_copy(update={"node_id": "failed"}),
+            ),
+            "nodes": (
+                NodeEvidenceContext(
+                    node_id="failed",
+                    task_scope=(),
+                    provenance=(),
+                    failed_invocations=1,
+                    qualifications=(),
+                ),
+            ),
+        }
+    )
+    candidate = compatible_lesson(
+        title="Staging", body="Keep backups.", evidence_ids=("e-0", "e-1")
+    )
+    (proposal,) = classify_candidates(
+        lesson_document(candidate), packet, (), Path("/project/MEMORY.md"), identity
+    )
+    assert [e.kind for e in proposal.evidence] == ["agent_output", "framework_outcome"]
+    assert PARTIAL_VERIFICATION not in proposal.qualifications
+
+
+def test_check_cannot_authorize_a_replacement_even_with_an_exact_quote(identity):
+    from crewplane.architecture.contracts.checks import CheckObservation
+
+    (section,) = section_markdown("MEMORY.md", b"- Keep one backup.\n")
+    observation = CheckObservation(
+        result="passed", ordinal=1, passed=1, failed=0, skipped=0
+    )
+    packet = packet_for(identity, text=observation.model_dump_json())
+    check = packet.evidence[0].model_copy(
+        update={"kind": "captured_check", "attempt": 1, "quote_spans": ()}
+    )
+    candidate = compatible_lesson(
+        title="Staging",
+        body="Keep two backups.",
+        evidence_ids=("e-0",),
+        comparison=LessonComparison(
+            decision="replace",
+            section_ids=(section.identity,),
+            authority_evidence_id="e-0",
+            authority_quote=check.excerpt,
+        ),
+    )
+    with pytest.raises(ValueError, match="authority"):
+        classify_candidates(
+            lesson_document(candidate),
+            packet.model_copy(update={"evidence": (check,)}),
+            (section,),
+            Path("/project/MEMORY.md"),
+            identity,
+            supplied_section_ids=frozenset({section.identity}),
+        )
+
+
+def test_partial_failure_never_changes_saved_advice(identity):
+    candidate = compatible_lesson(
+        title="Staging", body="Keep backups.", evidence_ids=("e-0",)
+    )
+    (proposal,) = classify_candidates(
+        lesson_document(candidate),
+        packet_for(identity, first_qualifications=(PARTIAL_VERIFICATION,)),
+        (),
+        Path("/project/MEMORY.md"),
+        identity,
+    )
+    assert proposal.markdown == "- Keep backups."
+
+
 def packet_for(identity, rounds=1, text=None, first_qualifications=()):
     evidence = tuple(
         evidence_receipt(
@@ -56,23 +151,53 @@ def packet_for(identity, rounds=1, text=None, first_qualifications=()):
         )
         for index in range(rounds)
     )
-    semantic = {
-        "parent_run_id": "run",
-        "parent_run_key": "run",
-        "workflow_signature": identity.workflow_signature,
-        "parent_outcome": "succeeded",
-        "qualifications": (),
-        "evidence": [item.semantic_payload() for item in evidence],
-        "omissions": (),
-    }
-    return EvidencePacket.model_validate(
-        {
-            **semantic,
-            "captured_at": evidence[0].captured_at,
-            "evidence": evidence,
-            "packet_digest": digest_payload(semantic),
+    return PacketContents(
+        parent_run_id="run",
+        parent_run_key="run",
+        workflow_signature=identity.workflow_signature,
+        parent_outcome="succeeded",
+        qualifications=(),
+        evidence=evidence,
+        captured_at=evidence[0].captured_at,
+        nodes=(),
+    ).seal()
+
+
+def test_rejected_replacement_still_disputes_a_different_rule(identity):
+    (section,) = section_markdown("MEMORY.md", b"- Keep one backup.\n")
+    rules = ("Keep two backups.", "Keep three backups.")
+    decisions = [replacement_decision(section.markdown, rule) for rule in rules]
+    packet = packet_for(identity, text="\n".join(decisions))
+    proposals = [
+        compatible_lesson(
+            title="Backups",
+            body=body,
+            evidence_ids=("e-0",),
+            comparison=LessonComparison(
+                decision="replace",
+                section_ids=(section.identity,),
+                authority_evidence_id="e-0",
+                authority_quote=decision,
+            ),
+        )
+        for body, decision in zip(
+            (rules[0], f"{rules[1]} {PARTIAL_VERIFICATION}"), decisions, strict=True
+        )
+    ]
+    for order in permutations(proposals):
+        classified = classify_candidates(
+            lesson_document(*order),
+            packet,
+            (section,),
+            Path("/project/MEMORY.md"),
+            identity,
+            supplied_section_ids=frozenset({section.identity}),
+        )
+        assert all(p.disposition == "unsaved" for p in classified)
+        assert {p.reason for p in classified} == {
+            "execution_warning_in_guidance",
+            "overlapping_replacement_targets",
         }
-    )
 
 
 @pytest.mark.parametrize("same_target", [True, False])
@@ -207,7 +332,7 @@ def test_explicit_conflict_blocks_replacement_and_equivalent_addition_in_any_ord
         ("equivalent", False),
     ],
 )
-def test_group_advice_before_adding_the_verification_reminder(
+def test_group_advice_and_report_partial_failure_separately(
     identity, decision, partial_update, provided
 ):
     (section,) = section_markdown("MEMORY.md", b"- Keep one backup.\n")
@@ -264,20 +389,23 @@ def test_group_advice_before_adding_the_verification_reminder(
             assert all(p.duplicate_of is None for p in batch)
             continue
         primary, duplicate = sorted(batch, key=lambda p: p.duplicate_of is not None)
-        assert " ".join(primary.markdown.split()).count(PARTIAL_VERIFICATION) == 1
+        assert PARTIAL_VERIFICATION in primary.qualifications
         assert duplicate.duplicate_of == primary.proposal_id
-        assert primary.disposition == (
-            "unsaved" if decision == "conflict" else "pending"
+        blocked = decision == "conflict" or (
+            decision == "replace" and provided and partial_update
         )
+        assert primary.disposition == ("unsaved" if blocked else "pending")
+        if not blocked:
+            assert primary.markdown == "- " + body
         assert primary.comparison == comparison
-        assert primary.evidence == (primary_source,)
-        assert duplicate.evidence == (other_source,)
+        assert {p.evidence[0].evidence_id for p in batch} == {"e-0", "e-1"}
+        if decision != "compatible":
+            assert primary.evidence == (primary_source,)
+            assert duplicate.evidence == (other_source,)
 
 
 @pytest.mark.parametrize("partial", [False, True])
-def test_authored_warning_only_groups_when_the_delivered_advice_matches(
-    identity, partial
-):
+def test_echoed_warning_cannot_bypass_conflict(identity, partial):
     (section,) = section_markdown("MEMORY.md", b"- Keep one backup.\n")
     packet = packet_for(
         identity,
@@ -313,10 +441,8 @@ def test_authored_warning_only_groups_when_the_delivered_advice_matches(
         other = next(p for p in batch if p.comparison.decision == "compatible")
         assert primary.disposition == "unsaved"
         assert other.markdown.count(PARTIAL_VERIFICATION) == 1
-        if partial:
-            assert other.duplicate_of == primary.proposal_id
-        else:
-            assert other.disposition == "pending"
+        assert other.duplicate_of == primary.proposal_id
+        assert (PARTIAL_VERIFICATION in primary.qualifications) == partial
 
 
 @pytest.mark.parametrize("newline", ["\n", "\r", "\r\n"])
@@ -437,6 +563,7 @@ def test_incomplete_proposal_cannot_confirm_existing_advice(text):
         ("Keep two backups.", "Keep two&nbsp;backups.", True),
         ("Keep two backups.", "&nbsp;Keep two backups.&#160;", True),
         ("Keep two backups.", "Keep two backups.\n\n  &nbsp;", True),
+        ("Keep two backups.", "Keep two backups.\n  ###", False),
         ("Keep two backups.", "Keep two backups.\n\n  \u00a0", True),
         ("Run.\n  Log.", "Run.  \n  Log.", False),
         ("Run.  \n  Log.", "Run.<br>Log.", True),
@@ -454,7 +581,50 @@ def test_incomplete_proposal_cannot_confirm_existing_advice(text):
         ("Run `verify_new`.", "Run <code>verify_old</code>.", False),
         ("Run verify_new.", "Run <code>verify_new</code>.", False),
         ("Run `verify_new`.", 'Run <code class="old">verify_new</code>.', False),
+        (
+            "Backups:\n  <table><tr><td>A</td><td>B</td></tr></table>",
+            "Backups:\n  <table>\n    <tr>\n    <td>A</td>  <td>B</td>\n    </tr>\n  </table>",
+            True,
+        ),
+        (
+            "Backups:\n  <table><tr><td><b>A</b> <b>B</b></td></tr></table>",
+            "Backups:\n  <table><tr><td><b>A</b><b>B</b></td></tr></table>",
+            False,
+        ),
+        (
+            "Backups:\n  <table><caption><b>A</b> <b>B</b></caption></table>",
+            "Backups:\n  <table><caption><b>A</b><b>B</b></caption></table>",
+            False,
+        ),
+        (
+            "Backups:\n  <div><p><b>A</b> <b>B</b></p></div>",
+            "Backups:\n  <div><p><b>A</b><b>B</b></p></div>",
+            False,
+        ),
+        (
+            "Backups:\n  <ol><li>A</li><li>B</li></ol>",
+            "Backups:\n  <ol>\n    <li>A</li>  <li>B</li>\n  </ol>",
+            True,
+        ),
+        (
+            "Backups:\n  <ul><li><b>A</b> <b>B</b></li></ul>",
+            "Backups:\n  <ul><li><b>A</b><b>B</b></li></ul>",
+            False,
+        ),
         ("Keep two backups.", "Never keep two backups.", False),
+        ("<div>Run<br>checks.</div>", "<div>Run checks.</div>", False),
+        ("<div>Accept 1 000.</div>", "<div>Accept 1&nbsp;000.</div>", False),
+        ("<div><pre>A  B</pre></div>", "<div><pre>A B</pre></div>", False),
+        ("<textarea>A\n  B</textarea>", "<textarea>A B</textarea>", False),
+        ("<div>See <code>A</code></div>", "<div>See<code>A</code></div>", False),
+        ('<div class="old">A</div>', '<div class="new">A</div>', False),
+        ("<div>&lt;b&gt;A&lt;/b&gt;</div>", "<div><b>A</b></div>", False),
+        ("<div>A<!--v1--></div>", "<div>A<!--v2--></div>", False),
+        (
+            '<div><em lang="de">A</em> B</div>',
+            '<div><em lang="de">A B</em></div>',
+            False,
+        ),
         ("Keep two backups.", f"Keep two backups.\n  {PARTIAL_VERIFICATION}", False),
     ],
 )
@@ -462,6 +632,55 @@ def test_matcher_preserves_significant_advice(left, right, same):
     sections = section_markdown("MEMORY.md", f"- {left}".encode())
     matcher = LessonMatcher(sections)
     assert bool(matcher.find_matching_advice("MEMORY.md", f"- {right}")) is same
+
+
+@pytest.mark.parametrize(
+    "advice, reminder",
+    [
+        ("Keep two copies.", PARTIAL_VERIFICATION),
+        ("<strong>Keep two copies.</strong>", f"<em>{PARTIAL_VERIFICATION}</em>"),
+        (
+            "<i>Keep A &amp; B.</i>",
+            PARTIAL_VERIFICATION.replace(" this guidance", "&#32;this<br>guidance"),
+        ),
+    ],
+)
+def test_html_heading_reminder_preserves_the_rest_of_the_rule(advice, reminder):
+    matcher = LessonMatcher(())
+
+    def keys(heading):
+        return matcher.proposal_keys(
+            "MEMORY.md", f"- Backups:\n  1. <h3>{heading}</h3>"
+        )
+
+    clean = keys(advice)
+    qualified = keys(f"{advice} {reminder}")
+    assert clean.advice != qualified.advice
+    assert clean.rule == qualified.rule
+    assert clean.rule != keys(f"{advice} {reminder} Only on v2.").rule
+
+
+@pytest.mark.parametrize(
+    "clean, qualified",
+    [
+        (
+            "<div>Keep copies.</div>",
+            f"<div>{PARTIAL_VERIFICATION}<br>Keep copies.</div>",
+        ),
+        (
+            "<div>Keep copies.</div>",
+            f"<div>Keep copies.<br>{PARTIAL_VERIFICATION}</div>",
+        ),
+        ("<div>A<br>B</div>", f"<div>A<br>{PARTIAL_VERIFICATION}<br>B</div>"),
+        ("Keep<br><br>copies.", f"Keep<br><br>copies. {PARTIAL_VERIFICATION}"),
+    ],
+)
+def test_removing_reminder_preserves_unrelated_hard_breaks(clean, qualified):
+    matcher = LessonMatcher(())
+    plain = matcher.proposal_keys("MEMORY.md", f"- Backups:\n  {clean}")
+    warned = matcher.proposal_keys("MEMORY.md", f"- Backups:\n  {qualified}")
+    assert plain.advice != warned.advice
+    assert plain.rule == warned.rule
 
 
 @pytest.mark.parametrize(("advice", "qualified", "same_rule"), REMINDER_CASES)
@@ -500,16 +719,17 @@ def test_reminder_keeps_scope_when_grouping_a_replacement(
         primary = next(p for p in batch if p.target)
         other = next(p for p in batch if not p.target)
         assert other.markdown == memory_bullet(qualified)
-        assert primary.disposition == "pending"
+        assert primary.disposition == ("unsaved" if qualified_update else "pending")
+        assert primary.markdown == memory_bullet(revised)
         if same_rule:
             assert other.duplicate_of == primary.proposal_id
-            assert primary.markdown == memory_bullet(with_reminder)
+            assert PARTIAL_VERIFICATION in primary.qualifications
         else:
-            assert other.disposition == "pending"
-            assert primary.markdown == memory_bullet(revised)
+            assert other.reason == "execution_warning_in_guidance"
 
 
-def test_reflowed_reminder_only_blocks_writes(identity):
+@pytest.mark.parametrize("wrap", ["\n  ", "  \n  ", "\\\n  ", "<br>"])
+def test_reflowed_reminder_only_blocks_writes(identity, wrap):
     advice = "- Run `verify` before publishing."
     qualified = f"{advice} {PARTIAL_VERIFICATION}"
     (original,) = section_markdown("MEMORY.md", advice.encode())
@@ -517,7 +737,7 @@ def test_reflowed_reminder_only_blocks_writes(identity):
     words = PARTIAL_VERIFICATION.split()
     for split in range(len(words)):
         first = " ".join([advice, *words[:split]])
-        wrapped = first + "\n  " + " ".join(words[split:])
+        wrapped = first + wrap + " ".join(words[split:])
         candidate = compatible_lesson(
             title="Staging checks",
             body=wrapped.removeprefix("- ").replace("\n  ", "\n"),
@@ -527,6 +747,7 @@ def test_reflowed_reminder_only_blocks_writes(identity):
             lesson_document(candidate), packet, (), Path("/project/ops.md"), identity
         )
         assert proposal.markdown == wrapped
+        assert proposal.reason == "execution_warning_in_guidance"
         (copy,) = section_markdown("ops.md", proposal.markdown.encode())
         matcher = LessonMatcher((copy,))
         assert matcher.find_equivalent_copies(original) == (copy,)
@@ -671,6 +892,7 @@ def test_headingless_replacement_retains_the_proposal_and_independent_add(identi
         (section,),
         Path("/project/.crewplane/memory/MEMORY.md"),
         identity,
+        supplied_section_ids=frozenset({section.identity}),
     )
     assert replacement.target.markdown == section.markdown
     assert replacement.markdown == "- Use the checklist."
@@ -757,55 +979,215 @@ def test_receipt_qualification_does_not_become_a_second_bullet(identity):
 
 
 @pytest.mark.parametrize(
-    ("body", "expected"),
+    ("body", "expected", "disposition"),
     [
         (
             f"Check staging. {PARTIAL_VERIFICATION}",
             f"- Check staging. {PARTIAL_VERIFICATION}",
+            "unsaved",
+        ),
+        (
+            f"Keep two copies. ({PARTIAL_VERIFICATION})",
+            f"- Keep two copies. ({PARTIAL_VERIFICATION})",
+            "unsaved",
+        ),
+        (
+            f"Example: `({PARTIAL_VERIFICATION})`",
+            f"- Example: `({PARTIAL_VERIFICATION})`",
+            "pending",
         ),
         (
             f"Example output:\n\n```text\n{PARTIAL_VERIFICATION}\n```",
-            f"- Example output:\n\n  ```text\n  {PARTIAL_VERIFICATION}\n  ```\n\n  {PARTIAL_VERIFICATION}",
+            f"- Example output:\n\n  ```text\n  {PARTIAL_VERIFICATION}\n  ```",
+            "pending",
         ),
         (
             f"Example: `{PARTIAL_VERIFICATION}`",
-            f"- Example: `{PARTIAL_VERIFICATION}`\n  {PARTIAL_VERIFICATION}",
+            f"- Example: `{PARTIAL_VERIFICATION}`",
+            "pending",
+        ),
+        (
+            f"Deploy to staging:\n1. Run checks.\n2. {PARTIAL_VERIFICATION}",
+            f"- Deploy to staging:\n  1. Run checks.\n  2. {PARTIAL_VERIFICATION}",
+            "unsaved",
+        ),
+        (
+            f"Backups:\n1. Keep two copies.\n2. ### {PARTIAL_VERIFICATION}",
+            f"- Backups:\n  1. Keep two copies.\n  2. ### {PARTIAL_VERIFICATION}",
+            "unsaved",
+        ),
+        (
+            f"Backups:\n1. Keep two copies.\n2. <h3>{PARTIAL_VERIFICATION}</h3>",
+            f"- Backups:\n  1. Keep two copies.\n  2. <h3>{PARTIAL_VERIFICATION}</h3>",
+            "unsaved",
+        ),
+        (
+            f"Backups:\n1. Keep two copies.\n2. <p>{PARTIAL_VERIFICATION}</p>",
+            f"- Backups:\n  1. Keep two copies.\n  2. <p>{PARTIAL_VERIFICATION}</p>",
+            "unsaved",
+        ),
+        (
+            f"Backups:\n1. Keep two copies.\n2. <div>{PARTIAL_VERIFICATION}</div>",
+            f"- Backups:\n  1. Keep two copies.\n  2. <div>{PARTIAL_VERIFICATION}</div>",
+            "unsaved",
+        ),
+        (
+            f"Backups:\n1. Keep two copies.\n2. <li>{PARTIAL_VERIFICATION}</li>",
+            f"- Backups:\n  1. Keep two copies.\n  2. <li>{PARTIAL_VERIFICATION}</li>",
+            "unsaved",
+        ),
+        (
+            f"<div><p>Keep two copies.</p></div>\n{PARTIAL_VERIFICATION}",
+            f"- <div><p>Keep two copies.</p></div>\n  {PARTIAL_VERIFICATION}",
+            "unsaved",
+        ),
+        (
+            f"<div><p>Keep two copies.</p></div>\n<code>{PARTIAL_VERIFICATION}</code>",
+            f"- <div><p>Keep two copies.</p></div>\n  <code>{PARTIAL_VERIFICATION}</code>",
+            "pending",
+        ),
+        (
+            f"Backups:\n<div><p>Keep two copies.</p>{PARTIAL_VERIFICATION}</div>",
+            f"- Backups:\n  <div><p>Keep two copies.</p>{PARTIAL_VERIFICATION}</div>",
+            "unsaved",
+        ),
+        (
+            f"Backups:\n<div><p>Keep two copies.</p><code>{PARTIAL_VERIFICATION}</code></div>",
+            f"- Backups:\n  <div><p>Keep two copies.</p><code>{PARTIAL_VERIFICATION}</code></div>",
+            "pending",
+        ),
+        (
+            f"Example:\n1. <div>{PARTIAL_VERIFICATION}</div>",
+            f"- Example:\n  1. <div>{PARTIAL_VERIFICATION}</div>",
+            "pending",
+        ),
+        (
+            f"Backups:\n1. <li><code>{PARTIAL_VERIFICATION}</code></li>",
+            f"- Backups:\n  1. <li><code>{PARTIAL_VERIFICATION}</code></li>",
+            "pending",
+        ),
+        (
+            f"Example:\n1. <p>{PARTIAL_VERIFICATION}</p>",
+            f"- Example:\n  1. <p>{PARTIAL_VERIFICATION}</p>",
+            "pending",
+        ),
+        (
+            f"Backups:\n1. <p><code>{PARTIAL_VERIFICATION}</code></p>",
+            f"- Backups:\n  1. <p><code>{PARTIAL_VERIFICATION}</code></p>",
+            "pending",
+        ),
+        (
+            f"Example:\n1. <h3>{PARTIAL_VERIFICATION}</h3>",
+            f"- Example:\n  1. <h3>{PARTIAL_VERIFICATION}</h3>",
+            "pending",
+        ),
+        (
+            f"Backups:\n1. <h3><code>{PARTIAL_VERIFICATION}</code></h3>",
+            f"- Backups:\n  1. <h3><code>{PARTIAL_VERIFICATION}</code></h3>",
+            "pending",
+        ),
+        (
+            f"Example:\n1. ### {PARTIAL_VERIFICATION}",
+            f"- Example:\n  1. ### {PARTIAL_VERIFICATION}",
+            "pending",
+        ),
+        (
+            f"Backups:\n1. ### `{PARTIAL_VERIFICATION}`",
+            f"- Backups:\n  1. ### `{PARTIAL_VERIFICATION}`",
+            "pending",
+        ),
+        (
+            f"Deploy:\n- Stage:\n  - **{PARTIAL_VERIFICATION}**",
+            f"- Deploy:\n  - Stage:\n    - **{PARTIAL_VERIFICATION}**",
+            "unsaved",
         ),
         (
             f"Example:\n1. {PARTIAL_VERIFICATION}",
-            f"- Example:\n  1. {PARTIAL_VERIFICATION}\n\n  {PARTIAL_VERIFICATION}",
+            f"- Example:\n  1. {PARTIAL_VERIFICATION}",
+            "pending",
+        ),
+        (
+            f"**Example:**\n1. {PARTIAL_VERIFICATION}",
+            f"- **Example:**\n  1. {PARTIAL_VERIFICATION}",
+            "pending",
+        ),
+        (
+            f"_Example_:\n1. {PARTIAL_VERIFICATION}",
+            f"- _Example_:\n  1. {PARTIAL_VERIFICATION}",
+            "pending",
+        ),
+        (
+            f"`Example:`\n1. {PARTIAL_VERIFICATION}",
+            f"- `Example:`\n  1. {PARTIAL_VERIFICATION}",
+            "unsaved",
         ),
         (
             f"Check [staging][s].\n\n**{PARTIAL_VERIFICATION}**\n\n[s]: guide.md",
             f"- Check [staging][s].\n\n  **{PARTIAL_VERIFICATION}**\n\n  [s]: guide.md",
+            "unsaved",
         ),
         (
             f"Check staging. {PARTIAL_VERIFICATION} Only during deploys.",
             f"- Check staging. {PARTIAL_VERIFICATION} Only during deploys.",
+            "unsaved",
         ),
         (
             f"Example: <code>{PARTIAL_VERIFICATION}</code>",
-            f"- Example: <code>{PARTIAL_VERIFICATION}</code>\n  {PARTIAL_VERIFICATION}",
+            f"- Example: <code>{PARTIAL_VERIFICATION}</code>",
+            "pending",
+        ),
+        (
+            "Backups:\n<table>\n  <tbody><tr><td>Keep two copies.</td></tr></tbody>\n</table>",
+            "- Backups:\n  <table>\n    <tbody><tr><td>Keep two copies.</td></tr></tbody>\n  </table>",
+            "pending",
         ),
         (
             "Check staging. Verify  this **guidance** independently because a "
             "contributing\ninvocation failed.",
             "- Check staging. Verify  this **guidance** independently because a "
             "contributing\n  invocation failed.",
+            "unsaved",
         ),
     ],
     ids=[
         "explicit advice",
+        "parenthesized advice",
+        "parenthesized example in code",
         "fenced code",
         "inline code",
-        "procedure",
+        "numbered procedure",
+        "heading in procedure",
+        "html heading in procedure",
+        "html paragraph in procedure",
+        "html div in procedure",
+        "html list item in procedure",
+        "trailing prose after html div",
+        "protected code after html div",
+        "html div after nested paragraph",
+        "protected code after nested paragraph",
+        "html div in example",
+        "code in html list item",
+        "html paragraph in example",
+        "code in html paragraph",
+        "html heading in example",
+        "code in html heading",
+        "heading in example",
+        "code in heading",
+        "nested procedure",
+        "example list",
+        "bold example label",
+        "italic example label",
+        "code label",
         "reference",
         "following condition",
         "html code",
+        "clean multiline table",
         "formatted reminder",
     ],
 )
-def test_failed_invocation_caution_is_present_in_the_advice(identity, body, expected):
+def test_failed_invocation_preserves_authored_markdown_and_blocks_echoed_prose(
+    identity, body, expected, disposition
+):
     candidate = compatible_lesson(
         title="Staging checks", body=body, evidence_ids=("e-0",)
     )
@@ -817,6 +1199,8 @@ def test_failed_invocation_caution_is_present_in_the_advice(identity, body, expe
         identity,
     )
     assert proposal.markdown == expected
+    assert PARTIAL_VERIFICATION in proposal.qualifications
+    assert proposal.disposition == disposition
 
 
 @pytest.mark.parametrize(
@@ -953,6 +1337,17 @@ def test_replacement_needs_the_complete_supplied_rule(identity, omitted):
         title="Manuals", body="Print the manual.", evidence_ids=("e-0",)
     )
     same = added.model_copy(update={"body": "Keep **three** copies for billing."})
+    if omitted:
+        with pytest.raises(ValueError, match="supplied"):
+            classify_candidates(
+                lesson_document(update, same, added),
+                packet,
+                (target,),
+                Path("/project/.crewplane/memory/MEMORY.md"),
+                identity,
+                supplied_section_ids=supplied,
+            )
+        return
     proposed, repeated, independent = classify_candidates(
         lesson_document(update, same, added),
         packet,
@@ -961,8 +1356,8 @@ def test_replacement_needs_the_complete_supplied_rule(identity, omitted):
         identity,
         supplied_section_ids=supplied,
     )
-    assert proposed.disposition == ("unsaved" if omitted else "pending")
-    assert proposed.reason == ("comparison_target_not_supplied" if omitted else "")
+    assert proposed.disposition == "pending"
+    assert not proposed.reason
     assert (
         proposed.markdown == "- " + advice
         and proposed.target.markdown == target.markdown

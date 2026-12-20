@@ -4,7 +4,6 @@ from dataclasses import dataclass
 from pathlib import Path
 
 from .candidates import LessonProposal
-from .lesson_matcher import has_verification_reminder
 from .markdown import (
     parse_markdown,
     reference_definitions,
@@ -13,12 +12,8 @@ from .markdown import (
     trim_blank_lines,
 )
 from .markdown_delivery import evidence_destination
-from .models import PARTIAL_VERIFICATION, EvidenceReceipt
+from .models import EvidenceReceipt
 from .project import MEMORY_ROOT
-
-
-def requires_verification(evidence: tuple[EvidenceReceipt, ...]) -> bool:
-    return any(PARTIAL_VERIFICATION in item.qualifications for item in evidence)
 
 
 @dataclass(frozen=True)
@@ -28,8 +23,9 @@ class RenderedCandidate:
     evidence: tuple[EvidenceReceipt, ...]
     topic: str | None
 
-    def _bullet(self, body: str) -> str:
-        bound = "\n\n".join(filter(None, (body, self.references)))
+    @property
+    def markdown(self) -> str:
+        bound = "\n\n".join(filter(None, (self.body, self.references)))
         lines = bound.replace("\r\n", "\n").replace("\r", "\n").split("\n")
         return (
             "- "
@@ -37,35 +33,10 @@ class RenderedCandidate:
             + "".join("\n  " + line if line else "\n" for line in lines[1:])
         )
 
-    @property
-    def advice(self) -> str:
-        return self._bullet(self.body)
-
-    @property
-    def needs_verification(self) -> bool:
-        return requires_verification(self.evidence)
-
-    @property
-    def markdown(self) -> str:
-        return self.with_reminder() if self.needs_verification else self.advice
-
-    def with_reminder(self) -> str:
-        blocks = parse_markdown(self.body, inline_definitions=True)
-        if has_verification_reminder(blocks):
-            return self.advice
-        # Close a procedure or fenced example before adding verification advice.
-        separator = "\n" if blocks and blocks[-1].type == "paragraph_close" else "\n\n"
-        return self._bullet(self.body + separator + PARTIAL_VERIFICATION)
-
 
 def render_candidate(
     candidate: LessonProposal, evidence_by_id: dict[str, EvidenceReceipt], target: Path
 ) -> RenderedCandidate:
-    if (
-        not candidate.evidence_ids
-        or not set(candidate.evidence_ids) <= evidence_by_id.keys()
-    ):
-        raise ValueError("Unknown or missing evidence reference.")
     evidence = tuple(evidence_by_id[key] for key in candidate.evidence_ids)
     body = trim_blank_lines(candidate.body)
     return RenderedCandidate(
@@ -85,8 +56,10 @@ def _advice_references(
     definitions: dict[str, tuple[str, str]] = {}
     ambiguous: set[str] = set()
     for item in evidence:
+        if item.kind != "agent_output":
+            continue
         env: dict[str, object] = {}
-        parse_markdown(f"{item.quote_reference_definitions}\n\n{item.quote}", env)
+        parse_markdown(f"{item.quote_reference_definitions}\n\n{item.excerpt}", env)
         relative_target = (
             target.as_posix().rpartition(MEMORY_ROOT + "/")[2] or target.name
         )
