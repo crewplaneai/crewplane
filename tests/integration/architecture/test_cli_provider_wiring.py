@@ -22,6 +22,7 @@ from tests.helpers.cli_provider import (
     quiet_console,
 )
 from tests.helpers.observability import topology_from_workflow
+from tests.helpers.platforms import requires_project_memory
 
 
 @pytest.fixture
@@ -89,6 +90,84 @@ def test_authored_and_supplied_canonical_construction_preserve_identity(
         )
     assert snapshot.invoker_options == canonical
     assert module.FIXTURE.provider_kind not in CAPABILITIES
+
+
+@requires_project_memory
+@pytest.mark.parametrize("log_cli_output", [False, True])
+def test_codex_command_checks_reach_memory_without_raw_diagnostics(
+    tmp_path, log_cli_output
+):
+    import json
+    from pathlib import Path
+
+    from crewplane.artifacts.memory.evidence import capture_evidence
+    from crewplane.artifacts.memory.reports import read_outcome
+    from crewplane.cli.memory.learning import learn_from_run
+    from crewplane.cli.run.execution import execute_workflow_run
+    from crewplane.core.preflight.source import PreflightWorkflowSource
+    from tests.helpers.memory import (
+        compatible_lesson,
+        initialize_memory,
+        lesson_document,
+    )
+
+    memory = initialize_memory(tmp_path)
+    answer = tmp_path / "extract.md"
+    script = Path(__file__).resolve().parents[2] / "fixtures/providers/codex_checks.py"
+    config = provider_config(
+        AgentConfig(
+            cli_cmd=[sys.executable, str(script), str(answer)],
+            provider_kind="codex",
+            default_model="model",
+        ),
+        {},
+    )
+    config.settings.integrations.artifacts.options["log_cli_output"] = log_cli_output
+    config.settings.memory.extractor = "local"
+    workflow = provider_source().workflow
+    workflow.nodes[0].memory = True
+    source = PreflightWorkflowSource.from_workflow(
+        workflow,
+        root_workflow_path=tmp_path / "work.task.md",
+        project_memory_enabled=True,
+    )
+    parent = asyncio.run(
+        execute_workflow_run(
+            config, source, False, True, quiet_console(), project_root=tmp_path
+        )
+    )
+    packet = capture_evidence(parent.plan, parent.stages_dir, parent.results_dir)
+    agent, first, last = packet.evidence
+    assert agent.excerpt == "Corrected prerequisite validation."
+    assert agent.attempt == first.attempt == last.attempt == 1
+    assert first.kind == last.kind == "captured_check"
+    assert first.quote_spans == last.quote_spans == ()
+
+    failure = json.loads(first.excerpt)
+    assert failure["failed"] == 16
+    assert failure["incomplete"] and not failure["targets"]
+    assert json.loads(last.excerpt)["passed"] == 48
+    assert json.loads(last.excerpt)["targets"] == ["test_prerequisites"]
+    assert "private-" not in packet.model_dump_json()
+    assert "pytest tests/" not in packet.model_dump_json()
+    assert "check capture incomplete" in " ".join(packet.omissions)
+    lesson = compatible_lesson(
+        title="Prerequisites",
+        body="Validate prerequisites in visible Markdown text.",
+        evidence_ids=tuple(e.evidence_id for e in packet.evidence),
+    )
+    document = lesson_document(lesson)
+    answer.write_bytes(
+        f"```crewplane-memory-candidates\n{document.model_dump_json()}\n```".encode()
+    )
+    outcome = asyncio.run(learn_from_run(config, parent, quiet_console()))
+    assert outcome.counts()["saved_count"] == 1
+    receipt = read_outcome(parent.results_dir)
+    assert receipt.proposals[0].evidence == packet.evidence
+    assert receipt.evidence_omissions == packet.omissions
+    assert lesson.body in memory.read_text()
+    for secret in ("private-", "pytest tests/", "aggregated_output", "test_private"):
+        assert secret not in receipt.model_dump_json()
 
 
 def test_invoker_maps_are_isolated_and_bound_at_construction(plugin, monkeypatch):

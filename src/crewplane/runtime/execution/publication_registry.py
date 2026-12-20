@@ -35,6 +35,9 @@ class _RecoverySlice:
 class RuntimePublicationRegistry:
     """Track runtime publications and disk-backed recovery snapshots."""
 
+    _invocation_outputs: dict[str, dict[Path, ContentSignature]] = field(
+        default_factory=dict, repr=False
+    )
     _published_signatures: dict[Path, ContentSignature] = field(
         default_factory=dict,
         repr=False,
@@ -102,6 +105,17 @@ class RuntimePublicationRegistry:
             else:
                 self._publication_owners[path] = owner_id
             self._version += 1
+
+    def retain_invocation(self, node_id: str, path: Path) -> None:
+        """Only successful invocations can contribute, never seeds or recovery copies."""
+        with self._lock:
+            signature = self._published_signatures.get(path)
+            if signature and signature[0]:
+                self._invocation_outputs.setdefault(node_id, {})[path] = signature
+
+    def take_invocations(self, node_id: str) -> dict[Path, ContentSignature]:
+        with self._lock:
+            return self._invocation_outputs.pop(node_id, {})
 
     def capture_recovery_snapshot(
         self,

@@ -6,9 +6,9 @@ from pathlib import Path
 
 from crewplane.architecture.contracts import NodeArtifactRequest
 from crewplane.architecture.safe_file_reads import read_contained_bytes
-from crewplane.artifacts.memory.evidence import SOURCE_BYTE_LIMIT
 from crewplane.artifacts.memory.outcomes import STRUCTURED_LIMIT_BYTES
 from crewplane.artifacts.memory.receipts import ExtractionReceipt
+from crewplane.artifacts.memory.work import SOURCE_BYTE_LIMIT
 from crewplane.artifacts.naming import node_state_relative_path, validate_run_key_name
 from crewplane.artifacts.verification import read_verified_node_artifact
 from crewplane.core.execution_state import NodeState, RunManifest

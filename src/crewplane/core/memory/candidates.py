@@ -6,7 +6,8 @@ from pydantic import Field, field_validator, model_validator
 from crewplane.version import SCHEMA_VERSION
 
 from .lesson_comparison import LessonComparison
-from .models import FrozenModel, Nonempty
+from .models import EvidenceReceipt, FrozenModel, Nonempty
+from .packets import EvidencePacket
 
 
 class LessonProposal(FrozenModel):
@@ -39,6 +40,28 @@ class CandidateDocument(FrozenModel):
                 f"Unsupported candidate schema; expected {SCHEMA_VERSION!r}."
             )
         return value
+
+
+def validate_candidate_evidence(
+    document: CandidateDocument, packet: EvidencePacket
+) -> dict[str, EvidenceReceipt]:
+    """Validate every citation, including proposals later filtered as unsupported."""
+    available = {item.evidence_id: item for item in packet.evidence}
+    for proposal in document.lessons:
+        ids = proposal.evidence_ids
+        if not ids or not set(ids) <= available.keys():
+            raise ValueError(
+                "Unknown or missing evidence reference. Cite unique host evidence IDs."
+            )
+        evidence = tuple(available[key] for key in ids)
+        if not any(
+            item.kind in {"agent_output", "captured_check"} for item in evidence
+        ):
+            raise ValueError("Every lesson must cite work evidence.")
+        comparison = proposal.comparison
+        if comparison.decision == "replace":
+            comparison.replacement_evidence(comparison.section_ids[0], evidence)
+    return available
 
 
 def parse_candidates(markdown: str) -> CandidateDocument:

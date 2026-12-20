@@ -38,7 +38,7 @@ _CHECK = "Run `verify`."
 _SCOPED = f"{_CHECK} Only on staging."
 _WRAPPED = PARTIAL_VERIFICATION.replace(" invocation", "\ninvocation")
 
-# Plain advice, advice with the required reminder, and whether the rule is the same.
+# Plain advice, historically qualified advice and whether the rule is the same.
 REMINDER_CASES = (
     (_SCOPED, f"{PARTIAL_VERIFICATION} {_SCOPED}", True),
     (_SCOPED, f"{_CHECK} {PARTIAL_VERIFICATION} Only on staging.", True),
@@ -201,7 +201,12 @@ def evidence_receipt(
     return EvidenceReceipt(
         evidence_id="e-source",
         kind="agent_output",
-        source_locator=".crewplane/execution-results/run/node-result.md",
+        task_id="alpha_executor_0",
+        role="executor",
+        round_num=1,
+        selected=True,
+        attempt=1,
+        source_locator=".crewplane/execution-stages/run/node/alpha_executor_0_round1.md",
         source_sha256=digest,
         excerpt=text,
         excerpt_sha256=digest,

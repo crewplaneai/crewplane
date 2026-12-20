@@ -221,7 +221,6 @@ async def _validate_extraction_result(
             partial(retained_extraction_result, state_dir, receipt, packet)
         )
         document = parse_candidates(markdown)
-        _validate_candidate_evidence(document, packet)
         proposals = classify(document)
     except (ValueError, OSError):
         await _save_receipt(
@@ -331,17 +330,6 @@ def require_extraction_completion(receipt: ExtractionReceipt) -> None:
         raise ExtractionCleanupError(
             "Retained memory extraction completion, cleanup or own-handle execution-lock release was not confirmed; canonical output cannot be reused or imported. Parent manifest is unchanged."
         )
-
-
-def _validate_candidate_evidence(
-    document: CandidateDocument, packet: EvidencePacket
-) -> None:
-    available = {item.evidence_id for item in packet.evidence}
-    if any(
-        not proposal.evidence_ids or set(proposal.evidence_ids) - available
-        for proposal in document.lessons
-    ):
-        raise ValueError("Every extracted lesson must cite known host evidence IDs.")
 
 
 async def _save_receipt(attempt: ExtractionAttempt, receipt: ExtractionReceipt) -> None:

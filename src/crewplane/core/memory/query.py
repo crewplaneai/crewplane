@@ -66,6 +66,7 @@ class QueryExclusion(FrozenModel):
     reason: str
     start: int | None = Field(default=None, strict=True, ge=0)
     end: int | None = Field(default=None, strict=True, ge=0)
+    before_contribution: int | None = Field(default=None, strict=True, ge=0)
 
 
 class QueryFacet(FrozenModel):
@@ -132,7 +133,7 @@ def build_query(
     deadline: float | None = None,
 ) -> MemoryQuery:
     """Capture bounded prefixes and freeze the facets and admitted terms in source order."""
-    captured, character_exclusions = _capture_prefixes(contributions, deadline)
+    captured, omitted = _capture_prefixes(contributions, exclusions, deadline)
     lexical = _captured_lexical_terms(captured, deadline)
     facets = _facets(captured, set(lexical.terms))
     return MemoryQuery(
@@ -142,13 +143,15 @@ def build_query(
         identifiers=lexical.identifiers,
         identifier_only_terms=lexical.identifier_only_terms,
         contributions=captured,
-        exclusions=(*exclusions, *character_exclusions, *lexical.exclusions),
+        exclusions=(*omitted, *lexical.exclusions),
         examined_chars=sum(len(item.text) for item in captured),
     )
 
 
 def _capture_prefixes(
-    contributions: tuple[QueryContribution, ...], deadline: float | None
+    contributions: tuple[QueryContribution, ...],
+    exclusions: tuple[QueryExclusion, ...],
+    deadline: float | None,
 ) -> tuple[tuple[QueryContribution, ...], list[QueryExclusion]]:
     lengths = [
         item.source_chars
@@ -165,7 +168,16 @@ def _capture_prefixes(
         _following_token_edges(contributions, limits, deadline) if truncated else ()
     )
     prefixes: list[QueryContribution] = []
-    omitted: list[QueryExclusion] = []
+    omitted = list(exclusions)
+    if exclusions and 0 in limits:
+        # Empty and fully truncated contributions leave no entry in the frozen query.
+        retained = list(accumulate(map(bool, limits), initial=0))
+        omitted = [
+            item.model_copy(update={"before_contribution": retained[position]})
+            if (position := item.before_contribution) is not None
+            else item
+            for item in exclusions
+        ]
     preceding_contexts: dict[int, tuple[str, str]] = {}
     run_start = 0
     previous_complete = False

@@ -90,19 +90,36 @@ participating executor. An explicitly configured `settings.memory.extractor`
 selects another agent. With the built-in CLI invoker, Codex and Claude extractors
 default to `high` reasoning independently of the parent workflow. Commands that
 already set reasoning or cannot accept the extra argument use their native settings.
-Agent reports, partial failures and unverified claims retain their qualifications.
-A failed workflow can still supply evidence.
+Successful and failed workflows can both supply evidence. Crewplane considers
+two kinds of lessons.
 
-Crewplane validates up to five proposals. Saved lessons contain reusable advice,
-including applicability, exceptions and required checks, rather than pasted run
-logs. Source excerpts, hashes and provider attribution stay in the run receipt.
-Successful extraction can produce no lessons.
+- **Demonstrated fixes** explain what failed, why it failed and how to prevent
+  it. A relevant check or other retained observation must demonstrate the
+  corrected behavior. An agent's assurance that tests passed is insufficient.
+- **Adopted decisions** explain what the project decided, where the rule applies
+  and which conditions or exceptions matter. A passing test alone cannot
+  establish a policy.
 
-The extractor compares each rule and its scope with current memory. Crewplane appends
-compatible advice and reports equivalent advice as already present. Repeated
-proposals for the same advice and scope produce at most one save. If a
-contributing invocation failed, Crewplane keeps a reminder to verify the advice
-independently. The reminder cannot override a conflict on that advice.
+Crewplane keeps earlier reviews and corrections alongside the final work when
+they fit. The built-in Codex integration can capture test names and result counts
+from completed pytest commands, including the focused Crewplane test launcher.
+Those counts describe the selected tests as a group. They record what Codex
+observed and cannot prove that the entire change is correct. Other providers
+can still supply agent reports and evidence of adopted decisions.
+
+The extractor evaluates each claim separately. An unresolved review can
+disprove one fix while leaving another well supported. Missing evidence,
+unclear scope or a run that only repeats settings can lead to zero proposals.
+The extractor compares the scope of up to five proposals with the current
+Markdown. Crewplane verifies citations and replacement quotes, appends
+compatible guidance, reports equivalent advice as already present and
+saves repeated advice at most once.
+
+When a contributing invocation failed, the terminal, parent summary and
+`crewplane memory report --run <run-key>` show a verification warning beside
+the affected guidance. The warning stays out of new bullets. The learning
+receipt retains the cited evidence, limitations and omissions. Existing
+Markdown stays as authored.
 
 Crewplane can update a bullet automatically when the extractor finds an
 explicit project decision that supersedes it for the same scope. For example,
@@ -111,7 +128,7 @@ existing staging rule. The extractor reads the decision in context, including
 any conditions and later review outcomes. No particular phrasing is required.
 
 The writer verifies that the extractor received the complete bullet, quoted
-one contiguous passage from the cited evidence and targeted a unique current
+one contiguous decision passage from a cited agent output and targeted a unique current
 revision with local permission. It rechecks the source under the writer lock.
 A successful learning pass removes permission for a changed, missing or
 ambiguous revision even when the pass saves nothing. Pasting the old text

@@ -10,6 +10,7 @@ All notable user-facing changes are recorded here.
 
 ### Changed
 
+- Project memory learns from demonstrated fixes and adopted decisions across review rounds. Verification warnings appear beside affected lessons in run reports and stay out of saved Markdown.
 - Project-memory extraction defaults to `high` reasoning with the built-in Codex and Claude CLIs.
 - Reopen the newest retained memory report read-only; interrupted reporting is no longer completed by this command.
 

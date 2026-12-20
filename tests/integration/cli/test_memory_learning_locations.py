@@ -122,7 +122,10 @@ def test_nested_replacement_duplicate_retains_its_verified_location(tmp_path):
     from crewplane.core.memory.lesson_comparison import LessonComparison
     from crewplane.core.memory.sections import section_markdown
 
-    config, parent, packet, fixtures, console = setup_parent(tmp_path)
+    config, parent, packet, fixtures, console = setup_parent(
+        tmp_path,
+        evidence_link="The release team requires reading the guide before release.",
+    )
     path = tmp_path / ".crewplane/memory/topics/release.md"
     path.parent.mkdir()
     existing = b"- Read the [guide](guide.md).\n"
@@ -187,7 +190,10 @@ def test_oversized_prepared_receipt_cannot_authorize_an_independent_save(
     from crewplane.core.memory.sections import section_markdown
     from tests.helpers.memory import lesson_document
 
-    config, parent, packet, fixtures, console = setup_parent(tmp_path)
+    config, parent, packet, fixtures, console = setup_parent(
+        tmp_path,
+        evidence_link="Replace the manually curated guidance on release checks.",
+    )
     monkeypatch.setattr(reports, "REPORT_LIMIT", 20 * 1024)
     canonical = tmp_path / ".crewplane/memory/MEMORY.md"
     original = b"- Manual policy: " + b"Manually curated guidance. " * 200 + b"\n"

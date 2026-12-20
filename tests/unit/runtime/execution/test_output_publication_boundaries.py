@@ -193,6 +193,24 @@ def test_recovery_rejects_hardlinks_without_registering_publication(
         registry.close()
 
 
+def test_invocation_history_excludes_seeds_and_keeps_the_publication_signature(
+    tmp_path,
+):
+    publications = RuntimePublicationRegistry()
+    source = tmp_path / "provider"
+    source.write_bytes(b"published")
+    actual = tmp_path / "agent_round1.md"
+    seed = tmp_path / "agent_round2.md"
+    signature = publish_invocation_output(source, actual, publications)
+    publications.retain_invocation("work", actual)
+    publish_invocation_output(source, seed, publications)
+    actual.write_bytes(b"changed")
+    assert publications.take_invocations("unrelated") == {}
+    assert publications.take_invocations("work") == {actual: signature}
+    assert publications.take_invocations("work") == {}
+    publications.close()
+
+
 class PartialWriter(io.BytesIO):
     def write(self, buffer: Buffer) -> int:
         return super().write(memoryview(buffer)[:1])

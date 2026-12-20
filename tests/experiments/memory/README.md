@@ -51,7 +51,33 @@ Two repetitions of the coding and review tasks used the warm-phase contexts, wit
 
 Lexical, hybrid and bounded reranking matched the overlap reference on both paired gates. Both controls missed line 3 in both reviews and failed both coding trials. Every paired trial made zero tool calls. Token counts include provider-reported cached input. Subscription billing did not expose a per-trial charge. [Responses, usage and grading](markdown-trial-results.json)
 
-The [nine extraction cases](extraction-workload.json) cover new lessons, duplicates, conflicts, approved replacements and abstentions. The grader checks each proposal’s decision and outcome and verifies that the prompt supplied the cited evidence and section IDs. In the approved replacement case, the new v2 `migrateBatch` limit is 12 items. The grader accepts 24 only as the previous limit in a reduction to 12. Review unusual phrasing manually because the grader uses fixed numeric and wording checks.
+### Extraction and publication
+
+The [19 extraction cases](extraction-workload.json) supply ordered agent
+reports, normalized test observations and execution context. They cover
+additions, equivalent rules, disputes, adopted and rejected changes,
+conditional approvals and explicit abstention. Two cases vary orchestration
+settings around the same prerequisite fix. Both require the same scope and
+correction. A contrary final review or a missing recheck must lead to an
+empty lesson list for that fix.
+
+The runner sends the shipped prompt and records each response. Its
+`structural_pass` field covers schema validation, comparison decisions,
+supplied sections, required citations and exact approval quotes. Cases
+requiring zero lessons reject even proposals marked unsupported. An
+equivalent rule may also be omitted.
+
+For responses that pass these checks, the runner publishes into an isolated
+temporary project. A real baseline save establishes replacement permission.
+The runner checks confirmed saves, exact Markdown bytes, parsed bullet count,
+report, receipt and lexical recall. Deterministic responses exercise all
+19 cases in CI.
+
+Review the response and `saved_markdown` against each case's
+`semantic_expectation`. Check scope, exceptions, the direction of limits,
+and whether approval conditions are satisfied. Compare the two prerequisite
+cases for the same guidance. The structural result alone cannot establish
+that a lesson is correct.
 
 ### Reproduce the comparison
 

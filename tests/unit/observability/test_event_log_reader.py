@@ -40,6 +40,43 @@ def invocation_record(report_count: object = 2) -> dict[str, object]:
     }
 
 
+@pytest.mark.parametrize(
+    "invalid", [None, "attempt", "target", "field", "count", "order"]
+)
+def test_observation_round_trip_and_rejection_preserve_usage(invalid):
+    item = dict(
+        kind="test",
+        attempt=1,
+        ordinal=1,
+        targets=["test_title"],
+        result="passed",
+        passed=2,
+        failed=0,
+        errors=0,
+        skipped=0,
+        incomplete=False,
+    )
+    checks = dict(observations=[item], incomplete=False)
+    if invalid == "order":
+        checks["observations"].append(item)
+    elif invalid:
+        item.update(
+            {
+                "attempt": {"attempt": 2},
+                "target": {"targets": ["test_title[secret]"]},
+                "field": {"message": "private"},
+                "count": {"failed": 1},
+            }[invalid]
+        )
+    record = invocation_record() | {"checks": checks, "attempt_count": 1}
+    event = event_from_record(record)
+    assert event.payload.provider_tokens["total"] == 13
+    serialized = execution_event_log_record(event)
+    assert serialized["checks"] == (
+        {"observations": [], "incomplete": True} if invalid else checks
+    )
+
+
 def test_event_reader_rejects_invalid_utf8_log(tmp_path: Path) -> None:
     log = tmp_path / "events.ndjson"
     log.write_bytes(b"\xff\xfe\n")

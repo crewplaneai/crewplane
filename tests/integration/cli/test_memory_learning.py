@@ -574,9 +574,9 @@ def test_partial_failure_does_not_split_matching_advice(
         proposals = []
         for node in ("memory", "mixed"):
             evidence = next(item for item in packet.evidence if item.node_id == node)
-            assert (PARTIAL_VERIFICATION in evidence.qualifications) == (
-                node == "mixed"
-            )
+            context = next(value for value in packet.nodes if value.node_id == node)
+            assert context.failed_invocations == (1 if node == "mixed" else 0)
+            assert PARTIAL_VERIFICATION not in context.qualifications
             candidate = compatible_lesson(
                 title="Staging", body=advice, evidence_ids=(evidence.evidence_id,)
             )
@@ -610,20 +610,23 @@ def test_partial_failure_does_not_split_matching_advice(
     assert result.counts()["added_count"] == int(not conflict)
     assert result.counts()["manual_action_count"] == int(conflict)
     assert result.counts()["duplicate_count"] == 1
-    duplicate, primary = result.proposals
+    primary, duplicate = sorted(
+        result.proposals, key=lambda item: item.duplicate_of is not None
+    )
     assert duplicate.duplicate_of == primary.proposal_id
+    assert PARTIAL_VERIFICATION in primary.qualifications
     if conflict:
         assert memory.read_bytes() == before
     else:
-        assert memory.read_text().count(PARTIAL_VERIFICATION) == 1
+        assert PARTIAL_VERIFICATION not in memory.read_text()
         assert memory.read_text().count(advice) == 1
     report = runner.invoke(
         cli.app, ["memory", "report", "--run", parent.plan.run_key_name]
     )
     assert report.exit_code == 0, report.output
-    for output in (run.output, report.output):
+    for output in (run.output, report.output, Path(result.summary_path).read_text()):
         assert advice in output
-        assert PARTIAL_VERIFICATION in output
+        assert output.count(PARTIAL_VERIFICATION) == 1
         assert ("Choose the staging backup count." in output) == conflict
 
 
@@ -650,8 +653,9 @@ def test_reflowed_partial_lesson_stays_unique_and_blocks_a_copied_update(
     runs = []
     wrapped = PARTIAL_VERIFICATION.replace(" invocation", "\ninvocation")
     for body, disposition in [
-        (f"{advice} {wrapped}{scope}", "saved"),
-        (f"{advice} {PARTIAL_VERIFICATION}{scope}", "duplicate"),
+        (f"{advice} {wrapped}{scope}", "unsaved"),
+        (f"{advice} {PARTIAL_VERIFICATION}{scope}", "unsaved"),
+        (advice + scope, "saved"),
         (advice + scope, "duplicate"),
     ]:
         with monkeypatch.context() as patch:
@@ -663,9 +667,14 @@ def test_reflowed_partial_lesson_stays_unique_and_blocks_a_copied_update(
         (proposal,) = read_outcome(runs[-1].results_dir).proposals
         assert PARTIAL_VERIFICATION in proposal.qualifications
         assert proposal.disposition == disposition
+        if disposition == "unsaved":
+            assert proposal.reason == "execution_warning_in_guidance"
+            assert advice not in root.read_text()
+            assert " ".join(body.split()) in " ".join(proposal.markdown.split())
+            continue
         assert proposal.actual_paths == (str(root),)
         (section,) = section_markdown(root.name, root.read_bytes())
-        expected = f"- {advice} {PARTIAL_VERIFICATION}{scope}"
+        expected = f"- {advice}{scope}"
         assert " ".join(section.markdown.split()) == expected
 
     copy = root.with_name("ops.md")
@@ -720,7 +729,7 @@ def test_reflowed_partial_lesson_stays_unique_and_blocks_a_copied_update(
     search = runner.invoke(cli.app, ["memory", "search", "staging backup"])
     assert search.exit_code == 0, search.output
     recalled = " ".join(search.output.split())
-    assert recalled.count(advice) == 1
+    assert recalled.count(advice) == 2
     assert recalled.count(PARTIAL_VERIFICATION) == 1
     assert revised not in recalled
 
@@ -1002,7 +1011,7 @@ def test_redirected_run_omits_extractor_output_and_failure_report(
 
 
 @pytest.mark.parametrize("providers", [["alpha"], ["alpha", "alpha"]])
-def test_lessons_citing_one_stage_result_move_to_the_same_topic(
+def test_lessons_citing_individual_outputs_move_to_the_same_topic(
     tmp_path, monkeypatch, providers
 ):
     monkeypatch.chdir(tmp_path)
@@ -1029,6 +1038,7 @@ def test_lessons_citing_one_stage_result_move_to_the_same_topic(
         runs,
         *lessons[0],
         additional_lessons=lessons[1:],
+        evidence_count=len(providers),
         tags=("Queues",),
     )
     result = CliRunner().invoke(
@@ -1046,14 +1056,19 @@ def test_lessons_citing_one_stage_result_move_to_the_same_topic(
     for proposal in receipt["proposals"]:
         assert proposal["actual_paths"] == [str(topic)]
         assert proposal["markdown"] in published
-        (source,) = proposal["evidence"]
-        assert source["excerpt"] == Path(source["source_locator"]).read_bytes().decode()
-        assert source["excerpt"].startswith("# memory Results\n")
-        assert "> # memory Results" not in proposal["markdown"]
-        assert "> ## Output" not in proposal["markdown"]
-        if len(providers) == 2:
-            assert "alpha (executor 1)" in source["excerpt"]
-            assert "alpha (executor 2)" in source["excerpt"]
+        sources = proposal["evidence"]
+        assert [s["task_id"] for s in sources] == [
+            f"alpha_executor_{i}" for i in range(len(providers))
+        ]
+        assert len({s["evidence_id"] for s in sources}) == len(providers)
+        for source in sources:
+            assert (
+                source["excerpt"]
+                == Path(source["source_locator"]).read_bytes().decode()
+            )
+            assert source["excerpt"] == " ".join(body for _, body in lessons)
+        assert "# memory Results" not in proposal["markdown"]
+        assert "## Output" not in proposal["markdown"]
 
 
 @pytest.mark.parametrize(
