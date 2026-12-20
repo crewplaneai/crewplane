@@ -7,6 +7,7 @@ import tomllib
 import pytest
 import yaml
 
+from tests.helpers.isolated_git import IsolatedGit
 from tests.helpers.processes import PROCESS_TIMEOUT_SECONDS
 from tests.unit.packaging.ci_workflow_support import load_workflow
 from tests.unit.packaging.release_surfaces_support import (
@@ -33,6 +34,21 @@ def test_large_file_hook_enforces_repository_size_limit() -> None:
     assert re.search(
         r"uvx pre-commit==[0-9]+\.[0-9]+\.[0-9]+ run --all-files", commands
     )
+
+
+def test_fixture_shebangs_require_executable_mode(isolated_git: IsolatedGit) -> None:
+    if not repo_path(".git").exists():
+        pytest.skip("Checking executable modes requires a Git checkout")
+
+    entries = isolated_git.run_text(
+        repo_path(), "ls-files", "--stage", "-z", ":(glob)tests/**/fixtures/**/*.py"
+    )
+    for entry in entries.split("\0"):
+        if not entry:
+            continue
+        metadata, path = entry.split("\t", 1)
+        if repo_path(path).read_bytes().startswith(b"#!"):
+            assert metadata.startswith("100755 "), f"git add --chmod=+x -- {path}"
 
 
 def test_ruff_lint_rejects_debugger_calls() -> None:
