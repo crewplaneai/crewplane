@@ -16,6 +16,59 @@ pytestmark = requires_project_memory
 
 
 @pytest.mark.race
+def test_amended_agent_authority_blocks_only_its_replacement(tmp_path, monkeypatch):
+    from pathlib import Path
+
+    from crewplane.core.memory.lesson_comparison import LessonComparison
+    from crewplane.core.memory.sections import section_markdown
+    from tests.helpers.memory import replacement_decision
+    from tests.helpers.memory_publication import save_topic
+
+    old = "Require one reviewer."
+    new = "Require two reviewers."
+    decision = replacement_decision(old, new)
+    config, parent, packet, fixtures, console = setup_parent(
+        tmp_path, evidence_link=decision
+    )
+    root = tmp_path / ".crewplane/memory/MEMORY.md"
+    save_topic(tmp_path, "original", None, old)
+    target = section_markdown(root.name, root.read_bytes())[-1]
+    source = packet.evidence[0]
+    (addition,) = write_extraction(fixtures, packet).lessons
+    (update,) = write_extraction(
+        fixtures,
+        packet,
+        title="Review",
+        body=new,
+        comparison=LessonComparison(
+            decision="replace",
+            section_ids=(target.identity,),
+            authority_evidence_id=source.evidence_id,
+            authority_quote=decision,
+        ),
+    ).lessons
+    document = lesson_document(update, addition)
+    (fixtures / "extract.md").write_bytes(
+        f"```crewplane-memory-candidates\n{document.model_dump_json()}\n```".encode()
+    )
+    extract = learning.execute_extraction
+
+    async def amend_source(*args):
+        result = await extract(*args)
+        path = Path(source.source_locator)
+        assert path.is_relative_to(parent.stages_dir)
+        path.write_bytes(path.read_bytes() + b"\nAmended after extraction.")
+        return result
+
+    monkeypatch.setattr(learning, "execute_extraction", amend_source)
+    outcome = asyncio.run(learning.learn_from_run(config, parent, console))
+    assert outcome == read_outcome(parent.results_dir)
+    assert [p.disposition for p in outcome.proposals] == ["unsaved", "saved"]
+    assert old in root.read_text() and new not in root.read_text()
+    assert addition.body in root.read_text()
+
+
+@pytest.mark.race
 @pytest.mark.parametrize("already_applied", [False, True])
 def test_changed_snapshot_reports_each_proposal_without_reextracting(
     tmp_path, monkeypatch, already_applied

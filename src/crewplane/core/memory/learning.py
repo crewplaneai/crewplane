@@ -47,6 +47,7 @@ class Proposal(FrozenModel):
     permission_id: Digest | None = None
     conflicting_sections: tuple[SectionRevision, ...] = ()
     equivalent_section_digest: Digest | None = None
+    verification_group_id: Digest | None = None
     last_confirmed_paths: tuple[str, ...] = ()
     organized_markdown: str | None = None
 
@@ -148,6 +149,7 @@ class LearningOutcome(FrozenModel):
     extraction_status: Literal["skipped", "succeeded", "failed"]
     extraction_reason_code: str
     extraction_reason: str
+    evidence_omissions: tuple[str, ...] = ()
     child_artifact: str | None = None
     reevaluation_artifact: str | None = None
     reevaluation_failure: str = ""
@@ -294,7 +296,11 @@ class LearningOutcome(FrozenModel):
             "proposals": {
                 index: {
                     field
-                    for field in ("duplicate_of", "equivalent_section_digest")
+                    for field in (
+                        "duplicate_of",
+                        "equivalent_section_digest",
+                        "verification_group_id",
+                    )
                     if getattr(proposal, field) is None
                 }
                 for index, proposal in enumerate(self.proposals)

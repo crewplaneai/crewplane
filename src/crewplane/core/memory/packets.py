@@ -2,14 +2,35 @@ from __future__ import annotations
 
 from typing import Literal
 
-from pydantic import field_validator, model_validator
+from pydantic import Field, field_validator, model_validator
 
 from crewplane.version import SCHEMA_VERSION
 
-from .models import Digest, EvidenceReceipt, FrozenModel, Nonempty, digest_payload
+from .models import (
+    PARTIAL_VERIFICATION,
+    Digest,
+    EvidenceReceipt,
+    FrozenModel,
+    Nonempty,
+    digest_payload,
+)
 
 
-class EvidencePacket(FrozenModel):
+class NodeEvidenceContext(FrozenModel):
+    node_id: Nonempty
+    task_scope: tuple[str, ...]
+    failed_invocations: int | None = Field(strict=True, ge=0)
+    qualifications: tuple[str, ...]
+    provenance: tuple[str, ...]
+
+    @property
+    def report_qualifications(self) -> tuple[str, ...]:
+        if self.failed_invocations:
+            return (*self.qualifications, PARTIAL_VERIFICATION)
+        return self.qualifications
+
+
+class PacketContents(FrozenModel):
     schema_version: str = SCHEMA_VERSION
     parent_run_id: Nonempty
     parent_run_key: Nonempty
@@ -17,9 +38,9 @@ class EvidencePacket(FrozenModel):
     parent_outcome: Literal["succeeded", "failed"]
     captured_at: Nonempty
     qualifications: tuple[str, ...]
+    nodes: tuple[NodeEvidenceContext, ...]
     evidence: tuple[EvidenceReceipt, ...]
     omissions: tuple[str, ...] = ()
-    packet_digest: Digest
 
     @field_validator("schema_version")
     @classmethod
@@ -28,23 +49,37 @@ class EvidencePacket(FrozenModel):
             raise ValueError("Unsupported memory evidence packet schema.")
         return value
 
-    def identity_payload(self) -> dict[str, object]:
-        return {
-            "parent_run_id": self.parent_run_id,
-            "parent_run_key": self.parent_run_key,
-            "workflow_signature": self.workflow_signature,
-            "parent_outcome": self.parent_outcome,
-            "qualifications": self.qualifications,
-            "evidence": [item.semantic_payload() for item in self.evidence],
-            "omissions": self.omissions,
-        }
+    def _digest(self) -> str:
+        return digest_payload(
+            {
+                "parent_run_id": self.parent_run_id,
+                "parent_run_key": self.parent_run_key,
+                "workflow_signature": self.workflow_signature,
+                "parent_outcome": self.parent_outcome,
+                "qualifications": self.qualifications,
+                "nodes": [node.model_dump(mode="json") for node in self.nodes],
+                "evidence": [item.semantic_payload() for item in self.evidence],
+                "omissions": self.omissions,
+            }
+        )
+
+    def seal(self) -> EvidencePacket:
+        return EvidencePacket.model_validate(
+            {**dict(self), "packet_digest": self._digest()}
+        )
+
+
+class EvidencePacket(PacketContents):
+    packet_digest: Digest
 
     @model_validator(mode="after")
     def validate_identity(self) -> EvidencePacket:
-        if self.packet_digest != digest_payload(self.identity_payload()):
+        if self.packet_digest != self._digest():
             raise ValueError(
                 "Memory evidence packet identity does not match its retained contents."
             )
+        if len({node.node_id for node in self.nodes}) != len(self.nodes):
+            raise ValueError("Duplicate node evidence context.")
         if len({item.evidence_id for item in self.evidence}) != len(self.evidence):
             raise ValueError("Host evidence IDs must be unique.")
         if any(item.run_id != self.parent_run_id for item in self.evidence):

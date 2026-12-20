@@ -318,6 +318,9 @@ async def _execute_transition_action(
                 config=context.config,
                 usage_state=state.usage_state,
             )
+            checks = extracted_output.result.checks
+            if checks and invocation_context and invocation_context.check_recorder:
+                invocation_context.check_recorder(checks.at_attempt(state.attempt + 1))
             return None
         case RaiseRetryExhaustedAttemptTransition(retry_count=retry_count):
             raise InvocationFailureError(

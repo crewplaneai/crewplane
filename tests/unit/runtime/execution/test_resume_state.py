@@ -14,6 +14,42 @@ from crewplane.runtime.execution.resume import write_successful_node_state
 from tests.helpers.resume import WORKFLOW_IDENTITY, make_plan
 
 
+def test_optional_invocation_history_cannot_overflow_node_state(tmp_path):
+    from dataclasses import replace
+
+    from crewplane.artifacts.memory.outcomes import STRUCTURED_LIMIT_BYTES
+    from crewplane.core.execution_state import NodeState
+
+    output = OutputManager("Workflow", base_dir=tmp_path)
+    plan = make_plan()
+    node = plan.nodes[0]
+    node.memory = True
+    node.execution_policy.depth = 400
+    task = node.provider_records[0].task_id
+    result = finalized_artifacts(output)
+    result.result_file.parent.mkdir(parents=True, exist_ok=True)
+    result.result_file.write_bytes(b"canonical")
+    publications = {
+        output.stages_dir / "a" / f"{task}_round{i}.md": (7, "a" * 64)
+        for i in range(1, 401)
+    }
+    last = next(reversed(publications))
+    result = replace(
+        result, findings_file=None, generated_files=(), included_outputs=(last,)
+    )
+    path = write_successful_node_state(
+        node, plan, output, WORKFLOW_IDENTITY, result, invocations=publications
+    )
+    raw = path.read_bytes()
+    assert len(raw) <= STRUCTURED_LIMIT_BYTES
+    state = NodeState.model_validate_json(raw)
+    assert 0 < len(state.memory_outputs) < 400
+    assert state.omitted_memory_outputs == 400 - len(state.memory_outputs)
+    assert state.memory_outputs[0].selected
+    assert state.memory_outputs[0].round_num == 400
+    assert state.artifacts[0].size_bytes == 9
+
+
 def finalized_artifacts(output: OutputManager) -> StageFinalizeResult:
     return StageFinalizeResult(
         stage_name="a",

@@ -2,26 +2,27 @@
 
 from __future__ import annotations
 
-import hashlib
 import json
+from collections import Counter
 from dataclasses import dataclass
 from datetime import UTC, datetime
 from pathlib import Path
 
-from crewplane.architecture.contracts import NodeArtifactRequest, VerifiedNodeArtifact
-from crewplane.architecture.contracts.artifacts import RESULT_EXCERPT_CHARS
+from crewplane.architecture.contracts import NodeArtifactRequest
 from crewplane.architecture.safe_file_reads import read_contained_bytes
 from crewplane.artifacts.atomic import json_bytes
 from crewplane.artifacts.expansions import reconstruct_expansions
 from crewplane.artifacts.naming import node_state_relative_path
 from crewplane.artifacts.verification import read_verified_node_artifact
 from crewplane.core.execution_state import NodeState, RunManifest
-from crewplane.core.memory.markdown import (
-    SectionBudgetExceeded,
-    excerpt_reference_definitions,
+from crewplane.core.memory.models import EvidenceReceipt
+from crewplane.core.memory.packets import (
+    EvidencePacket,
+    NodeEvidenceContext,
+    PacketContents,
 )
-from crewplane.core.memory.models import EvidenceReceipt, digest_payload
-from crewplane.core.memory.packets import EvidencePacket
+from crewplane.core.memory.query import MemoryQuery
+from crewplane.core.memory.selection import MemorySelection
 from crewplane.core.preflight.compiled_records import PreflightExecutionNode
 from crewplane.core.preflight.models import PreflightExecutionPlan
 
@@ -29,14 +30,15 @@ from .outcomes import (
     STRUCTURED_LIMIT_BYTES,
     InvocationEvidence,
     has_new_execution,
-    node_invocation_qualifiers,
+    node_invocation_outcome,
     read_invocations,
     read_process_evidence,
-    review_qualifiers,
+    read_review,
 )
 from .receipts import PACKET_LIMIT_BYTES, read_packet, save_packet
+from .work import SOURCE_BYTE_LIMIT, NodeWork
 
-SOURCE_BYTE_LIMIT = 16 * 1024 * 1024
+TASK_SCOPE_CHARS = 1536
 
 
 class NoEligibleEvidence(ValueError):
@@ -52,7 +54,7 @@ def capture_evidence(
     signature is returned without rechecking retained sources. If no packet
     exists, capture requires a matching succeeded or failed run manifest and
     collects verified artifacts from memory-enabled nodes with new execution.
-    Receipts follow expanded-plan order, with output before optional findings;
+    Receipts follow expanded-plan and numeric invocation order;
     source excerpts contain at most the first 4096 characters.
 
     Per-node I/O, validation, and decoding failures become omissions. Receipts
@@ -97,11 +99,8 @@ def capture_evidence(
         collected.qualifications,
         collected.evidence,
         collected.omissions,
+        collected.nodes,
     )
-    if not packet.evidence:
-        raise NoEligibleEvidence(
-            "No complete evidence unit fits the 64 KiB memory packet; reduce retained lesson source size or outcome context."
-        )
     save_packet(stages_dir, packet)
     return packet
 
@@ -133,6 +132,7 @@ def _read_completed_manifest(
     if (
         manifest.status not in {"succeeded", "failed"}
         or manifest.run_id != plan.run_id
+        or manifest.run_key_name != plan.run_key_name
         or manifest.workflow_signature != plan.workflow_signature
     ):
         raise NoEligibleEvidence(
@@ -147,6 +147,68 @@ class _CollectedNodeEvidence:
     qualifications: tuple[str, ...]
     evidence: tuple[EvidenceReceipt, ...]
     omissions: tuple[str, ...]
+    nodes: tuple[NodeEvidenceContext, ...]
+
+
+def _bounded_scope(query: MemoryQuery) -> str:
+    parts: list[str] = []
+    substitutions: list[tuple[int, str]] = []
+    gaps = {ex.before_contribution for ex in query.exclusions}
+    for index, item in enumerate(query.contributions):
+        if index in gaps:
+            parts.append("[source omitted]")
+        if item.kind == "identifier" or not item.text:
+            continue
+        if (
+            parts
+            and index not in gaps
+            and not (
+                item.joins_previous or parts[-1][-1].isspace() or item.text[0].isspace()
+            )
+        ):
+            parts.append("\n")
+        if item.kind != "literal":
+            substitutions.append((len(parts), item.kind))
+        parts.append(item.text)
+
+    if len(query.contributions) in gaps:
+        parts.append("[source omitted]")
+    size = sum(map(len, parts))
+    if size <= TASK_SCOPE_CHARS:
+        return "".join(parts) or "task scope unavailable"
+
+    # Shorten the largest substitutions in place so short inline values
+    # stay attached to the instructions they qualify.
+    suffix = " [scope truncated]"
+    limit = TASK_SCOPE_CHARS - len(suffix)
+    for index, kind in sorted(substitutions, key=lambda pair: -len(parts[pair[0]])):
+        text = parts[index]
+        marker = f"[{kind} truncated]"
+        if len(text) <= len(marker):
+            continue
+        keep = max(0, len(text) - (size - limit) - len(marker))
+        parts[index] = text[:keep] + marker
+        size -= len(text) - len(parts[index])
+        if size <= limit:
+            break
+    return "".join(parts)[:limit] + suffix
+
+
+def _task_scope(selections: list[MemorySelection], node_id: str) -> tuple[str, ...]:
+    roles_by_scope: dict[str, list[str]] = {}
+    exclusions = []
+    for selection in selections:
+        if selection.node_id != node_id:
+            continue
+        query = selection.query
+        roles_by_scope.setdefault(_bounded_scope(query), []).append(selection.role)
+        if query.exclusions:
+            reasons = sorted({ex.reason for ex in query.exclusions})
+            exclusions.append(
+                f"{selection.role}: {len(query.exclusions)} source exclusions ({', '.join(reasons)})."
+            )
+    scope = [f"{' and '.join(roles)}: {task}" for task, roles in roles_by_scope.items()]
+    return tuple(scope + exclusions) or ("Frozen task scope unavailable.",)
 
 
 def _collect_node_evidence(
@@ -161,13 +223,14 @@ def _collect_node_evidence(
     captured_at = datetime.now(UTC).isoformat()
     qualifications = [
         f"Parent workflow outcome: {manifest.status}. Success does not prove a lesson correct or tests passed.",
-        "Agent output reports claims. Framework lifecycle evidence reports invocation outcomes. Provider receipts report process exits. Human acceptance does not upgrade these evidence categories.",
+        "Agent-reported claims require support. Captured checks record provider observations. Framework lifecycle and process outcomes are context only.",
     ]
     omissions = [
         f"Generated group {group}: frozen expansion is unavailable or invalid."
         for group in sorted(expanded.invalid_groups)
     ]
     evidence: list[EvidenceReceipt] = []
+    nodes = []
     for node in expanded.plan.nodes:
         if not node.memory:
             continue
@@ -178,33 +241,59 @@ def _collect_node_evidence(
                     f"{node.id}: entirely reused retained work; no new invocation evidence."
                 )
                 continue
-            limits = (
-                *node_invocation_qualifiers(node.id, invocations),
-                *review_qualifiers(stages_dir, node),
-                *processes.qualifications(node.id),
+            request = NodeArtifactRequest(node.id, node.artifact_contract)
+            read_verified_node_artifact(
+                stages_dir,
+                results_dir,
+                request,
+                "output",
+                SOURCE_BYTE_LIMIT,
+                STRUCTURED_LIMIT_BYTES,
             )
-            qualifications.extend(f"{node.id}: {value}" for value in limits)
-            lineage = _node_provenance(state, manifest, invocations, stages_dir)
-            for kind in ("output", "findings") if node.findings else ("output",):
-                verified = read_verified_node_artifact(
-                    stages_dir,
-                    results_dir,
-                    NodeArtifactRequest(node.id, node.artifact_contract),
-                    kind,
-                    SOURCE_BYTE_LIMIT,
-                    STRUCTURED_LIMIT_BYTES,
+            review = read_review(stages_dir, node)
+            failed, invocation_context = node_invocation_outcome(node.id, invocations)
+            nodes.append(
+                NodeEvidenceContext(
+                    node_id=node.id,
+                    failed_invocations=failed,
+                    task_scope=_task_scope(expanded.plan.memory_selections, node.id),
+                    qualifications=(
+                        *invocation_context,
+                        *review.qualifications,
+                        *processes.qualifications(node.id),
+                    ),
+                    provenance=_node_provenance(
+                        state, manifest, invocations, stages_dir
+                    ),
                 )
-                evidence.append(
-                    _receipt_for_artifact(
-                        verified, kind, state, captured_at, limits, lineage
+            )
+            findings = None
+            if node.findings:
+                try:
+                    findings = read_verified_node_artifact(
+                        stages_dir,
+                        results_dir,
+                        request,
+                        "findings",
+                        SOURCE_BYTE_LIMIT,
+                        STRUCTURED_LIMIT_BYTES,
                     )
-                )
-        except (OSError, ValueError, UnicodeError) as exc:
+                except (OSError, ValueError) as exc:
+                    omissions.append(
+                        f"{node.id}: findings unavailable ({type(exc).__name__}: {exc})."
+                    )
+            work = NodeWork(stages_dir, node, state, review, invocations, captured_at)
+            evidence.extend(work.collect(omissions, findings))
+        except (OSError, ValueError) as exc:
             omissions.append(
                 f"{node.id}: retained evidence unavailable, invalid, or oversized ({type(exc).__name__}: {exc})."
             )
     return _CollectedNodeEvidence(
-        captured_at, tuple(qualifications), tuple(evidence), tuple(omissions)
+        captured_at,
+        tuple(qualifications),
+        tuple(evidence),
+        tuple(omissions),
+        tuple(nodes),
     )
 
 
@@ -220,6 +309,7 @@ def _read_matching_node_state(
     )
     if (
         state.run_id != plan.run_id
+        or state.run_key_name != plan.run_key_name
         or state.workflow_signature != plan.workflow_signature
         or state.node_id != node.id
         or state.expansion != node.expansion
@@ -239,12 +329,6 @@ def _node_provenance(
         lineage.append(
             f"Framework event source: {stages_dir / 'logs/events.ndjson'}; SHA256 {invocations.source_sha256}"
         )
-        lineage.extend(
-            f"Current invocation: {event['task_id']}; provider {event['provider']}; role {event['role']}; audit {event.get('audit_round_num')}; round {event['round_num']}; {event['event_type']}."
-            for event in invocations.events
-            if event.get("node_id") == state.node_id
-            and event.get("event_type") != "invocation_started"
-        )
     if state.resume_origin is not None:
         lineage.append(
             "Includes resumed work: " + state.resume_origin.model_dump_json()
@@ -262,59 +346,6 @@ def _node_provenance(
     return tuple(lineage)
 
 
-def _receipt_for_artifact(
-    verified: VerifiedNodeArtifact,
-    kind: str,
-    state: NodeState,
-    captured_at: str,
-    limits: tuple[str, ...],
-    lineage: tuple[str, ...],
-) -> EvidenceReceipt:
-    text = verified.payload.decode("utf-8")
-    excerpt = text[:RESULT_EXCERPT_CHARS]
-    excerpt_limits = (
-        *limits,
-        "This excerpt is an agent-reported claim, not independent verification.",
-    )
-    if len(text) > len(excerpt):
-        excerpt_limits = (
-            *excerpt_limits,
-            f"Excerpt includes only the first {RESULT_EXCERPT_CHARS} characters; original source SHA256 covers the complete retained artifact.",
-        )
-    receipt = EvidenceReceipt(
-        evidence_id="e-"
-        + digest_payload(
-            {"node": state.node_id, "kind": kind, "source": verified.sha256}
-        )[:24],
-        kind="agent_output",
-        source_locator=verified.path.as_posix(),
-        source_sha256=verified.sha256,
-        excerpt=excerpt,
-        quote_spans=verified.quote_spans,
-        excerpt_sha256=hashlib.sha256(excerpt.encode("utf-8")).hexdigest(),
-        observed_at=state.completed_at,
-        captured_at=captured_at,
-        run_id=state.run_id,
-        node_id=state.node_id,
-        qualifications=excerpt_limits,
-        provenance=lineage,
-    )
-    try:
-        definitions = excerpt_reference_definitions(
-            text, receipt.quote, PACKET_LIMIT_BYTES
-        )
-    except SectionBudgetExceeded:
-        return receipt.model_copy(
-            update={
-                "qualifications": (
-                    *excerpt_limits,
-                    "Reference definitions exceed processing limits. Consult the retained source for reference links.",
-                )
-            }
-        )
-    return receipt.model_copy(update={"quote_reference_definitions": definitions})
-
-
 def pack_evidence(
     plan: PreflightExecutionPlan,
     outcome: str,
@@ -322,73 +353,115 @@ def pack_evidence(
     qualifications: tuple[str, ...],
     evidence: tuple[EvidenceReceipt, ...],
     omissions: tuple[str, ...],
+    nodes: tuple[NodeEvidenceContext, ...] = (),
 ) -> EvidencePacket:
-    """Select whole receipts in input order for a packet of at most 64 KiB.
-
-    Preserve all qualifications and supplied omissions. Greedily include each
-    receipt if the serialized packet fits; otherwise append an omission and
-    continue considering later receipts. Selected receipts are never split or
-    truncated, and their relative order is preserved. Added omission text also
-    counts toward the final byte bound.
-
-    This function performs no I/O and may return an empty evidence tuple when
-    no receipt fits. ``capture_evidence`` rejects that empty result before
-    persistence. Invalid packet contents propagate validation errors rather
-    than being treated as receipts that do not fit.
-
-    Args:
-        plan: Frozen parent plan supplying the packet's run identity.
-        outcome: Parent outcome, validated as ``succeeded`` or ``failed``.
-        captured_at: Capture timestamp to retain in the packet.
-        qualifications: Mandatory outcome and uncertainty context.
-        evidence: Receipts to consider in the supplied order.
-        omissions: Existing omissions to retain before packing omissions.
-
-    Returns:
-        A validated packet with its content digest and selected receipts.
-
-    Raises:
-        NoEligibleEvidence: Mandatory context exceeds the byte bound before
-            selection, or added omissions make the final packet exceed it.
-        ValueError: Packet contents fail validation.
-    """
-    selected: list[EvidenceReceipt] = []
+    """Reserve uncertainty and select whole receipts, restoring chronology on disk."""
     skipped = list(omissions)
 
     def make_packet(items: tuple[EvidenceReceipt, ...]) -> EvidencePacket:
-        identity = {
-            "parent_run_id": plan.run_id,
-            "parent_run_key": plan.run_key_name,
-            "workflow_signature": plan.workflow_signature,
-            "parent_outcome": outcome,
-            "qualifications": qualifications,
-            "evidence": [item.semantic_payload() for item in items],
-            "omissions": tuple(skipped),
-        }
-        return EvidencePacket.model_validate(
+        return PacketContents.model_validate(
             {
-                **identity,
-                "evidence": [item.model_dump(mode="json") for item in items],
+                "parent_run_id": plan.run_id,
+                "parent_run_key": plan.run_key_name,
+                "workflow_signature": plan.workflow_signature,
+                "parent_outcome": outcome,
+                "qualifications": qualifications,
+                "nodes": nodes,
+                "evidence": items,
+                "omissions": tuple(skipped),
                 "captured_at": captured_at,
-                "packet_digest": digest_payload(identity),
             }
-        )
+        ).seal()
 
     if len(json_bytes(make_packet(()).model_dump(mode="json"))) > PACKET_LIMIT_BYTES:
         raise NoEligibleEvidence(
             "Mandatory outcome qualifiers exceed the 64 KiB memory packet bound; extraction skipped rather than omitting uncertainty."
         )
-    for item in evidence:
-        packet = make_packet((*selected, item))
-        if len(json_bytes(packet.model_dump(mode="json"))) <= PACKET_LIMIT_BYTES:
-            selected.append(item)
+
+    labels = [
+        f"{item.node_id}: {'selected ' if item.selected else ''}{item.role or ''} {item.kind}"
+        for item in evidence
+    ]
+    excluded = Counter(labels)
+    selected: set[int] = set()
+    packet = None
+    for index in _selection_order(evidence):
+        label = labels[index]
+        excluded[label] -= 1
+        skipped = [
+            *omissions,
+            *(
+                f"{name}: {count} omitted by packet byte bound."
+                for name, count in sorted(excluded.items())
+                if count
+            ),
+        ]
+        candidate = make_packet(tuple(evidence[i] for i in sorted((*selected, index))))
+        if len(json_bytes(candidate.model_dump(mode="json"))) <= PACKET_LIMIT_BYTES:
+            selected.add(index)
+            packet = candidate
         else:
-            skipped.append(
-                f"{item.evidence_id}: complete evidence unit does not fit packet byte bound."
-            )
-    packet = make_packet(tuple(selected))
-    if len(json_bytes(packet.model_dump(mode="json"))) > PACKET_LIMIT_BYTES:
-        raise NoEligibleEvidence(
-            "Evidence omissions and mandatory qualifiers exceed 64 KiB; extraction skipped without dropping outcome context."
+            excluded[label] += 1
+    if packet and any(
+        item.kind in {"agent_output", "captured_check"} for item in packet.evidence
+    ):
+        return packet
+    raise NoEligibleEvidence(
+        "No complete work evidence fits with mandatory context and omissions."
+    )
+
+
+def _selection_order(evidence: tuple[EvidenceReceipt, ...]) -> list[int]:
+    """Reserve final decisions first, then keep related work in invocation order."""
+    reviewed = {item.node_id for item in evidence if item.role == "reviewer"}
+    reviewer_first = {item.node_id for item in evidence if item.round_num == 0}
+
+    def selected_correction(item: EvidenceReceipt) -> bool:
+        return item.selected is True and (
+            (item.round_num or 0) > 1 or item.node_id in reviewer_first
         )
-    return packet
+
+    correction_index = {
+        item.node_id: index
+        for index, item in enumerate(evidence)
+        if item.role == "executor" and selected_correction(item)
+    }
+    latest_review = {
+        item.node_id: (item.audit_round_num, item.round_num)
+        for item in evidence
+        if item.role == "reviewer" and item.kind == "agent_output"
+    }
+
+    # A findings supplement follows its primary receipt and shares its verified source.
+    primary_outputs: dict[tuple[str, str], int] = {}
+    for index, item in enumerate(evidence):
+        if item.kind == "agent_output":
+            primary_outputs.setdefault((item.node_id, item.source_locator), index)
+
+    def priority(index: int) -> int:
+        item = evidence[index]
+        if item.kind not in {"agent_output", "captured_check"}:
+            return 8
+        if item.kind == "agent_output":
+            if primary_outputs[item.node_id, item.source_locator] != index:
+                return 8
+            # An invalid status cannot demote a possible final rebuttal.
+            if item.role == "reviewer" and (
+                item.selected
+                or latest_review[item.node_id] == (item.audit_round_num, item.round_num)
+            ):
+                return 0
+        if selected_correction(item):
+            return 1 if item.kind == "agent_output" else 2
+        if item.node_id in correction_index:
+            if item.role == "reviewer":
+                return 3
+            if item.kind == "captured_check" or index < correction_index[item.node_id]:
+                return 4
+        if item.selected and item.node_id in reviewed:
+            return 4
+        if item.selected and item.kind == "agent_output":
+            return 5
+        return 6 if item.node_id in reviewed else 7
+
+    return sorted(range(len(evidence)), key=priority)

@@ -274,7 +274,7 @@ def _status_output_entry(
             "bound runtime publication."
         ) from exc
     size_bytes, sha256 = artifact.output_signature
-    return {
+    entry: ReviewLoopStatusOutputEntry = {
         "task_id": artifact.task_id,
         "provider": artifact.provider.provider,
         "role": role,
@@ -284,6 +284,15 @@ def _status_output_entry(
         "audit_round_num": artifact.audit_round_num,
         "round_num": artifact.round_num,
     }
+    if (
+        isinstance(artifact, ExecutorRoundArtifact)
+        and artifact.producer_audit is not None
+        and artifact.producer_round is not None
+        and artifact.producer_audit != (artifact.audit_round_num or 1)
+    ):
+        entry["producer_audit"] = artifact.producer_audit
+        entry["producer_round"] = artifact.producer_round
+    return entry
 
 
 def build_review_loop_status_payload(

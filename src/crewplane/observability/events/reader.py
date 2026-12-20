@@ -9,6 +9,7 @@ from typing import TypeIs, get_args
 from pydantic import TypeAdapter, ValidationError
 
 from crewplane.architecture.contracts import OutputExtractionStatus
+from crewplane.architecture.contracts.checks import CheckCapture
 from crewplane.architecture.contracts.execution_event import (
     TopologyExpansionPayload,
     context_from_record,
@@ -280,7 +281,14 @@ def _invocation_payload_from_record(
     report_count = _report_count(raw_report_count)
     if raw_report_count is not None and report_count is None:
         return None
+    try:
+        checks = CheckCapture.from_event(
+            record.get("checks"), record.get("attempt_count")
+        )
+    except ValueError:
+        checks = CheckCapture(incomplete=True)
     return InvocationEventPayload(
+        checks=checks,
         duration_ms=optional_strict_int(record.get("duration_ms")),
         error=_string(record.get("error")),
         attempt_count=optional_strict_int(record.get("attempt_count")),

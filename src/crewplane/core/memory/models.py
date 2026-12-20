@@ -7,6 +7,7 @@ from typing import Annotated, Literal
 from pydantic import BaseModel, ConfigDict, Field, model_validator
 
 from crewplane.architecture.contracts.artifacts import QuoteSpans
+from crewplane.architecture.contracts.checks import CheckObservation
 
 Digest = Annotated[str, Field(pattern=r"^[0-9a-f]{64}$")]
 Nonempty = Annotated[str, Field(min_length=1)]
@@ -46,6 +47,12 @@ class EvidenceReceipt(FrozenModel):
     captured_at: Nonempty
     run_id: Nonempty
     node_id: Nonempty
+    task_id: Nonempty | None = None
+    role: Literal["executor", "reviewer"] | None = None
+    audit_round_num: int | None = Field(default=None, strict=True, ge=1)
+    round_num: int | None = Field(default=None, strict=True, ge=0)
+    attempt: int | None = Field(default=None, strict=True, gt=0)
+    selected: bool | None = Field(default=None, strict=True)
     qualifications: tuple[str, ...] = ()
     provenance: tuple[str, ...] = ()
 
@@ -58,6 +65,22 @@ class EvidenceReceipt(FrozenModel):
             raise ValueError(
                 "Retained evidence excerpt digest does not match its bytes."
             )
+        if self.kind in {"agent_output", "captured_check"} and (
+            not self.task_id or not self.role or self.round_num is None
+        ):
+            raise ValueError(
+                "Work evidence must identify the task, role and invocation round."
+            )
+        if self.kind == "captured_check":
+            check = CheckObservation.model_validate_json(self.excerpt)
+            if (
+                self.excerpt != check.model_dump_json()
+                or self.attempt != check.attempt
+                or self.quote_spans != ()
+            ):
+                raise ValueError(
+                    "Checks require a normalized observation and no approval spans."
+                )
         previous_end = 0
         for start, end in self.quote_spans or ():
             if not previous_end <= start < end <= len(self.excerpt):
@@ -75,7 +98,7 @@ class EvidenceReceipt(FrozenModel):
 
     def contains_quote(self, quote: str) -> bool:
         """Check that the quote occurs in one contiguous, quotable source span."""
-        if not quote:
+        if self.kind != "agent_output" or not quote:
             return False
         if self.quote_spans is None:
             return quote in self.excerpt

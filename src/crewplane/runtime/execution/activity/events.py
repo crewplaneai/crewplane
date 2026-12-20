@@ -6,6 +6,7 @@ from pathlib import Path
 from typing import TypedDict
 
 from crewplane.architecture.contracts import EventType, InvocationWorkspaceContext
+from crewplane.architecture.contracts.checks import CheckCapture
 from crewplane.architecture.contracts.invocation_failures import InvocationFailureError
 from crewplane.core.workflow.keywords import ProviderRole
 from crewplane.observability.events import (
@@ -191,6 +192,7 @@ class InvocationMetadata:
 
 @dataclass
 class InvocationEventCapture:
+    checks: CheckCapture | None = None
     usage: InvocationUsage | None = None
 
 
@@ -267,6 +269,7 @@ def emit_invocation_event(
     failure_phase: str | None = None,
     failure_source: str | None = None,
     failure_advice: str | None = None,
+    checks: CheckCapture | None = None,
 ) -> None:
     if telemetry is None:
         return
@@ -288,6 +291,7 @@ def emit_invocation_event(
             failure_phase=failure_phase,
             failure_source=failure_source,
             failure_advice=failure_advice,
+            checks=checks,
             **usage_fields,
         ),
     )

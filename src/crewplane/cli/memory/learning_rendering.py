@@ -7,6 +7,7 @@ from pathlib import Path
 from crewplane.core.memory.learning import LearningOutcome, Proposal
 from crewplane.core.memory.markdown import MAX_EXPANDED_SECTION_BYTES
 from crewplane.core.memory.markdown_delivery import inline_evidence_links
+from crewplane.core.memory.models import PARTIAL_VERIFICATION
 from crewplane.observability.run_summary.markdown_links import markdown_text
 
 from .rendering import terminal_text
@@ -247,6 +248,27 @@ def render_body(outcome: LearningOutcome, for_summary: bool = False) -> str:
         parts.append(_summary_diagnostic(detail) if for_summary else detail)
     groups: dict[tuple[tuple[str, ...], str], list[Proposal]] = defaultdict(list)
     shown_targets: set[str] = set()
+
+    def warning_key(proposal: Proposal) -> str:
+        return (
+            proposal.verification_group_id
+            or proposal.equivalent_section_digest
+            or proposal.proposal_id
+        )
+
+    # Place a shared warning beside the confirmed save when one exists.
+    warning_owners: dict[str, str] = {}
+    for proposal in outcome.proposals:
+        if proposal.duplicate_of or PARTIAL_VERIFICATION not in proposal.qualifications:
+            continue
+        key = warning_key(proposal)
+        if proposal.disposition == "saved" or key not in warning_owners:
+            warning_owners[key] = proposal.proposal_id
+
+    def warn(proposal: Proposal) -> None:
+        if warning_owners.get(warning_key(proposal)) == proposal.proposal_id:
+            parts.append(PARTIAL_VERIFICATION)
+
     for proposal in outcome.proposals:
         if proposal.disposition == "saved":
             locations = (
@@ -268,6 +290,8 @@ def render_body(outcome: LearningOutcome, for_summary: bool = False) -> str:
                 f"### Location unconfirmed: {markdown_text(proposal.title)}\n\n"
                 + _markdown_block(proposal.markdown)
             )
+        if proposal.disposition != "saved" and proposal.duplicate_of is None:
+            warn(proposal)
     mixed_operations = len({operation for _, operation in groups}) > 1
     for (paths, operation), proposals in groups.items():
         label = "Saved in "
@@ -276,6 +300,7 @@ def render_body(outcome: LearningOutcome, for_summary: bool = False) -> str:
         parts.append(label + ", ".join(paths))
         for proposal in proposals:
             parts.append(_confirmed_lesson(proposal, destination))
+            warn(proposal)
             if proposal.current_location_unconfirmed:
                 parts.append(
                     "This save was confirmed at the last recorded location; its current location is uncertain."

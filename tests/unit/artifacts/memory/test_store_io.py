@@ -11,7 +11,7 @@ from crewplane.artifacts.memory.snapshot import capture_snapshot
 from crewplane.cli.memory.setup_project import initialize_directory
 from crewplane.core.memory.markdown import reference_bindings
 from crewplane.core.memory.models import digest_payload
-from crewplane.core.memory.packets import EvidencePacket
+from crewplane.core.memory.packets import PacketContents
 from crewplane.core.memory.proposal_batch_classifier import classify_candidates
 from crewplane.core.memory.sections import section_markdown
 from tests.helpers import isolated_git as git_support
@@ -344,23 +344,16 @@ def test_evidence_definitions_distinguish_otherwise_identical_proposals(
         prefix + ("[proof]: a.log" if same_binding else "[proof]: b.log")
     )
     second = second.model_copy(update={"evidence_id": "e-second"})
-    identity = {
-        "parent_run_id": first.run_id,
-        "parent_run_key": "run",
-        "workflow_signature": draft.identity.workflow_signature,
-        "parent_outcome": "succeeded",
-        "qualifications": (),
-        "evidence": [item.semantic_payload() for item in (first, second)],
-        "omissions": (),
-    }
-    packet = EvidencePacket.model_validate(
-        {
-            **identity,
-            "captured_at": first.captured_at,
-            "evidence": (first, second),
-            "packet_digest": digest_payload(identity),
-        }
-    )
+    packet = PacketContents(
+        parent_run_id=first.run_id,
+        parent_run_key="run",
+        workflow_signature=draft.identity.workflow_signature,
+        parent_outcome="succeeded",
+        qualifications=(),
+        evidence=(first, second),
+        captured_at=first.captured_at,
+        nodes=(),
+    ).seal()
     candidate = compatible_lesson(
         title="Verification",
         body="Read [proof]. Leave [unbound] literal.",
@@ -399,7 +392,7 @@ def test_evidence_definitions_distinguish_otherwise_identical_proposals(
         assert proposed.reason == "unsafe_markdown_append"
         assert reclassified.reason == ""
         assert proposed.actual_paths == reclassified.actual_paths == ()
-        assert ("PROOF", "../execution-results/run/b.log", "") in [
+        assert ("PROOF", "../execution-stages/run/node/b.log", "") in [
             binding[1:] for binding in reference_bindings(proposed.markdown)
         ]
         assert saved.counts()["manual_action_count"] == 1

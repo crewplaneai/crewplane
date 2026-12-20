@@ -17,6 +17,7 @@ from crewplane.core.value_checks import (
 )
 from crewplane.core.workflow.keywords import ProviderRole
 
+from .checks import CheckCapture
 from .invocation_failures import InvocationFailureSummary
 from .json import JsonObject
 from .logging import LogLevel
@@ -420,6 +421,7 @@ class InvocationContext:
     requested_reasoning: str | None = None
     attempt_num: int = 1
     process_event_sink: InvocationProcessEventSink | None = None
+    check_recorder: Callable[[CheckCapture], None] | None = None
 
     def __post_init__(self) -> None:
         object.__setattr__(self, "role", ProviderRole(self.role))
@@ -477,6 +479,7 @@ class OutputExtractionResult:
     output_path: Path | None = None
     output_char_count: int | None = None
     owns_output_path: bool = False
+    checks: CheckCapture | None = None
 
 
 type UsageDecoder = Callable[[CommandResult], UsageDecodeResult]

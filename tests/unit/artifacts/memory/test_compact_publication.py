@@ -607,6 +607,207 @@ def test_addition_cannot_restore_superseded_rule_with_different_reminder(
     assert len(current_permissions(capture_snapshot(tmp_path))) == 1
 
 
+@pytest.mark.parametrize("addition_first", [False, True])
+@pytest.mark.parametrize(
+    "step, suffix",
+    [
+        ("1. Keep two backups.{}", f" {PARTIAL_VERIFICATION}"),
+        ("- Policy:\n    - Keep two backups.{}", f" {PARTIAL_VERIFICATION}"),
+        ("1. Keep two backups.{}", f"\n  2. {PARTIAL_VERIFICATION}"),
+        ("1. Keep two copies.{}", f"\n  2. ### {PARTIAL_VERIFICATION}"),
+        ("1. Keep two copies.{}", f"\n  2. <h3>{PARTIAL_VERIFICATION}</h3>"),
+        ("1. Keep two copies.{}", f"\n  2. <p>{PARTIAL_VERIFICATION}</p>"),
+        ("1. Keep two copies.{}", f"\n  2. <div>{PARTIAL_VERIFICATION}</div>"),
+        ("1. Keep two copies.{}", f"\n  2. <li>{PARTIAL_VERIFICATION}</li>"),
+        ("Keep two copies.{}", f" ({PARTIAL_VERIFICATION})"),
+        ("<div>Keep two copies.{}</div>", f" <p>{PARTIAL_VERIFICATION}</p>"),
+        ("<div>{}Keep two copies.</div>", f"<p>{PARTIAL_VERIFICATION}</p> "),
+        ("<div>Keep{} two copies.</div>", f" <p>{PARTIAL_VERIFICATION}</p>"),
+        ("<div>Keep {}two copies.</div>", f"<p>{PARTIAL_VERIFICATION}</p>"),
+        ("<div><p>Keep two copies.</p>{}</div>", PARTIAL_VERIFICATION),
+        ("<div><p>Keep two copies.</p>{}</div>", f" <p>{PARTIAL_VERIFICATION}</p>"),
+        ("<div>{}<p>Keep two copies.</p></div>", f"<p>{PARTIAL_VERIFICATION}</p> "),
+        (
+            "<div><p>Keep two copies.</p>{}<p>On staging.</p></div>",
+            f" <p>{PARTIAL_VERIFICATION}</p> ",
+        ),
+        ("<div><p>Keep two copies.</p></div>{}", f"\n  {PARTIAL_VERIFICATION}"),
+        ("<address>Keep two copies.</address>{}", f"\n  {PARTIAL_VERIFICATION}"),
+        (
+            "<div>Keep two copies.</div>\n{}  <p>Only on staging.</p>",
+            f"  {PARTIAL_VERIFICATION}\n",
+        ),
+        (
+            "<table>{}<tr><td>Keep two copies.</td></tr></table>",
+            f"<tr><td>{PARTIAL_VERIFICATION}</td></tr>\n  ",
+        ),
+        (
+            "<table>{}\n  <tr><td>Keep two copies.</td></tr></table>",
+            f"<tr><td>{PARTIAL_VERIFICATION}</td></tr>",
+        ),
+        (
+            "<table><caption>Backups</caption>{}<tr><td>Keep two copies.</td></tr></table>",
+            f"<tr><td>{PARTIAL_VERIFICATION}</td></tr>\n  ",
+        ),
+        (
+            "<table><caption>Backups</caption>{}\n  <tr><td>Keep two copies.</td></tr></table>",
+            f"<tr><td>{PARTIAL_VERIFICATION}</td></tr>",
+        ),
+        (
+            "<div>Keep two copies.</div>{}",
+            f"\n  <table><tbody><tr><td>{PARTIAL_VERIFICATION}</td></tr></tbody></table>",
+        ),
+        (
+            "<div>Keep two copies.</div>{}",
+            f"\n    <table><tr><td>{PARTIAL_VERIFICATION}</td></tr></table>",
+        ),
+        (
+            "Keep two copies.{}",
+            f"\n  <table><tr><td>{PARTIAL_VERIFICATION}</td></tr></table>",
+        ),
+        *[
+            (
+                "Keep two copies.{}",
+                f"\n  <table><{group}><tr><td>{PARTIAL_VERIFICATION}</td></tr>"
+                f"</{group}></table>",
+            )
+            for group in ("thead", "tbody", "tfoot")
+        ],
+        *[
+            (
+                f"<table><{group}>{{}}\n    <tr><td>Keep two copies.</td></tr>"
+                f"</{group}></table>",
+                f"<tr><td>{PARTIAL_VERIFICATION}</td></tr>",
+            )
+            for group in ("thead", "tbody", "tfoot")
+        ],
+        (
+            "<table><tr><td>Keep two copies.</td></tr>{}</table>",
+            f"\n  <tr><td>{PARTIAL_VERIFICATION}</td></tr>",
+        ),
+        (
+            "<table><tr><td>Keep two copies.</td>{}</tr></table>",
+            f"<td>{PARTIAL_VERIFICATION}</td>",
+        ),
+        (
+            "<ol><li>Keep two copies.</li>{}</ol>",
+            f"<li><ul><li><p>{PARTIAL_VERIFICATION}</p></li></ul></li>",
+        ),
+        (
+            "<ol>\n  <li>Keep two copies.</li>\n{}  </ol>",
+            f"  <li><p>{PARTIAL_VERIFICATION}</p></li>\n",
+        ),
+        (
+            "<ol>\n  <li>Keep two copies.</li>\n{}  </ol>",
+            f"  <li>\n    <div><p>{PARTIAL_VERIFICATION}</p></div>\n  </li>\n",
+        ),
+        (
+            "<ol><li><code>v2</code>{}Keep two copies.</li></ol>",
+            f"<p>{PARTIAL_VERIFICATION}</p>",
+        ),
+        *[
+            (
+                f"<{tag}>{{}}{spacing}<li>Keep two copies.</li></{tag}>",
+                f"<li>{PARTIAL_VERIFICATION}</li>" + ("" if spacing else "\n  "),
+            )
+            for tag in ("ol", "ul")
+            for spacing in ("", "\n  ")
+        ],
+        ("<ol><li>Keep two copies.</li>{}</ol>", f"<li>{PARTIAL_VERIFICATION}</li>"),
+        (
+            "<ol>\n  <li>Keep two copies.</li>\n{}  </ol>",
+            f"  <li>{PARTIAL_VERIFICATION}</li>\n",
+        ),
+        (
+            "<ol>\n    <li>Keep  two copies.</li>\n{}    <li><code>v2</code></li>\n  </ol>",
+            f"    <li>{PARTIAL_VERIFICATION}</li>  \n",
+        ),
+        (
+            "1. <h3><strong>Keep two copies.</strong>{}</h3>",
+            f" {PARTIAL_VERIFICATION}",
+        ),
+        ("1. Keep two backups.{}", f"\n     - {PARTIAL_VERIFICATION}"),
+        (
+            "1. Keep two `backups`.{}",
+            "  \n     "
+            + PARTIAL_VERIFICATION.replace(" invocation", "  \n     invocation"),
+        ),
+    ],
+)
+def test_nested_reminder_cannot_bypass_blocked_replacement(
+    tmp_path, addition_first, step, suffix
+):
+    asyncio.run(save_initial(tmp_path, "- Keep one backup."))
+    baseline = capture_snapshot(tmp_path)
+    results, stages, batch = retained_run(tmp_path, baseline, "backups")
+    template = f"- Backup procedure:\n  {step}"
+    advice = template.format("")
+    blocked = (
+        replacement(
+            baseline,
+            batch,
+            target_body="Keep one backup.",
+            markdown=template.format(suffix),
+        )
+        .proposals[0]
+        .unsaved("execution_warning_in_guidance")
+    )
+    addition = batch.proposals[0].model_copy(
+        update={"proposal_id": "a" * 64, "markdown": advice}
+    )
+    order = (addition, blocked) if addition_first else (blocked, addition)
+    classified = ProposalBatchClassifier(baseline.lesson_matcher).classify(
+        order, frozenset(blocked.comparison.section_ids)
+    )
+    classified_by_id = {p.proposal_id: p for p in classified}
+    assert classified_by_id[addition.proposal_id].duplicate_of == blocked.proposal_id
+
+    final = publish_alias_batch(baseline, results, stages, batch, classified)
+    by_id = {p.proposal_id: p for p in final}
+    assert by_id[blocked.proposal_id].reason == "execution_warning_in_guidance"
+    assert by_id[addition.proposal_id].duplicate_of == blocked.proposal_id
+    assert Path(blocked.intended_path).read_bytes() == baseline.root_file.data
+
+
+@pytest.mark.parametrize("warning_first", [True, False])
+def test_equivalent_rejected_replacement_cannot_displace_clean_update(
+    tmp_path, warning_first
+):
+    asyncio.run(save_initial(tmp_path, "- Keep one backup."))
+    baseline = capture_snapshot(tmp_path)
+    results, stages, batch = retained_run(tmp_path, baseline, "backups")
+    update = replacement(
+        baseline, batch, target_body="Keep one backup.", markdown="- Keep two backups."
+    ).proposals[0]
+    rejected = update.model_copy(
+        update={
+            "proposal_id": "a" * 64,
+            "markdown": f"{update.markdown} {PARTIAL_VERIFICATION}",
+            "qualifications": (PARTIAL_VERIFICATION,),
+        }
+    ).unsaved("execution_warning_in_guidance")
+    order = (rejected, update) if warning_first else (update, rejected)
+    classified = ProposalBatchClassifier(baseline.lesson_matcher).classify(
+        order, frozenset(update.comparison.section_ids)
+    )
+    final = publish_alias_batch(baseline, results, stages, batch, classified)
+    by_id = {p.proposal_id: p for p in final}
+    assert by_id[update.proposal_id].disposition == "saved"
+    assert PARTIAL_VERIFICATION in by_id[update.proposal_id].qualifications
+    assert by_id[rejected.proposal_id].reason == "execution_warning_in_guidance"
+    assert by_id[rejected.proposal_id].markdown == rejected.markdown
+    assert PARTIAL_VERIFICATION in by_id[rejected.proposal_id].qualifications
+    receipt = read_outcome(results)
+    for for_summary in (False, True):
+        report = render_learning(receipt, for_summary=for_summary)
+        assert rejected.markdown in report
+        assert report.splitlines().count(PARTIAL_VERIFICATION) == 1
+        assert f"{update.markdown}\n\n{PARTIAL_VERIFICATION}" in report
+    assert Path(update.intended_path).read_bytes() == baseline.root_file.data.replace(
+        b"Keep one backup.", b"Keep two backups."
+    )
+
+
 @pytest.mark.parametrize("reverse", [False, True])
 def test_replacement_cannot_reuse_a_rule_another_update_removes(tmp_path, reverse):
     smoke = "- Run smoke tests."
@@ -2919,21 +3120,17 @@ def test_refreshed_alias_cannot_restore_superseded_advice(tmp_path, monkeypatch,
 
 @pytest.mark.race
 @pytest.mark.parametrize("addition_first", [True, False])
-def test_refreshed_alias_keeps_verification_on_replacement(
+def test_refreshed_alias_keeps_verification_in_replacement_receipt(
     tmp_path, monkeypatch, addition_first
 ):
     root, baseline, results, stages, batch, update = refreshed_topic_batch(
         tmp_path, monkeypatch
     )
-    failed = evidence_receipt("The invocation failed.").model_copy(
-        update={"qualifications": (PARTIAL_VERIFICATION,)}
-    )
     addition = batch.proposals[0].model_copy(
         update={
             "proposal_id": "a" * 64,
-            "markdown": update.markdown.replace("checks.md", "CHECKS.md")
-            + f"\n  {PARTIAL_VERIFICATION}",
-            "evidence": (failed,),
+            "markdown": update.markdown.replace("checks.md", "CHECKS.md"),
+            "qualifications": (PARTIAL_VERIFICATION,),
         }
     )
     proposals = (addition, update) if addition_first else (update, addition)
@@ -2942,8 +3139,9 @@ def test_refreshed_alias_keeps_verification_on_replacement(
     assert saved.disposition == "saved"
     assert duplicate.duplicate_of == saved.proposal_id
     assert saved.evidence == update.evidence
-    assert saved.markdown.count(PARTIAL_VERIFICATION) == 1
-    assert root.read_bytes().count(PARTIAL_VERIFICATION.encode()) == 1
+    assert PARTIAL_VERIFICATION in saved.qualifications
+    assert PARTIAL_VERIFICATION not in saved.markdown
+    assert PARTIAL_VERIFICATION.encode() not in root.read_bytes()
 
 
 @pytest.mark.race
@@ -2999,6 +3197,8 @@ def test_refreshed_alias_noop_has_readable_prepared_receipt(
     )
     if qualified:
         original += f"\n{PARTIAL_VERIFICATION}"
+        if grouped and primary_operation == "add":
+            equivalent = memory_bullet(original.replace("checks.md", "CHECKS.md"))
     root, baseline, results, stages, batch, update = refreshed_topic_batch(
         tmp_path, monkeypatch, original
     )
@@ -3010,11 +3210,8 @@ def test_refreshed_alias_noop_has_readable_prepared_receipt(
     else:
         proposal = batch.proposals[0].model_copy(update={"markdown": markdown})
     if qualified:
-        failed = evidence_receipt("The invocation failed.").model_copy(
-            update={"qualifications": (PARTIAL_VERIFICATION,)}
-        )
         proposal = proposal.model_copy(
-            update={"evidence": (*proposal.evidence, failed)}
+            update={"qualifications": (PARTIAL_VERIFICATION,)}
         )
     addition = batch.proposals[0].model_copy(
         update={"proposal_id": "a" * 64, "markdown": equivalent}
@@ -3029,7 +3226,7 @@ def test_refreshed_alias_noop_has_readable_prepared_receipt(
         )
         assert primary.disposition == "pending"
         assert duplicate.duplicate_of == primary.proposal_id
-        if qualified or primary_operation == "update":
+        if primary_operation == "update":
             assert primary.proposal_id == proposal.proposal_id
     else:
         assert all(p.disposition == "pending" for p in classified)
@@ -3045,12 +3242,16 @@ def test_refreshed_alias_noop_has_readable_prepared_receipt(
     for entry in receipt.proposals:
         assert entry.disposition == "duplicate"
         assert entry.duplicate_of is None
-        if qualified and entry.proposal_id == addition.proposal_id:
+        if (
+            qualified
+            and not (grouped and primary_operation == "add")
+            and entry.proposal_id == addition.proposal_id
+        ):
             assert not entry.actual_paths
         else:
             assert entry.actual_paths == (str(root),)
     summary = Path(receipt.summary_path).read_text(encoding="utf-8")
-    if qualified:
+    if qualified and not (grouped and primary_operation == "add"):
         assert "1 already present, 1 duplicate location unconfirmed" in summary
     else:
         assert "Both lessons already exist" in summary
@@ -3182,27 +3383,26 @@ def test_refreshed_alias_saved_primary_checks_complete_advice(
         tmp_path, monkeypatch
     )
     advice = "Read [policy](checks.md#rollback) before running tests."
-    failed = evidence_receipt("The invocation failed.").model_copy(
-        update={"qualifications": (PARTIAL_VERIFICATION,)}
-    )
     qualified = batch.proposals[0].model_copy(
         update={
-            "markdown": memory_bullet(advice, PARTIAL_VERIFICATION),
-            "evidence": (failed,),
+            "markdown": memory_bullet(advice),
+            "qualifications": (PARTIAL_VERIFICATION,),
         }
     )
     other = batch.proposals[0].model_copy(
         update={
             "proposal_id": "a" * 64,
             "markdown": memory_bullet(advice.replace("checks.md", "CHECKS.md"))
-            + (f"\n  {PARTIAL_VERIFICATION}" if matching else ""),
+            + ("" if matching else f"\n  {PARTIAL_VERIFICATION}"),
         }
     )
+    if not matching:
+        other = other.unsaved("execution_warning_in_guidance")
     proposals = (qualified, other) if qualified_first else (other, qualified)
     classified = ProposalBatchClassifier(baseline.lesson_matcher).recheck_publication(
         proposals
     )
-    assert all(p.disposition == "pending" for p in classified)
+    assert classified == proposals
     if interrupted:
 
         def fail_readback(project, path, limit):
@@ -3217,9 +3417,10 @@ def test_refreshed_alias_saved_primary_checks_complete_advice(
 
     saved, duplicate = sorted(final, key=lambda p: p.disposition == "duplicate")
     assert saved.disposition == "saved"
-    assert saved.proposal_id == qualified.proposal_id
+    assert saved.proposal_id == (proposals[0] if matching else qualified).proposal_id
+    assert PARTIAL_VERIFICATION in saved.qualifications
     assert saved.actual_paths == (str(root),)
-    assert root.read_bytes().count(PARTIAL_VERIFICATION.encode()) == 1
+    assert PARTIAL_VERIFICATION.encode() not in root.read_bytes()
     assert duplicate.duplicate_of == saved.proposal_id
     assert duplicate.actual_paths == (saved.actual_paths if matching else ())
     summary = Path(batch.summary_path).read_text(encoding="utf-8")
@@ -5481,6 +5682,20 @@ WRAPPED_VERIFICATION = PARTIAL_VERIFICATION.replace(" invocation", "\n  invocati
         (
             "Run one check.",
             "- Run one check.\n  " + WRAPPED_VERIFICATION.replace("\n", "  \n"),
+            True,
+        ),
+        (
+            "Run `verify`. Only on staging.",
+            "- Run `verify`. "
+            + "  \n  ".join(PARTIAL_VERIFICATION.split())
+            + " Only on staging.",
+            True,
+        ),
+        (
+            "Run `verify`.",
+            "- Run `verify`. "
+            + WRAPPED_VERIFICATION.replace("\n", "  \n")
+            + " Only on staging.",
             False,
         ),
         (
@@ -5853,8 +6068,7 @@ def test_indistinguishable_current_sections_never_grant_update_ownership(
 @pytest.mark.parametrize("with_addition", [False, True])
 def test_normalized_noop_update_finalizes_as_already_present(tmp_path, with_addition):
     from crewplane.core.memory.candidates import LessonProposal
-    from crewplane.core.memory.models import digest_payload
-    from crewplane.core.memory.packets import EvidencePacket
+    from crewplane.core.memory.packets import PacketContents
     from crewplane.core.memory.proposal_batch_classifier import classify_candidates
     from tests.helpers.memory import lesson_document
 
@@ -5872,23 +6086,16 @@ def test_normalized_noop_update_finalizes_as_already_present(tmp_path, with_addi
         item = authority(tmp_path, replacement_decision(markdown, markdown)).model_copy(
             update={"run_id": outcome.identity.run_id}
         )
-        semantic = {
-            "parent_run_id": outcome.identity.run_id,
-            "parent_run_key": outcome.identity.artifact_key,
-            "workflow_signature": outcome.identity.workflow_signature,
-            "parent_outcome": "succeeded",
-            "qualifications": (),
-            "evidence": [item.semantic_payload()],
-            "omissions": (),
-        }
-        packet = EvidencePacket.model_validate(
-            {
-                **semantic,
-                "captured_at": item.captured_at,
-                "evidence": (item,),
-                "packet_digest": digest_payload(semantic),
-            }
-        )
+        packet = PacketContents(
+            parent_run_id=outcome.identity.run_id,
+            parent_run_key=outcome.identity.artifact_key,
+            workflow_signature=outcome.identity.workflow_signature,
+            parent_outcome="succeeded",
+            qualifications=(),
+            evidence=(item,),
+            captured_at=item.captured_at,
+            nodes=(),
+        ).seal()
         candidate = LessonProposal(
             title="A proposed new title",
             body=body,
@@ -5906,6 +6113,7 @@ def test_normalized_noop_update_finalizes_as_already_present(tmp_path, with_addi
             (target,),
             Path(initial.proposals[0].intended_path),
             outcome.identity,
+            supplied_section_ids=frozenset({target.identity}),
         )
         assert classified[0].markdown == target.markdown
         before = Path(initial.proposals[0].intended_path).read_bytes()

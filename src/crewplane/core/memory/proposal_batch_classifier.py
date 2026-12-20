@@ -3,17 +3,18 @@
 from __future__ import annotations
 
 from collections import Counter, defaultdict
-from dataclasses import dataclass, field, replace
+from dataclasses import dataclass, replace
 from pathlib import Path
 from typing import TYPE_CHECKING
 
 from .bullet_checks import bullet_checks_complete, has_forward_reference
+from .candidates import validate_candidate_evidence
 from .learning import LearningIdentity, Proposal
 from .lesson_comparison import SectionRevision
 from .lesson_matcher import LessonMatcher
-from .lesson_rendering import RenderedCandidate, render_candidate, requires_verification
+from .lesson_rendering import render_candidate
 from .markdown import SectionBudgetExceeded, parse_markdown
-from .models import digest_payload
+from .models import PARTIAL_VERIFICATION, digest_payload
 
 if TYPE_CHECKING:
     from collections.abc import Callable, Collection
@@ -21,6 +22,31 @@ if TYPE_CHECKING:
     from .candidates import CandidateDocument
     from .packets import EvidencePacket
     from .sections import MarkdownSection
+
+
+def _competes(proposal: Proposal) -> bool:
+    return (
+        proposal.disposition == "pending"
+        or proposal.reason == "execution_warning_in_guidance"
+    )
+
+
+def _qualify_group(group: list[Proposal], decisions: dict[str, Proposal]) -> None:
+    """A shared save needs the group's warning without borrowing its authority."""
+    if not any(PARTIAL_VERIFICATION in p.qualifications for p in group):
+        return
+    group_id = next(
+        (p.verification_group_id for p in group if p.verification_group_id),
+        group[0].proposal_id,
+    )
+    for member in group:
+        primary = decisions[member.proposal_id]
+        qualifications = primary.qualifications
+        if primary.duplicate_of is None and PARTIAL_VERIFICATION not in qualifications:
+            qualifications = (*qualifications, PARTIAL_VERIFICATION)
+        decisions[member.proposal_id] = primary.model_copy(
+            update={"qualifications": qualifications, "verification_group_id": group_id}
+        )
 
 
 def _duplicate(proposal: Proposal, primary: Proposal) -> Proposal:
@@ -38,39 +64,32 @@ class ProposalBatchClassifier:
     """Resolve conflicts before allowing a replacement or a matching addition."""
 
     matcher: LessonMatcher
-    renderings: dict[str, RenderedCandidate] = field(default_factory=dict)
 
     def classify(
         self,
         proposals: tuple[Proposal, ...],
         supplied_section_ids: frozenset[str],
     ) -> tuple[Proposal, ...]:
-        return self._resolve_batch(
-            tuple(self._against_memory(p, supplied_section_ids) for p in proposals)
-        )
+        return self._resolve_batch(proposals, supplied_section_ids)
 
     def recheck_publication(
         self, proposals: tuple[Proposal, ...]
     ) -> tuple[Proposal, ...]:
         """Check additions against the intact baseline before any target is replaced."""
-        return self._resolve_batch(
-            tuple(
-                self._against_memory(p, frozenset())
-                if p.disposition == "pending"
-                and p.operation == "add"
-                and p.comparison.decision == "compatible"
-                else p
-                for p in proposals
-            )
-        )
+        return self._resolve_batch(proposals, None)
 
-    def _resolve_batch(self, proposals: tuple[Proposal, ...]) -> tuple[Proposal, ...]:
-        decisions = {p.proposal_id: p for p in proposals}
+    def _resolve_batch(
+        self, proposals: tuple[Proposal, ...], supplied: frozenset[str] | None
+    ) -> tuple[Proposal, ...]:
+        groups, decisions = self._advice_groups(proposals, supplied)
         duplicate_rule_ids: set[str] = set()
         disputed: set[str] = set()
-        groups, rejected = self._advice_groups(proposals)
-        decisions.update(rejected)
+        rules_per_target: Counter[str] = Counter()
         for group in groups:
+            # A rejected reminder can disqualify a proposal without settling a dispute.
+            rules_per_target.update(
+                {p.target.section_id for p in group if p.target and _competes(p)}
+            )
             if len(group) < 2:
                 continue
             if any(p.comparison.decision == "conflict" for p in group):
@@ -79,9 +98,8 @@ class ProposalBatchClassifier:
             targets = {p.target.section_id for p in group if p.target}
             if len(targets) > 1:
                 duplicate_rule_ids.update(p.proposal_id for p in group if p.target)
-            # Prefer the qualified version among otherwise interchangeable saves.
-            group.sort(key=lambda p: not requires_verification(p.evidence))
             decisions.update(self._classify_group(group))
+            _qualify_group(group, decisions)
         # Newly equivalent groups can merge primaries that already had duplicates.
         for proposal in proposals:
             if proposal.duplicate_of is None:
@@ -92,39 +110,43 @@ class ProposalBatchClassifier:
                     proposal, decisions[owner.duplicate_of]
                 )
         return self._guard_replacements(
-            tuple(decisions.values()), duplicate_rule_ids, disputed
+            tuple(decisions.values()), duplicate_rule_ids, disputed, rules_per_target
         )
 
     def _advice_groups(
-        self, proposals: tuple[Proposal, ...]
-    ) -> tuple[list[list[Proposal]], dict[str, Proposal]]:
-        keyed = []
-        rejected = {}
-        reminders = {}
+        self, proposals: tuple[Proposal, ...], supplied: frozenset[str] | None
+    ) -> tuple[Collection[list[Proposal]], dict[str, Proposal]]:
+        groups: dict[str, list[Proposal]] = defaultdict(list)
+        decisions = {}
         for proposal in proposals:
             try:
-                full, unqualified = self.matcher.proposal_keys(
+                keys = self.matcher.proposal_keys(
                     proposal.source_path, proposal.markdown
                 )
             except ValueError as error:
+                keys = None
                 if proposal.disposition == "pending":
                     reason = (
                         "capacity_limit"
                         if isinstance(error, SectionBudgetExceeded)
                         else "unsafe_markdown_append"
                     )
-                    rejected[proposal.proposal_id] = proposal.unsaved(reason)
-                continue
-            keyed.append((proposal, full))
-            # Only evidence requiring verification can join the two forms, even
-            # when the extractor already supplied the reminder.
-            if requires_verification(proposal.evidence):
-                reminders[full] = unqualified
+                    proposal = proposal.unsaved(reason)
 
-        groups: dict[str, list[Proposal]] = defaultdict(list)
-        for proposal, key in keyed:
-            groups[reminders.get(key, key)].append(proposal)
-        return list(groups.values()), rejected
+            if supplied is not None and keys and keys.has_reminder:
+                proposal = proposal.unsaved("execution_warning_in_guidance")
+            if supplied is not None or (
+                proposal.disposition == "pending"
+                and proposal.operation == "add"
+                and proposal.comparison.decision == "compatible"
+            ):
+                proposal = self._against_memory(
+                    proposal, keys.advice if keys else None, supplied or frozenset()
+                )
+            if keys is not None:
+                groups[keys.rule].append(proposal)
+            decisions[proposal.proposal_id] = proposal
+        return groups.values(), decisions
 
     def _classify_group(self, group: list[Proposal]) -> dict[str, Proposal]:
         decisions = {}
@@ -137,7 +159,9 @@ class ProposalBatchClassifier:
                     decisions[proposal.proposal_id] = _duplicate(proposal, primary)
 
         updates: dict[str, Proposal] = {}
-        for proposal in group:
+        # Rejected replacements still block matching additions, but cannot
+        # displace an independently eligible update to the same revision.
+        for proposal in sorted(group, key=lambda p: p.disposition != "pending"):
             if proposal.target is None or proposal.disposition == "duplicate":
                 continue
             target = proposal.target.section_id
@@ -156,9 +180,7 @@ class ProposalBatchClassifier:
         self, group: list[Proposal], primary: Proposal | None
     ) -> dict[str, Proposal]:
         additions = [
-            p
-            for p in group
-            if p.comparison.decision == "compatible" and p.disposition == "pending"
+            p for p in group if p.comparison.decision == "compatible" and _competes(p)
         ]
         if not additions:
             return {}
@@ -171,27 +193,9 @@ class ProposalBatchClassifier:
                 )
             return decisions
 
-        primary = primary or additions[0]
-        if (
-            primary.target is not None
-            and primary.disposition == "pending"
-            and requires_verification(additions[0].evidence)
-            and not requires_verification(primary.evidence)
-        ):
-            # A compatible proposal cannot supply the replacement's authority.
-            rendered = self.renderings.get(primary.proposal_id)
-            if rendered is None:
-                # The rendered bullet already includes the bound reference definitions.
-                rendered = RenderedCandidate(
-                    body=primary.markdown.removeprefix("- ").replace("\n  ", "\n"),
-                    references="",
-                    evidence=primary.evidence,
-                    topic=primary.topic,
-                )
-            markdown = rendered.with_reminder()
-            decisions[primary.proposal_id] = Proposal.model_validate(
-                {**primary.model_dump(), "markdown": markdown}
-            )
+        primary = primary or next(
+            (p for p in additions if p.disposition == "pending"), additions[0]
+        )
         for proposal in additions:
             if proposal is not primary:
                 decisions[proposal.proposal_id] = _duplicate(proposal, primary)
@@ -202,6 +206,7 @@ class ProposalBatchClassifier:
         proposals: tuple[Proposal, ...],
         duplicate_rule_ids: Collection[str],
         disputed: Collection[str],
+        rules_per_target: Counter[str],
     ) -> tuple[Proposal, ...]:
         """Also enforce the batch invariant at the writer boundary."""
         conflicts = {
@@ -210,26 +215,22 @@ class ProposalBatchClassifier:
             if p.comparison.decision == "conflict"
             for key in p.comparison.section_ids
         }
-        counts = Counter(
-            p.target.section_id
-            for p in proposals
-            if p.target and p.disposition == "pending"
-        )
-
         checked = []
         for proposal in proposals:
             if proposal.target is not None and proposal.disposition == "pending":
                 key = proposal.target.section_id
                 if key in conflicts or proposal.proposal_id in disputed:
                     proposal = proposal.unsaved("conflicting_replacement")
-                elif counts[key] > 1:
+                elif rules_per_target[key] > 1:
                     proposal = proposal.unsaved("overlapping_replacement_targets")
                 elif proposal.proposal_id in duplicate_rule_ids:
                     proposal = proposal.unsaved("replacement_would_duplicate_rule")
             checked.append(proposal)
         return tuple(checked)
 
-    def _against_memory(self, proposal: Proposal, supplied: frozenset[str]) -> Proposal:
+    def _against_memory(
+        self, proposal: Proposal, key: str | None, supplied: frozenset[str]
+    ) -> Proposal:
         comparison = proposal.comparison
         if comparison.decision == "conflict":
             return proposal.unsaved("conflicting_current_memory")
@@ -247,7 +248,7 @@ class ProposalBatchClassifier:
             if original is None:
                 raise ValueError("Unknown current-memory section reference.")
             matcher = replace(matcher, sections=(original,))
-        matches = matcher.find_matching_advice(proposal.source_path, proposal.markdown)
+        matches = matcher.find_matching_key(key)
         equivalent_digest = None
         if matches:
             section = matches[0]
@@ -266,7 +267,9 @@ class ProposalBatchClassifier:
         actual = proposal.intended_path
         if proposal.target is None:
             actual = str(Path(actual).parent / section.path)
-        return proposal.already_present(actual, equivalent_digest)
+        return proposal.already_present(actual, equivalent_digest).model_copy(
+            update={"verification_group_id": section.identity}
+        )
 
 
 def classify_candidates(
@@ -279,16 +282,23 @@ def classify_candidates(
     supplied_section_ids: frozenset[str] = frozenset(),
 ) -> tuple[Proposal, ...]:
     """Classify lessons using retained evidence and return them in document order."""
-    evidence_by_id = {item.evidence_id: item for item in packet.evidence}
+    evidence_by_id = validate_candidate_evidence(document, packet)
+    nodes = {node.node_id: node.report_qualifications for node in packet.nodes}
     section_by_id = {s.identity: s for s in sections}
     proposals = []
-    renderings = {}
     for index, candidate in enumerate(document.lessons):
-        if candidate.comparison.decision == "unsupported":
-            continue
         comparison = candidate.comparison
         if not set(comparison.section_ids) <= section_by_id.keys():
             raise ValueError("Unknown current-memory section reference.")
+        if comparison.decision == "unsupported":
+            continue
+        if (
+            comparison.decision == "replace"
+            and comparison.section_ids[0] not in supplied_section_ids
+        ):
+            raise ValueError(
+                "Replacement must target one supplied current-memory section."
+            )
         replacement = (
             section_by_id[comparison.section_ids[0]]
             if comparison.decision == "replace"
@@ -296,44 +306,41 @@ def classify_candidates(
         )
         destination = target.parent / replacement.path if replacement else target
         rendered = render_candidate(candidate, evidence_by_id, destination)
-        if replacement is not None:
-            comparison.replacement_evidence(replacement.identity, rendered.evidence)
         proposal_id = digest_payload(
             (identity.artifact_key, identity.workflow_signature, index)
         )
-        renderings[proposal_id] = rendered
-        proposals.append(
-            Proposal(
-                proposal_id=proposal_id,
-                title=candidate.title,
-                markdown=rendered.markdown,
-                qualifications=tuple(
-                    dict.fromkeys(
-                        (
-                            *packet.qualifications,
-                            *(
-                                q
-                                for item in rendered.evidence
-                                for q in item.qualifications
-                            ),
-                        )
+        proposal = Proposal(
+            proposal_id=proposal_id,
+            title=candidate.title,
+            markdown=rendered.markdown,
+            qualifications=tuple(
+                dict.fromkeys(
+                    (
+                        *packet.qualifications,
+                        *(
+                            q
+                            for item in rendered.evidence
+                            for q in nodes.get(item.node_id, ())
+                        ),
+                        *(q for item in rendered.evidence for q in item.qualifications),
                     )
-                ),
-                evidence=rendered.evidence,
-                intended_path=str(destination),
-                operation="update" if replacement else "add",
-                target=SectionRevision.capture(replacement) if replacement else None,
-                comparison=comparison,
-                conflicting_sections=tuple(
-                    SectionRevision.capture(section_by_id[key])
-                    for key in comparison.section_ids
                 )
-                if comparison.decision == "conflict"
-                else (),
-                topic=rendered.topic,
+            ),
+            evidence=rendered.evidence,
+            intended_path=str(destination),
+            operation="update" if replacement else "add",
+            target=SectionRevision.capture(replacement) if replacement else None,
+            comparison=comparison,
+            conflicting_sections=tuple(
+                SectionRevision.capture(section_by_id[key])
+                for key in comparison.section_ids
             )
+            if comparison.decision == "conflict"
+            else (),
+            topic=rendered.topic,
         )
+        proposals.append(proposal)
     classifier = ProposalBatchClassifier(
-        LessonMatcher(sections, resolve_alias, target.parent), renderings
+        LessonMatcher(sections, resolve_alias, target.parent)
     )
     return classifier.classify(tuple(proposals), supplied_section_ids)

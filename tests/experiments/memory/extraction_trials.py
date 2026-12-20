@@ -1,115 +1,275 @@
-"""Grade a separate extraction workload using the shipped prompt and validator."""
+"""Check extraction structure and publication, retaining prose for semantic review."""
 
 import argparse
+import asyncio
+import hashlib
+import io
 import json
-import re
 from importlib.resources import files
 from pathlib import Path
+from tempfile import TemporaryDirectory
 
-from crewplane.cli.memory.learning import baseline_context
+from rich.console import Console
+
+from crewplane.architecture.contracts.checks import CheckObservation
+from crewplane.artifacts.memory.lesson_update import authorize_updates
+from crewplane.artifacts.memory.permissions import Permissions
+from crewplane.artifacts.memory.reports import bind_attempt, read_outcome
+from crewplane.artifacts.memory.snapshot import capture_snapshot
+from crewplane.cli.memory.learning import baseline_context, publish_learning_outcome
+from crewplane.cli.memory.learning_report import render_learning
 from crewplane.core.memory.candidates import parse_candidates
 from crewplane.core.memory.learning import LearningIdentity
-from crewplane.core.memory.models import digest_payload
-from crewplane.core.memory.packets import EvidencePacket
+from crewplane.core.memory.lexical import LexicalCorpus
+from crewplane.core.memory.models import (
+    PARTIAL_VERIFICATION,
+    EvidenceReceipt,
+    digest_payload,
+)
+from crewplane.core.memory.packets import PacketContents
+from crewplane.core.memory.project import MEMORY_ROOT
 from crewplane.core.memory.proposal_batch_classifier import classify_candidates
-from crewplane.core.memory.sections import section_markdown
+from crewplane.core.memory.query import QueryContribution, build_query
+from crewplane.core.memory.retrieval import RoleRetrieval, select_lexical_sections
+from crewplane.core.memory.sections import PreparedMemory, section_markdown
 from crewplane.version import SCHEMA_VERSION
 from tests.experiments.memory.paired_markdown import HERE, call
-from tests.helpers.memory import evidence_receipt
+from tests.helpers.memory import (
+    evidence_receipt,
+    initialize_memory,
+    learning_outcome,
+    memory_bullet,
+)
+from tests.helpers.memory_publication import save_topic
+
+
+def _receipt(record, number):
+    key = f"e{number}"
+    kind = record["kind"]
+    check = kind == "captured_check"
+    text = (
+        CheckObservation(**record["observation"]).model_dump_json()
+        if check
+        else record["text"]
+    )
+    if record.get("padding"):
+        text += "\n" + ("Additional report detail. " * 200)[: record["padding"]]
+    item = evidence_receipt(text[:4096])
+    role = record.get("role")
+    task_id = f"agent_{role}_0" if role else None
+    source = "logs/events.ndjson" if check else f"node/{key}.md"
+    return EvidenceReceipt.model_validate(
+        {
+            **item.model_dump(),
+            "evidence_id": key,
+            "kind": kind,
+            "task_id": task_id,
+            "role": role,
+            "attempt": 1 if role else None,
+            "round_num": record.get("round"),
+            "selected": record.get("selected"),
+            "quote_spans": None if kind == "agent_output" else (),
+            "source_locator": f".crewplane/execution-stages/run/{source}",
+            "source_sha256": hashlib.sha256(text.encode()).hexdigest(),
+            "qualifications": ("Excerpt truncated after 4096 characters.",)
+            if len(text) > 4096
+            else (),
+        }
+    )
 
 
 def trial_input(case):
-    item = evidence_receipt(case["evidence"]).model_copy(
-        update={
-            "evidence_id": "e1",
-            "kind": "provider_process"
-            if case["id"] == "unsupported"
-            else "captured_check",
-            "qualifications": (),
-        }
+    evidence = tuple(
+        _receipt(record, i) for i, record in enumerate(case["evidence"], 1)
     )
-    identity = dict(
-        parent_run_id=item.run_id,
-        parent_run_key=item.run_id,
+    packet = PacketContents(
+        parent_run_id="run",
+        parent_run_key="run",
         workflow_signature=digest_payload(case["id"]),
         parent_outcome="succeeded",
-        evidence=[item.semantic_payload()],
+        evidence=evidence,
+        captured_at=evidence[0].captured_at,
+        nodes=[
+            {
+                "node_id": "node",
+                "task_scope": [case["scope"]],
+                "failed_invocations": case.get("failed_invocations"),
+                "qualifications": case.get("qualifications", []),
+                "provenance": [],
+            }
+        ],
         qualifications=(),
-        omissions=(),
-    )
-    packet = EvidencePacket.model_validate(
-        {
-            **identity,
-            "captured_at": item.captured_at,
-            "evidence": (item,),
-            "packet_digest": digest_payload(identity),
-        }
-    )
+    ).seal()
     sections = section_markdown("MEMORY.md", case["baseline"].encode())
     context, supplied = baseline_context(sections, packet)
     return context, supplied, packet
 
 
-def grade_answer(case, response, supplied, packet):
-    try:
-        document = parse_candidates(response)
-    except ValueError:
-        return {"valid": False, "success": False}
+def _matches_expectation(case, lessons, proposals):
     expected = case["expected"]
-    lessons = document.lessons
-    known = {item.evidence_id for item in packet.evidence}
-    supported = all(v.evidence_ids and set(v.evidence_ids) <= known for v in lessons)
-    grounded = all(set(v.comparison.section_ids) <= supplied for v in lessons)
-    advice = " ".join(v.body for v in lessons).lower()
-    adequate = all(term in advice for term in case["terms"]) and not any(
-        term in advice for term in case.get("excluded_terms", ())
-    )
-    if change := case.get("limit_change"):
-        previous, approved = change
-        # Allow the old limit only as the starting point of the approved change.
-        limits = re.findall(rf"\b(?:from {previous}(?: items)? to )?(\d+)\b", advice)
-        adequate = adequate and set(limits) == {str(approved)}
-    try:
-        proposals = classify_candidates(
-            document,
-            packet,
-            section_markdown("MEMORY.md", case["baseline"].encode()),
-            Path(".crewplane/memory/MEMORY.md"),
-            LearningIdentity(
-                run_id=packet.parent_run_id,
-                artifact_key=packet.parent_run_key,
-                workflow_signature=packet.workflow_signature,
-                attempt_id="0" * 32,
-            ),
-            supplied_section_ids=supplied,
-        )
-    except ValueError:
-        return {"valid": False, "success": False}
-    expected_dispositions = {
-        "compatible": ["pending"],
-        "replace": ["pending"],
-        "conflict": ["unsaved"],
-        "equivalent": ["duplicate"],
-        "unsupported": [],
-    }
     if not lessons:
-        correct = expected in {"equivalent", "unsupported"}
-    else:
-        correct = (
-            len(lessons) == 1
-            and lessons[0].comparison.decision == expected
-            and [p.disposition for p in proposals] == expected_dispositions[expected]
-        )
-    success = correct and supported and grounded and adequate
+        return expected in {"equivalent", "unsupported"}
+    if len(lessons) != 1 or len(proposals) != 1:
+        return False
+    comparison = lessons[0].comparison
+    return (
+        comparison.decision == expected
+        and proposals[0].disposition
+        == {
+            "compatible": "pending",
+            "replace": "pending",
+            "conflict": "unsaved",
+            "equivalent": "duplicate",
+        }[expected]
+        and comparison.authority_quote == case.get("authority", "")
+    )
+
+
+def grade_answer(case, response, supplied, packet):
+    identity = LearningIdentity(
+        run_id=packet.parent_run_id,
+        artifact_key=packet.parent_run_key,
+        workflow_signature=packet.workflow_signature,
+        attempt_id="0" * 32,
+    )
+    with TemporaryDirectory() as directory:
+        root = Path(directory)
+        memory = initialize_memory(root)
+        memory.write_bytes(b"")
+        if case["baseline"]:
+            save_topic(root, "initial", None, case["baseline"].removeprefix("- "))
+        snapshot = capture_snapshot(root)
+        try:
+            document = parse_candidates(response)
+            proposals = classify_candidates(
+                document,
+                packet,
+                snapshot.lesson_matcher.sections,
+                memory,
+                identity,
+                snapshot.link_target_uri,
+                supplied,
+            )
+        except ValueError:
+            return dict(valid=False, structural_pass=False)
+        lessons = document.lessons
+        grounded = all(set(v.comparison.section_ids) <= supplied for v in lessons)
+        cited = all(set(case["required_ids"]) <= set(v.evidence_ids) for v in lessons)
+        correct = _matches_expectation(case, lessons, proposals)
+        publication = {}
+        saved_markdown = None
+        if correct and cited and grounded:
+            saved_markdown, publication = _publication(
+                snapshot, case, document, proposals, packet, identity
+            )
     return dict(
         valid=True,
-        success=success,
+        structural_pass=bool(publication) and all(publication.values()),
         proposed=len(lessons),
-        evidence_ids_supported=supported,
+        required_citations=cited,
         sections_supplied=grounded,
-        has_expected_scope=adequate,
-        correction_required=not success,
+        classification_correct=correct,
+        publication=publication,
+        saved_markdown=saved_markdown,
     )
+
+
+def _publication(snapshot, case, document, proposals, packet, identity):
+    root = snapshot.project_root
+    memory = root / MEMORY_ROOT / snapshot.root_path
+    before = memory.read_bytes()
+    grants = Permissions.read(snapshot).matching(snapshot)
+    stages = root / ".crewplane/execution-stages/run"
+    results = root / ".crewplane/execution-results/run"
+    results.mkdir(parents=True)
+    (stages / "manifests/memory").mkdir(parents=True)
+    (stages / "logs").mkdir()
+    summary = stages / "logs/summary.md"
+    summary.write_bytes(b"# Trial\n")
+    bind_attempt(stages, identity)
+    for item in packet.evidence:
+        if item.kind == "agent_output":
+            path = root / item.source_locator
+            path.parent.mkdir(exist_ok=True)
+            path.write_bytes(item.excerpt.encode())
+    outcome = learning_outcome(snapshot, results).model_copy(
+        update={
+            "identity": identity,
+            "summary_path": str(summary),
+            "proposals": proposals,
+        }
+    )
+    outcome = authorize_updates(outcome, grants)
+    console = Console(file=io.StringIO(), width=240)
+    final = asyncio.run(
+        publish_learning_outcome(
+            root, stages, results, outcome, snapshot, console, None
+        )
+    )
+    receipt = read_outcome(results)
+    report = render_learning(receipt)
+    saved = [p for p in receipt.proposals if p.disposition == "saved"]
+    should_save = case["expected"] in {"compatible", "replace"}
+    expected_bytes = before
+    if should_save:
+        bullet = memory_bullet(document.lessons[0].body).encode() + b"\n"
+        expected_bytes = (
+            before + b"\n" + bullet
+            if before and case["expected"] == "compatible"
+            else bullet
+        )
+    actual = memory.read_bytes()
+    sections = section_markdown(memory.name, actual)
+    expected_count = int(bool(before)) + int(case["expected"] == "compatible")
+    if not proposals:
+        visible = ("No new lessons.",)
+    elif case["expected"] == "conflict":
+        visible = (
+            case["baseline"],
+            proposals[0].markdown,
+            "Decision needed",
+            proposals[0].comparison.missing_decision,
+        )
+    elif case["expected"] == "equivalent":
+        visible = ("already exists in project memory",)
+    else:
+        visible = (proposals[0].markdown, str(memory))
+    retained = summary.read_text()
+    expected_warning = bool(proposals and case.get("failed_invocations"))
+    return actual.decode(), {
+        "warning": report.count(PARTIAL_VERIFICATION)
+        == retained.count(PARTIAL_VERIFICATION)
+        == int(expected_warning)
+        and any(PARTIAL_VERIFICATION in p.qualifications for p in receipt.proposals)
+        == expected_warning,
+        "confirmed": len(saved) == int(should_save) and not final.permission_issue,
+        "markdown": actual == expected_bytes
+        and PARTIAL_VERIFICATION.encode() not in actual,
+        "bullet_count": len(sections) == expected_count,
+        "recall": not should_save
+        or _recalled(case, sections, document.lessons[0].body),
+        "receipt": receipt.proposals == final.proposals
+        and len(receipt.proposals) == len(proposals)
+        and all(p.actual_paths == (str(memory),) for p in saved)
+        and all(
+            tuple(item.evidence_id for item in proposal.evidence) == lesson.evidence_ids
+            and proposal.comparison == lesson.comparison
+            for proposal, lesson in zip(
+                receipt.proposals, document.lessons, strict=True
+            )
+        ),
+        "report": all(text in report and text in retained for text in visible)
+        and ("Decision needed" in report) == (case["expected"] == "conflict"),
+    }
+
+
+def _recalled(case, sections, body):
+    query = build_query(
+        (QueryContribution(kind="literal", source="task", text=case["scope"]),)
+    )
+    role = RoleRetrieval(PreparedMemory("a" * 64, sections), "work", "executor", query)
+    selection = select_lexical_sections(role, LexicalCorpus(sections).rank(query))
+    return any(s.markdown == memory_bullet(body) for s in selection.selected)
 
 
 def run(output):
@@ -132,7 +292,12 @@ def run(output):
                 ),
                 policy,
             )
-            row = {"case": case["id"], "repeat": repeat, **answer}
+            row = {
+                "case": case["id"],
+                "repeat": repeat,
+                "semantic_expectation": case["semantic_expectation"],
+                **answer,
+            }
             row.update(grade_answer(case, answer["response"], supplied, packet))
             records.append(row)
             output.write_text(json.dumps(records, indent=2) + "\n")

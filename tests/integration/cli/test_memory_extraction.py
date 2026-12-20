@@ -100,6 +100,9 @@ def test_failed_extractor_only_shows_provider_text_at_a_terminal(
         "conflict",
         "malformed",
         "unknown_evidence",
+        "empty_evidence",
+        "repeated_evidence",
+        "unsupported_unknown_evidence",
         "invalid_quote",
         "timeout",
         "provider_failure",
@@ -148,13 +151,18 @@ def test_verified_extraction_and_distinct_per_run_results(tmp_path, monkeypatch,
             body=body,
             comparison=protected_read_comparison(tmp_path, case == "conflict"),
         )
-        if case == "unknown_evidence":
-            text = (
-                (fixtures / "extract.md")
-                .read_text()
-                .replace(document.lessons[0].evidence_ids[0], "SYNTHETIC_PRIVATE_TEST")
+        if case.endswith("_evidence"):
+            payload = document.model_dump(mode="json")
+            lesson = payload["lessons"][0]
+            if case == "unsupported_unknown_evidence":
+                lesson["comparison"] = {"decision": "unsupported"}
+            lesson["evidence_ids"] = {
+                "empty_evidence": [],
+                "repeated_evidence": lesson["evidence_ids"] * 2,
+            }.get(case, ["SYNTHETIC_PRIVATE_TEST"])
+            (fixtures / "extract.md").write_bytes(
+                f"```crewplane-memory-candidates\n{json.dumps(payload)}\n```".encode()
             )
-            (fixtures / "extract.md").write_bytes(text.encode())
     if case == "oversized":
         write_extraction(fixtures, packet, body="x" * (32 * 1024 + 1))
     if case == "missing_extractor":
@@ -186,6 +194,9 @@ def test_verified_extraction_and_distinct_per_run_results(tmp_path, monkeypatch,
     failures = {
         "malformed": "invalid_output",
         "unknown_evidence": "invalid_output",
+        "empty_evidence": "invalid_output",
+        "repeated_evidence": "invalid_output",
+        "unsupported_unknown_evidence": "invalid_output",
         "invalid_quote": "invalid_output",
         "timeout": "extractor_timeout",
         "provider_failure": "provider_failure",

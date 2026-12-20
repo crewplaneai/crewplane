@@ -168,15 +168,13 @@ def _query_for_stream(
     file_text: FileTextReader,
     occurrence_ids: dict[tuple[str, ProviderRole, int], str],
 ) -> MemoryQuery:
-    contributions, exclusions = _query_inputs(
-        node, stream, options, state, file_text, occurrence_ids
-    )
+    inputs = _query_inputs(node, stream, options, state, file_text, occurrence_ids)
     if (
         stream.target_role == ProviderRole.REVIEWER
         and (inheritance := _reviewer_inheritance(node, render)) is not None
     ):
         origin, inherited_segments = inheritance
-        intent, omitted = _query_inputs(
+        intent = _query_inputs(
             node,
             origin,
             options,
@@ -185,8 +183,16 @@ def _query_for_stream(
             occurrence_ids,
             inherited_segments=inherited_segments,
         )
-        contributions[:0] = intent
-        exclusions[:0] = omitted
+        inputs[:0] = intent
+    contributions: list[QueryContribution] = []
+    exclusions: list[QueryExclusion] = []
+    for item in inputs:
+        if isinstance(item, QueryExclusion):
+            exclusions.append(
+                item.model_copy(update={"before_contribution": len(contributions)})
+            )
+        else:
+            contributions.append(item)
     contributions.append(
         QueryContribution(kind="identifier", source="node", text=node.id)
     )
@@ -226,14 +232,13 @@ def _query_inputs(
     file_text: FileTextReader,
     occurrence_ids: dict[tuple[str, ProviderRole, int], str],
     inherited_segments: set[int] | None = None,
-) -> tuple[list[QueryContribution], list[QueryExclusion]]:
+) -> list[QueryContribution | QueryExclusion]:
     occurrences = {
         item.occurrence_id: item
         for item in iter_node_render_token_occurrences(node)
         if item.target_role == stream.target_role
     }
-    contributions: list[QueryContribution] = []
-    exclusions: list[QueryExclusion] = []
+    inputs: list[QueryContribution | QueryExclusion] = []
     previous_segment: int | None = None
     for fragment in within_compilation_deadline(
         stream.fragments, options.memory_deadline
@@ -269,14 +274,13 @@ def _query_inputs(
                 occurrence, options, state, file_text, inherited_segments is not None
             )
         if isinstance(contribution, QueryExclusion):
-            exclusions.append(contribution)
             previous_segment = None
         else:
             if segment == previous_segment:
                 contribution = contribution.model_copy(update={"joins_previous": True})
-            contributions.append(contribution)
             previous_segment = segment
-    return contributions, exclusions
+        inputs.append(contribution)
+    return inputs
 
 
 def _captured_contribution(

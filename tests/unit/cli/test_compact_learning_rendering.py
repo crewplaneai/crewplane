@@ -39,6 +39,99 @@ def proposal(index=1, **fields):
     )
 
 
+@pytest.mark.parametrize("for_summary", [True, False])
+def test_shared_save_warns_once_outside_guidance_and_leaves_other_saves_alone(
+    for_summary,
+):
+    from crewplane.core.memory.models import PARTIAL_VERIFICATION
+
+    primary = proposal(1, disposition="saved", actual_paths=("moved.md",)).model_copy(
+        update={"qualifications": (PARTIAL_VERIFICATION,)}
+    )
+    repeat = proposal(
+        2, disposition="duplicate", duplicate_of=primary.proposal_id
+    ).model_copy(update={"qualifications": (PARTIAL_VERIFICATION,)})
+    independent = proposal(
+        3, disposition="saved", actual_paths=("other.md",)
+    ).model_copy(update={"markdown": "- Require an independent audit."})
+    report = render_learning(
+        outcome(repeat, primary, independent), for_summary=for_summary
+    )
+    assert report.count(PARTIAL_VERIFICATION) == 1
+    assert f"{primary.markdown}\n\n{PARTIAL_VERIFICATION}" in report
+    assert report.index(PARTIAL_VERIFICATION) < report.index(independent.markdown)
+
+
+@pytest.mark.parametrize("for_summary", [True, False])
+def test_formatted_existing_matches_warn_once(for_summary):
+    from crewplane.core.memory.lesson_matcher import LessonMatcher
+    from crewplane.core.memory.models import PARTIAL_VERIFICATION
+    from crewplane.core.memory.proposal_batch_classifier import ProposalBatchClassifier
+
+    sections = section_markdown("rules.md", b"- Keep the fallback.\n")
+    first = proposal().model_copy(update={"qualifications": (PARTIAL_VERIFICATION,)})
+    second = proposal(2).model_copy(
+        update={
+            "markdown": "- Keep the **fallback**.",
+            "intended_path": first.intended_path,
+        }
+    )
+    classified = ProposalBatchClassifier(LessonMatcher(sections)).classify(
+        (first, second), frozenset()
+    )
+    assert all(
+        p.reason == "already_present" and PARTIAL_VERIFICATION in p.qualifications
+        for p in classified
+    )
+    report = render_learning(outcome(*classified), for_summary=for_summary)
+    assert report.count(PARTIAL_VERIFICATION) == 1
+
+
+@pytest.mark.parametrize("for_summary", [True, False])
+def test_exact_and_paraphrased_matches_warn_once(for_summary):
+    from crewplane.core.memory.lesson_matcher import LessonMatcher
+    from crewplane.core.memory.models import PARTIAL_VERIFICATION
+    from crewplane.core.memory.proposal_batch_classifier import ProposalBatchClassifier
+
+    sections = section_markdown("rules.md", b"- Keep the fallback.\n- Keep backups.\n")
+    exact = proposal().model_copy(update={"qualifications": (PARTIAL_VERIFICATION,)})
+    paraphrase = exact.model_copy(
+        update={
+            "proposal_id": "2" * 64,
+            "markdown": "- Retain the fallback.",
+            "comparison": LessonComparison(
+                decision="equivalent", section_ids=(sections[0].identity,)
+            ),
+        }
+    )
+    independent = exact.model_copy(
+        update={"proposal_id": "3" * 64, "markdown": "- Keep backups."}
+    )
+    classified = ProposalBatchClassifier(LessonMatcher(sections)).classify(
+        (exact, paraphrase, independent), frozenset({sections[0].identity})
+    )
+    assert all(p.reason == "already_present" for p in classified)
+    report = render_learning(outcome(*classified), for_summary=for_summary)
+    assert report.count(PARTIAL_VERIFICATION) == 2
+    assert all(p.markdown in report for p in classified)
+
+
+def test_repeated_equivalent_advice_warns_once_for_the_current_rule():
+    from crewplane.core.memory.models import PARTIAL_VERIFICATION
+
+    duplicates = [
+        proposal(
+            i,
+            disposition="duplicate",
+            actual_paths=("policy.md",),
+            reason="already_present",
+            equivalent_section_digest="a" * 64,
+        ).model_copy(update={"qualifications": (PARTIAL_VERIFICATION,)})
+        for i in (1, 2)
+    ]
+    assert render_learning(outcome(*duplicates)).count(PARTIAL_VERIFICATION) == 1
+
+
 def test_saved_report_resolves_same_labels_independently_and_from_original_destination():
     first = proposal(
         1, disposition="saved", actual_paths=("/project/.crewplane/memory/moved.md",)

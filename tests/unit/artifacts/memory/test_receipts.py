@@ -20,7 +20,20 @@ from tests.helpers.memory_runtime import setup_parent
 from tests.helpers.platforms import requires_project_memory
 
 
-@pytest.mark.parametrize("field", ["schema_version", "omissions", "provenance"])
+@pytest.mark.parametrize(
+    "field",
+    [
+        "schema_version",
+        "omissions",
+        "nodes",
+        "task_id",
+        "role",
+        "round_num",
+        "attempt",
+        "selected",
+        "provenance",
+    ],
+)
 @requires_project_memory
 def test_saved_packet_missing_current_fields_is_not_default_filled(
     tmp_path: Path, field
@@ -28,7 +41,7 @@ def test_saved_packet_missing_current_fields_is_not_default_filled(
     _config, parent, _packet, _fixtures, _console = setup_parent(tmp_path)
     path = parent.stages_dir / "manifests/memory/evidence.json"
     payload = json.loads(path.read_bytes())
-    if field == "provenance":
+    if field in {"task_id", "role", "round_num", "attempt", "selected", "provenance"}:
         payload["evidence"][0].pop(field)
     else:
         payload.pop(field)
