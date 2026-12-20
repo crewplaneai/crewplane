@@ -1,9 +1,7 @@
 # Watch Runs Live and Inspect Results
 
-Every `crewplane run` writes readable records under `.crewplane/`: run events,
-summaries, final results, and provider logs when a provider CLI is started. When
-you run Crewplane interactively, you can also watch progress in the tmux
-dashboard while those records are being written.
+Follow a workflow in the live dashboard as it runs, then inspect the results
+and logs saved under `.crewplane/`.
 
 ## Watch a Run Live
 
@@ -18,11 +16,23 @@ when:
 If the dashboard cannot open, Crewplane warns and continues with normal terminal
 output. CI and other non-interactive runs skip the dashboard automatically.
 
-To run without the dashboard yourself, use:
+To follow the run without the dashboard, add `--no-live`.
 
 ```bash
 crewplane run --no-live
 ```
+
+## Detach and Reconnect
+
+If you see `Reconnect:` when the run starts, save the command next to it.
+Your workflow keeps running if you close the terminal or lose your SSH
+connection, even with `--no-live`.
+
+To step away, press `Ctrl-b`, then `d`. If you started Crewplane inside tmux
+with the default key bindings, press `Ctrl-b` twice, then `d`.
+
+To watch again, sign in to the same machine with the same account and run the
+saved command. If the workflow has finished, [check the saved results](#find-saved-run-records).
 
 ## Read the Dashboard
 
@@ -127,8 +137,7 @@ settings:
 
 ## Optional Dashboard Settings
 
-Changing dashboard settings only affects what you see while the run is active.
-It does not change the run records saved under `.crewplane/`.
+Dashboard settings do not change the run records saved under `.crewplane/`.
 
 The defaults usually work. If you want to tune how the dashboard behaves, set the
 tmux UI options in `.crewplane/config.yml`:
@@ -147,8 +156,8 @@ settings:
 
 The options mean:
 
-- `auto_close_session` closes the tmux session when the run finishes. Set it to
-  `false` if you want the final dashboard to stay open.
+- `auto_close_session` closes the dashboard when the run finishes. Set it to
+  `false` to keep the dashboard session available afterward.
 - `tmux_executable` is the command Crewplane uses to start tmux. Change it if
   tmux is installed under a different name or path.
 - `quiet_after_seconds` controls when the right pane shows a "no new output"

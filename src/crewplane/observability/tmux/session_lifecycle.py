@@ -23,6 +23,7 @@ from crewplane.observability.tmux.runtime_files import (
     write_atomic,
 )
 from crewplane.observability.tmux.session import (
+    IN_EXECUTION_PANE,
     TmuxSessionIdentity,
     TmuxSessionTargets,
 )
@@ -85,6 +86,8 @@ class TmuxCompactSessionLifecycle:
         tmux_command_timeout_seconds: float = 1.0,
         client_factory: TmuxClientFactory | None = None,
     ) -> None:
+        # Observer callbacks run on threads that do not inherit the worker context.
+        self._in_execution_pane = IN_EXECUTION_PANE.get()
         self._preserve_on_stop = not auto_close_session
         self._tmux_executable = tmux_executable
         self._refresh_interval_seconds = refresh_interval_seconds
@@ -162,7 +165,13 @@ class TmuxCompactSessionLifecycle:
         session: StartedCompactSession | None,
         auto_close_session: bool,
     ) -> None:
-        if session is None or not auto_close_session:
+        if session is None:
+            return
+        if not auto_close_session:
+            if self._in_execution_pane and session.attach_process is not None:
+                session.attach_process.terminate()
+                _terminate_attach_process(session.attach_process)
+                session.attach_process = None
             return
 
         failure: Exception | None = None
@@ -287,6 +296,7 @@ class TmuxCompactSessionLifecycle:
     ) -> list[tuple[list[str], dict[str, str] | None]]:
         attach_command = build_attach_command(
             session_name=targets.session_name,
+            env={} if self._in_execution_pane else None,
             tmux_executable=self._tmux_executable,
             socket_name=targets.socket_name,
         )

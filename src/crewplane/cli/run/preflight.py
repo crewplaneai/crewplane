@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import asyncio
 from collections.abc import Callable
+from contextvars import ContextVar
 from datetime import datetime
 from pathlib import Path
 
@@ -56,6 +57,9 @@ from .workspace.preflight_diagnostics import workspace_preflight_diagnostics
 from .workspace.source_policy import collect_workspace_source_policy
 
 BUILTIN_CLI_INVOKER_IDENTITY = resolve_implementation_path("invoker", "cli")
+TEMPLATE_ENVIRONMENT: ContextVar[dict[str, str] | None] = ContextVar(
+    "crewplane_template_environment", default=None
+)
 
 
 def uses_cli_invoker(config: Config) -> bool:
@@ -242,6 +246,7 @@ def compile_preview(
         config=context.config,
         runtime_snapshot=snapshot_result.snapshot,
         options=PreflightCompileOptions(
+            environment=TEMPLATE_ENVIRONMENT.get(),
             project_root=context.project_root,
             state_dir=context.state_dir,
             allowed_template_paths=tuple(

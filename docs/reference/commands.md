@@ -198,7 +198,7 @@ Options:
 | `--config`, `-c` | Explicit config file, relative to the invocation directory. If omitted, selects the nearest ancestor `.crewplane/config.yml`, including the current directory. |
 | `--dry-run`, `-n` | Preview the first run and, if repetition is set, show the total planned runs. Does not run providers or write run artifacts. |
 | `--force` | Run from the beginning, even if results from an earlier run could be reused. |
-| `--no-live` | Disable live topology dashboard output. |
+| `--no-live` | Disable the live dashboard. [Sticky sessions](#sticky-sessions) remain available. |
 
 When the mock invoker is active, `run` prints that no provider CLI commands will
 be started. `run --dry-run` skips provider executable availability checks and
@@ -212,6 +212,34 @@ runs the whole workflow three times, one after another. Each run starts from
 the beginning. Crewplane stops if a run fails or is cancelled. `--force` does
 not add more runs. See
 [run a workflow more than once](../guides/running-workflows.md#run-a-workflow-more-than-once).
+
+### Sticky sessions
+
+On Linux, macOS, and WSL, `crewplane run` uses a private tmux session when
+tmux is available and both standard input and standard output are connected
+to a compatible terminal. The session survives a terminal disconnect, covers
+all passes of a repeated workflow, and closes when the workflow finishes.
+Templates such as `{{env:TERM}}` and `{{env:TMUX_PANE}}` use the calling
+terminal's values.
+
+Dry runs and runs with redirected input or output skip the session. If tmux
+is missing or `TERM` is unset, empty, `dumb`, or `unknown`, Crewplane warns and
+runs without disconnect protection. If tmux fails to start or attach,
+Crewplane never launches a second copy. Check the session and saved run
+records before retrying.
+
+| What happens | Exit status of the original `crewplane run` |
+| --- | --- |
+| The workflow succeeds or Crewplane skips a duplicate run. | `0` |
+| The workflow fails. | `1` |
+| You cancel with `q` in the dashboard or `Ctrl-C` during plain progress. | `130` |
+| You detach before completion and the workflow continues. | `1` |
+
+The [reconnect command](../guides/watch-runs-live-and-inspect-results.md#detach-and-reconnect)
+uses the original socket directory even if `TMUX_TMPDIR` changes. It returns
+the tmux client's exit status. Its `-N` flag prevents tmux from starting a new
+server after the session ends. A reboot, termination of the tmux server, or a
+host policy that ends all user processes at logout also ends the session.
 
 ## `crewplane runs`
 
