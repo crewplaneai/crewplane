@@ -35,6 +35,7 @@ from .onboarding import ONBOARDING_COMMAND_HELP, run_onboarding_command
 from .project_init import initialize_project_templates
 from .run.observability import ObservabilityHubInstance
 from .run.resume import print_dry_run_resume_advisory
+from .run.terminal import run_in_terminal, runner_executable
 from .runs import runs_app
 from .update import UpdateError, installed_package_identity, update_crewplane
 from .workflow_context import (
@@ -53,7 +54,7 @@ app.add_typer(cleanup_app, name="cleanup")
 app.add_typer(runs_app, name="runs")
 
 
-def _configure_output_encoding() -> None:
+def configure_output_encoding() -> None:
     for stream in (sys.stdout, sys.stderr):
         if isinstance(stream, io.TextIOWrapper):
             stream.reconfigure(errors="backslashreplace")
@@ -76,7 +77,7 @@ def _update_package(update_package: bool) -> None:
     if not update_package:
         return
 
-    _configure_output_encoding()
+    configure_output_encoding()
     console = Console()
     try:
         exit_code = update_crewplane(console)
@@ -111,7 +112,7 @@ def main(
     ] = False,
 ) -> None:
     """Multi-agent workflow runner."""
-    _configure_output_encoding()
+    configure_output_encoding()
 
 
 async def _execute_workflow(
@@ -247,8 +248,8 @@ def onboarding(
     run_onboarding_command(discovery_timeout)
 
 
-@app.command()
-def run(
+@app.command("run")
+def run_command(
     tasks_file: Annotated[
         Path | None,
         typer.Option(
@@ -292,16 +293,30 @@ def run(
         bool,
         typer.Option(
             "--no-live",
-            help="Disable live topology dashboard output.",
+            help="Disable the live dashboard, not terminal disconnect protection.",
         ),
     ] = False,
 ) -> None:
-    """Execute the workflow DAG."""
-    console = Console()
+    """Execute the workflow DAG. Interactive runs use tmux when available."""
+    run(tasks_file, config_file, dry_run, force, no_live, protect_terminal=True)
+
+
+def run(
+    tasks_file: Path | None = None,
+    config_file: Path | None = None,
+    dry_run: bool = False,
+    force: bool = False,
+    no_live: bool = False,
+    worker_console: Console | None = None,
+    protect_terminal: bool = False,
+) -> None:
+    """Run directly unless the CLI explicitly requests an interactive host."""
+    console = worker_console if worker_console is not None else Console()
     paths: CliWorkflowPaths | None = None
     try:
         paths = resolve_cli_workflow_paths(tasks_file, config_file, console)
-        console.print(format_cli_workflow_paths(paths))
+        if worker_console is None:
+            console.print(format_cli_workflow_paths(paths))
         context = load_cli_workflow_context(paths)
 
         if dry_run:
@@ -331,6 +346,13 @@ def run(
         raise_context_loading_failure(
             exc, console, paths=paths, write_diagnostics=not dry_run
         )
+
+    if protect_terminal:
+        executable = runner_executable(context.config, console)
+        if executable is not None:
+            raise typer.Exit(
+                run_in_terminal(executable, paths, force, no_live, console)
+            )
 
     try:
         asyncio.run(

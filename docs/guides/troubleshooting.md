@@ -39,7 +39,8 @@ and `.crewplane/execution-results/<run-key>/` as needed.
 | `Resume advisory: would_resume <n> node(s) from <run-id> (nodes: <ids>)` | Dry-run predicts resume hydration of the listed dependency-closed nodes from a failed or cancelled run. | Inspect `resumed_nodes` and `.crewplane/execution-stages/<run-key>/<node-id>/resume-source.json` after a run. |
 | `Resuming workflow '<name>' from <n> validated node boundary(s)` | A run hydrated completed nodes from prior artifacts. | Inspect `.crewplane/execution-stages/<run-key>/manifests/run.json`. |
 | `Run lock unavailable: <reason>` | The run's lock already exists or could not be created. | [Run lock unavailable](#run-lock-unavailable). |
-| `tmux not found; continuing without live dashboard.` | Execution can continue without the live dashboard. | Use `--no-live` or install/configure tmux. |
+| `running inline without disconnect protection` | Closing this terminal can interrupt the workflow. | Keep the terminal open. Check the [terminal requirements](../reference/commands.md#sticky-sessions) before your next run. |
+| `tmux not found; continuing without live dashboard.` | Execution continues without the dashboard. | [Install or configure tmux](#tmux-missing). |
 | `No workflow file found` | Default discovery found no top-level `.task.md`. | Run `crewplane init` or pass `--tasks`. |
 | `Multiple workflow files found` | Default discovery found more than one top-level `.task.md`. | Pass `--tasks` to select one. |
 
@@ -165,10 +166,11 @@ quota_reset_sleep_floor_seconds: 5
 
 ## tmux Missing
 
-If the `tmux` executable cannot be found, Crewplane warns and continues without
-the live dashboard. Install tmux, set
-`settings.integrations.ui.options.tmux_executable`, use
-`settings.integrations.ui.implementation: "none"`, or pass `--no-live`.
+If Crewplane cannot find tmux, keep the terminal open until the run finishes.
+To [detach and reconnect](watch-runs-live-and-inspect-results.md#detach-and-reconnect)
+on your next run, install tmux. If you already have it under a different name
+or path, set [`tmux_executable`](../reference/configuration.md#tmux-ui) in the
+built-in tmux UI settings.
 
 ## No Live Dashboard In CI
 

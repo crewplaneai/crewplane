@@ -1,6 +1,10 @@
 from __future__ import annotations
 
+from contextvars import ContextVar
 from dataclasses import dataclass
+
+# A host-owned terminal must not leave an attached client reading between passes.
+IN_EXECUTION_PANE = ContextVar("crewplane_execution_pane", default=False)
 
 
 @dataclass(frozen=True)

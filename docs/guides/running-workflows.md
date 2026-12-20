@@ -46,13 +46,15 @@ crewplane run --dry-run
 ```
 
 When the plan looks right, run the workflow. `crewplane run` checks the workflow
-and provider setup before starting the workflow's tasks. If tmux is available,
-Crewplane opens the live dashboard; otherwise it continues and writes the same
-run records under `.crewplane/`.
+and provider setup before starting the workflow's tasks.
 
 ```bash
 crewplane run
 ```
+
+If Crewplane prints a `Reconnect:` command, save it. You can use it to
+[return to the same run](watch-runs-live-and-inspect-results.md#detach-and-reconnect)
+after a disconnect.
 
 ## Preflight Lifecycle
 
@@ -235,7 +237,7 @@ summary, event timeline, manifests, stage outputs, and results.
 | --- | --- |
 | `crewplane validate` | Checks the workflow and provider setup; saves no run files. With the Ollama plugin, also performs a liveness check on the selected local model. |
 | `crewplane run --dry-run` | Prints the compiled execution plan and skip/resume advisory without invoking providers or writing run artifacts. |
-| `crewplane run` | Runs the selected workflow, writes run artifacts, and opens the live dashboard when tmux is available. |
+| `crewplane run` | Runs the selected workflow, saves run artifacts, and opens the dashboard when available. |
 | `crewplane run --no-live` | Runs the selected workflow with plain terminal output instead of the live dashboard. |
 | `crewplane run --tasks <file>` | Runs the workflow file you name instead of relying on default discovery. |
 | `crewplane run --force` | Creates a new run with a new run ID, reruns selected nodes, and bypasses duplicate skip and resume. |

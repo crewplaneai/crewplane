@@ -6,6 +6,7 @@ import pytest
 from crewplane.architecture.contracts import RunContext, WorkflowTopology
 from crewplane.observability.tmux.runtime_files import RuntimeFiles
 from crewplane.observability.tmux.session import (
+    IN_EXECUTION_PANE,
     TmuxSessionIdentity,
     TmuxSessionTargets,
 )
@@ -124,6 +125,33 @@ def test_attach_switches_existing_tmux_client_without_spawning(
 
     assert session.attach_attempted
     assert tmux.calls == [["switch-client", "-t", session.targets.session_name]]
+
+
+def test_execution_pane_uses_plain_client_outside_worker_context(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    session = started_session(tmp_path, StubTmux())
+    monkeypatch.setenv("TERM_PROGRAM", "iTerm.app")
+    monkeypatch.setattr("sys.platform", "darwin")
+    calls: list[tuple[tuple[object, ...], dict[str, object]]] = []
+    monkeypatch.setattr(subprocess, "Popen", process_factory(StubProcess([0]), calls))
+    token = IN_EXECUTION_PANE.set(True)
+    try:
+        lifecycle = TmuxCompactSessionLifecycle()
+    finally:
+        IN_EXECUTION_PANE.reset(token)
+
+    lifecycle.attach_or_switch(session)
+
+    assert calls[0][0][0] == [
+        "tmux",
+        "-L",
+        "socket",
+        "attach",
+        "-t",
+        session.targets.session_name,
+    ]
 
 
 def test_attach_reports_last_candidate_failure(

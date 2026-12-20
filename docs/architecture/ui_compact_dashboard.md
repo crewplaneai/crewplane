@@ -247,7 +247,13 @@ Keyboard-only node selection:
   inspect mode, `r` shows the raw log and `f` shows the formatted view when one
   is available.
 - `Escape` returns from inspect mode to the compact dashboard.
-- `q` cancels the running workflow, closes the dashboard, and returns control to the terminal.
+- `q` requests workflow cancellation. Detaching the outer execution session
+  with `Ctrl-b` then `d` leaves the workflow running.
+
+In a [sticky session](../reference/commands.md#sticky-sessions), each dashboard
+uses a regular tmux client on a separate socket. Even a retained dashboard
+releases its client at the end of each pass so it cannot read input intended
+for the next pass.
 
 Mouse support remains pane-level only (`tmux mouse on`):
 - In dashboard mode, click-to-focus stays enabled, but wheel and drag actions are rebound away from tmux copy-mode so the live compact renderer keeps updating.

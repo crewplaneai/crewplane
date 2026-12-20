@@ -339,8 +339,8 @@ does not start or validate that command.
 
 | Option | Description |
 | --- | --- |
-| `auto_close_session` | Close the tmux session at run end. Defaults to `true`. |
-| `tmux_executable` | tmux executable name. Defaults to `tmux`. |
+| `auto_close_session` | Close the dashboard at run end. Defaults to `true`. Setting `false` keeps only the dashboard session open. |
+| `tmux_executable` | Executable name or path for the dashboard and [sticky sessions](commands.md#sticky-sessions), including with `--no-live`. Defaults to `tmux`. |
 | `quiet_after_seconds` | Delay before showing the quiet message when a running provider's log stops updating. Defaults to `120.0` seconds; must be at least `1.0`. |
 | `log_tail_lines` | Optional fixed log tail line count from `1` to `200`, or `null`. |
 
@@ -348,7 +348,8 @@ does not start or validate that command.
 
 Disables the live UI adapter. Runs still execute normally and write artifacts and
 logs, but no tmux dashboard or other live observers are created. It has no
-options.
+options. With `none` or a third-party UI, the CLI checks for `tmux` on `PATH`
+for [sticky sessions](commands.md#sticky-sessions).
 
 ### `filesystem` artifacts
 

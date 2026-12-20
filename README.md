@@ -177,13 +177,16 @@ checks, and follow explicitly selected filesystem skills with your host permissi
 `crewplane init` creates `.crewplane/config.yml`, a default workflow, and
 additional example templates under `.crewplane/workflows/example-templates/`.
 
-When output is attached to a terminal and `tmux` is available, Crewplane opens
-the compact live dashboard for DAG progress, node status, and live log tails.
+With `tmux` installed and both input and output connected to a compatible terminal,
+Crewplane keeps the workflow running if you lose the connection. Save the
+[reconnect command](docs/guides/watch-runs-live-and-inspect-results.md#detach-and-reconnect)
+printed at startup. The default live dashboard shows DAG progress, node status,
+and recent log output.
 
 > **Note:** install `tmux` via `brew install tmux` on *macOS* or
 > `sudo apt install tmux` on *Ubuntu/Debian*.
 
-> Pass `--no-live` when you want to omit the live dashboard.
+> Pass `--no-live` for plain progress without giving up disconnect protection.
 
 After the first run, the full artifact layout looks like:
 

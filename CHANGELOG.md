@@ -4,6 +4,10 @@ All notable user-facing changes are recorded here.
 
 ## [Unreleased]
 
+### Added
+
+- Sticky tmux sessions let you detach from a running workflow and reconnect later, even with `--no-live`.
+
 ### Fixed
 
 - Fixed an intermittent failure when Homebrew builds Crewplane from source.
