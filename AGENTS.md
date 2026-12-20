@@ -46,7 +46,11 @@ Consult documentation relevant to the task:
 - Do not weaken template path restrictions casually. `{{file:path}}` is intentionally bounded to the project root unless explicitly allowlisted through `allowed_template_paths`.
 - Prefer deleting dead code over leaving compatibility shims, stale branches, or commented-out removals.
 - Keep comments rare and high-signal. Explain why a choice exists, not what the code already states.
-- Prefer simple, local designs over premature abstraction. Add indirection only when the boundary is already real in the architecture.
+- Prefer the smallest change that fully satisfies the request and preserves
+  existing contracts. Reuse existing mechanisms before introducing new ones.
+  Before adding abstractions, dependencies, configuration, tooling, or
+  workflows, identify the concrete requirement a simpler solution cannot
+  satisfy. Stop expanding scope once the requirements are met.
 - Use explicit type hints for public APIs and non-trivial logic.
 - Validate inputs at system boundaries: CLI, config, workflow files, template resolution, and adapter interfaces.
 - Fail explicitly on invalid state. Do not swallow exceptions or silently continue when correctness is at risk.
@@ -56,7 +60,11 @@ Consult documentation relevant to the task:
   with an explicit `__all__`. In mixed modules where adding `__all__` would
   narrow existing wildcard behavior, import the owning module privately and
   bind the re-exported symbol explicitly.
-- New behavior requires deterministic tests. Bug fixes require regression coverage.
+- New behavior requires deterministic tests. Bug fixes require regression
+  coverage. When preventing recurrence, first inspect existing safeguards
+  and identify the specific coverage gap. Prefer a focused regression test
+  in the existing suite. Introduce additional enforcement mechanisms only
+  when existing mechanisms cannot adequately address the gap.
 - Avoid hidden fallback behavior unless it is deliberate, documented, and covered by tests.
 
 ## Change Guidance
