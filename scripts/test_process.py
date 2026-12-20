@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import ctypes
+import errno
 import os
 import signal
 import subprocess
@@ -103,20 +104,24 @@ def child_subreaper() -> Iterator[bool]:
 @dataclass(frozen=True)
 class PosixProcessIdentity:
     parent_pid: int
+    group_id: int
     started: str
+    is_zombie: bool
 
 
 def posix_processes() -> dict[int, PosixProcessIdentity]:
     output = subprocess.check_output(
-        ["ps", "-axo", "pid=,ppid=,lstart="],
+        ["ps", "-axo", "pid=,ppid=,pgid=,stat=,lstart="],
         text=True,
         env={**os.environ, "LC_ALL": "C"},
         timeout=LIMITS.process_snapshot_seconds,
     )
     processes = {}
     for line in output.splitlines():
-        pid, parent_pid, started = line.split(maxsplit=2)
-        processes[int(pid)] = PosixProcessIdentity(int(parent_pid), started)
+        pid, parent_pid, group_id, state, started = line.split(maxsplit=4)
+        processes[int(pid)] = PosixProcessIdentity(
+            int(parent_pid), int(group_id), started, is_zombie=state.startswith("Z")
+        )
     return processes
 
 
@@ -163,9 +168,23 @@ class OwnedProcess:
                 parents = children
             self.signal_group(signal.SIGINT)
 
-    def signal_group(self, number: int) -> None:
-        with suppress(ProcessLookupError):
+    def signal_group(self, number: int) -> bool:
+        """Signal or probe the process group and report whether it was present."""
+        try:
             os.killpg(self.process.pid, number)
+        except ProcessLookupError:
+            return False
+        except PermissionError as error:
+            # Darwin's killpg skips zombies and can return EPERM for a dying group.
+            if sys.platform != "darwin" or error.errno != errno.EPERM:
+                raise
+            if self.process.poll() is None or any(
+                identity.group_id == self.process.pid and not identity.is_zombie
+                for identity in posix_processes().values()
+            ):
+                raise
+            return False
+        return True
 
     def surviving_descendants(self) -> list[int]:
         if not self.descendants:
@@ -174,7 +193,9 @@ class OwnedProcess:
         return [
             pid
             for pid, started in self.descendants.items()
-            if pid in processes and processes[pid].started == started
+            if pid in processes
+            and processes[pid].started == started
+            and not processes[pid].is_zombie
         ]
 
     def reap_exited_children(self) -> None:
@@ -217,11 +238,7 @@ class OwnedProcess:
                         return True
                 except ChildProcessError:
                     return False
-        try:
-            os.killpg(self.process.pid, 0)
-        except ProcessLookupError:
-            return bool(self.surviving_descendants())
-        return True
+        return self.signal_group(0) or bool(self.surviving_descendants())
 
     def kill(self) -> None:
         if self.job is not None:
