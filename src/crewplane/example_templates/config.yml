@@ -73,7 +73,7 @@ agents:
   #   prompt_transport: "stdin"
   #   prompt_transport_arg: "-"
   #   # Model selection: https://learn.chatgpt.com/docs/models
-  #   default_model: "gpt-6.1-sol"
+  #   default_model: "gpt-6.2-sol"
   #   # Optional Standard API pricing per million tokens (up to 272K input):
   #   # https://developers.openai.com/api/docs/pricing
   #   # pricing:
