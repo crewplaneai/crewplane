@@ -230,7 +230,7 @@ def test_publication_has_no_cancellation_gap_during_final_recheck(
     prepared_setup, monkeypatch
 ):
     case = prepared_setup
-    read_draft = asset_installation._read_publication_draft
+    verify_runtime = asset_installation.verify_managed_runtime
 
     async def exercise():
         loop = asyncio.get_running_loop()
@@ -241,19 +241,20 @@ def test_publication_has_no_cancellation_gap_during_final_recheck(
 
         def recheck_and_queue_cancel(*args, **kwargs):
             loop.call_soon_threadsafe(request_cancellation)
-            return read_draft(*args, **kwargs)
+            return verify_runtime(*args, **kwargs)
 
-        monkeypatch.setattr(
-            asset_installation, "_read_publication_draft", recheck_and_queue_cancel
-        )
-        task = asyncio.create_task(
-            setup.initialize_memory(
-                case.root, Console(file=StringIO()), yes=True, from_dir=case.bundle
+        with monkeypatch.context() as publication:
+            publication.setattr(
+                asset_installation, "verify_managed_runtime", recheck_and_queue_cancel
             )
-        )
-        (result,) = await asyncio.wait_for(
-            asyncio.gather(task, return_exceptions=True), 5
-        )
+            task = asyncio.create_task(
+                setup.initialize_memory(
+                    case.root, Console(file=StringIO()), yes=True, from_dir=case.bundle
+                )
+            )
+            (result,) = await asyncio.wait_for(
+                asyncio.gather(task, return_exceptions=True), 5
+            )
         return result, cancellations
 
     result, cancellations = asyncio.run(exercise())

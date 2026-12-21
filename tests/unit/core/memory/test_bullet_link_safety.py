@@ -526,7 +526,7 @@ def test_dense_check_names_without_a_forward_request_skip_numbered_scanning(
         def finditer(self, prose):
             pytest.fail(f"Scanned {len(prose)} characters without a forward request.")
 
-    monkeypatch.setattr(check_requests, "_NUMBERED_CHECKS", NoNumberedScan())
+    monkeypatch.setattr(check_requests, "NUMBERED_CHECKS", NoNumberedScan())
     names = ", ".join(f"Check {number}" for number in range(1, 20_001))
 
     assert check_requests.following_check_reference(names, 0) is None

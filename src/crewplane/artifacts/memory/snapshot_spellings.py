@@ -3,14 +3,12 @@
 import os
 from itertools import product
 
-from crewplane.architecture.safe_file_reads import stable_file_signature
+from crewplane.architecture.safe_file_reads import FileSignature, stable_file_signature
 from crewplane.core.memory.policy import within_compilation_deadline
 from crewplane.core.memory.project import MEMORY_FILE
 
-type _FileSignature = tuple[int, int, int, int, int, int]
 
-
-def entry_signature(fd: int, name: str) -> _FileSignature | None:
+def entry_signature(fd: int, name: str) -> FileSignature | None:
     try:
         return stable_file_signature(os.stat(name, dir_fd=fd, follow_symlinks=False))
     except FileNotFoundError:
@@ -18,7 +16,7 @@ def entry_signature(fd: int, name: str) -> _FileSignature | None:
 
 
 def root_spellings(
-    fd: int, inventory: dict[str, _FileSignature], deadline: float | None
+    fd: int, inventory: dict[str, FileSignature], deadline: float | None
 ) -> tuple[str, tuple[str, ...]]:
     if MEMORY_FILE in inventory:
         root_path, signature = MEMORY_FILE, inventory[MEMORY_FILE]
@@ -45,7 +43,7 @@ def root_spellings(
 def verified_root_spellings(
     fd: int,
     root_path: str,
-    signature: _FileSignature,
+    signature: FileSignature,
     deadline: float | None = None,
 ) -> tuple[str, ...]:
     # Verify each spelling against the captured entry, including mixed-case links.
@@ -63,7 +61,7 @@ def verified_root_spellings(
     )
 
 
-def _observed_entry(fd: int, name: str, signature: _FileSignature) -> str | None:
+def _observed_entry(fd: int, name: str, signature: FileSignature) -> str | None:
     with os.scandir(fd) as entries:
         return next(
             (
@@ -77,7 +75,7 @@ def _observed_entry(fd: int, name: str, signature: _FileSignature) -> str | None
         )
 
 
-def observed_path(fd: int, path: str, signature: _FileSignature) -> str | None:
+def observed_path(fd: int, path: str, signature: FileSignature) -> str | None:
     """Resolve a protected lookup to the spelling of each observed entry."""
     *directories, name = path.split("/")
     observed = []
