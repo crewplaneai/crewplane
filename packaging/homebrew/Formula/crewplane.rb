@@ -3,9 +3,9 @@ class Crewplane < Formula
 
   desc "Markdown-native control plane for AI coding CLIs"
   homepage "https://github.com/crewplaneai/crewplane"
-  url "https://files.pythonhosted.org/packages/source/c/crewplane/crewplane-0.4.4.tar.gz"
-  version "0.4.4"
-  sha256 "6be1ccde9393d3a2f36e60d3ac5f422e07be988564a4293dc79d5121b6bce4f0"
+  url "https://files.pythonhosted.org/packages/source/c/crewplane/crewplane-0.4.5.tar.gz"
+  version "0.4.5"
+  sha256 "49396648b3d0d95b31f3eef59eb33ba114d632b508f364082f5e153c8adbf597"
   license "Apache-2.0"
   head "https://github.com/crewplaneai/crewplane.git", branch: "master"
 
