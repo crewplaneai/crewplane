@@ -17,6 +17,7 @@ from urllib.parse import quote
 from crewplane.architecture.safe_file_operations import safe_file_operations
 from crewplane.architecture.safe_file_paths import is_safe_path_component
 from crewplane.architecture.safe_file_reads import (
+    FileSignature,
     read_contained_bytes,
     stable_file_signature,
 )
@@ -40,7 +41,7 @@ from crewplane.core.memory.sections import (
 )
 from crewplane.core.workspace.git_reads import run_git
 
-from . import _snapshot_spellings
+from . import snapshot_spellings
 
 SOURCE_LIMIT = 16 * 1024**2
 PARSER_REVISION = "commonmark-bullets-v4"
@@ -322,8 +323,8 @@ def _checkout_commit(project: Path, branch: str) -> str:
         return "unborn"
 
 
-type Inventory = dict[str, _snapshot_spellings._FileSignature]
-type _ObservedEntry = tuple[str, _snapshot_spellings._FileSignature]
+type Inventory = dict[str, FileSignature]
+type _ObservedEntry = tuple[str, FileSignature]
 
 
 def _inventory(fd: int, deadline: float | None) -> Inventory:
@@ -381,7 +382,7 @@ def _capture(project: Path, deadline: float | None) -> SourceSnapshot:
         identity = directory_identity(os.fstat(fd))
         inventory = _inventory(fd, deadline)
         files = _collect_canonical_files(project, inventory, deadline)
-        root_path, root_spellings = _snapshot_spellings.root_spellings(
+        root_path, root_spellings = snapshot_spellings.root_spellings(
             fd, inventory, deadline
         )
         with memory_directory(project) as current:
@@ -465,7 +466,7 @@ def read_source_files(
 
 def _inspect_requested_paths(
     project: Path, fd: int, paths: tuple[str, ...]
-) -> tuple[dict[str, SourceFile | None], _snapshot_spellings._FileSignature | None]:
+) -> tuple[dict[str, SourceFile | None], FileSignature | None]:
     files: dict[str, SourceFile | None] = {}
     inspected: dict[_ObservedEntry, SourceFile] = {}
     remaining = SOURCE_LIMIT
@@ -516,7 +517,7 @@ def _read_confirmed_entry(
     if not _is_single_link_file(info):
         return None
     signature = stable_file_signature(info)
-    observed = _snapshot_spellings.observed_path(fd, path, signature)
+    observed = snapshot_spellings.observed_path(fd, path, signature)
     if observed is None:
         return None
     entry = (observed, signature)
@@ -528,20 +529,20 @@ def _read_confirmed_entry(
     )
     if signature != stable_file_signature(
         os.stat(path, dir_fd=fd, follow_symlinks=False)
-    ) or observed != _snapshot_spellings.observed_path(fd, path, signature):
+    ) or observed != snapshot_spellings.observed_path(fd, path, signature):
         return None
     return entry, content
 
 
 def _inspect_root_aliases(
-    fd: int, root: SourceFile, signature: _snapshot_spellings._FileSignature
+    fd: int, root: SourceFile, signature: FileSignature
 ) -> tuple[str, ...]:
     with suppress(OSError):
-        if _snapshot_spellings.entry_signature(fd, MEMORY_FILE.lower()) == signature:
-            spellings = _snapshot_spellings.verified_root_spellings(
+        if snapshot_spellings.entry_signature(fd, MEMORY_FILE.lower()) == signature:
+            spellings = snapshot_spellings.verified_root_spellings(
                 fd, root.path, signature
             )
-            if _snapshot_spellings.entry_signature(fd, MEMORY_FILE) == signature:
+            if snapshot_spellings.entry_signature(fd, MEMORY_FILE) == signature:
                 return spellings
     return ()
 

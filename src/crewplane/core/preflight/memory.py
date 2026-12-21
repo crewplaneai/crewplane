@@ -105,7 +105,7 @@ def capture_memory_roles(
 
     @lru_cache(maxsize=16)
     def file_text(content_ref: str) -> FileText:
-        return _bounded_captured_text(payloads[content_ref], deadline)
+        return bounded_captured_text(payloads[content_ref], deadline)
 
     roles: list[RoleRetrieval] = []
     for render in within_compilation_deadline(render_plans, deadline):
@@ -370,7 +370,7 @@ def _file_contribution(
     )
 
 
-def _bounded_captured_text(payload: bytes, deadline: float | None) -> FileText:
+def bounded_captured_text(payload: bytes, deadline: float | None) -> FileText:
     """Return the bounded prefix, total decoded length, and omitted-tail hints."""
     limit = MAX_QUERY_CHARS
     chunk_size = 4 * limit

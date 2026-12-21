@@ -78,12 +78,13 @@ def test_asset_copy_cancellation_keeps_only_chunks_written_before_stop(
 ) -> None:
     prepared = prepare_assets(write_scoring_assets(tmp_path / "source"))
     stop = Event()
-    monkeypatch.setattr(safe_file_reads, "_MAX_READ_CHUNK_BYTES", 1)
 
     def cancel_after_first_chunk(descriptor: int) -> Iterator[bytes]:
         chunks = safe_file_reads.bounded_file_chunks(descriptor)
-        yield next(chunks)
+        first = next(chunks)
+        yield first[:1]
         stop.set()
+        yield first[1:]
         yield from chunks
 
     monkeypatch.setattr(scoring_assets, "bounded_file_chunks", cancel_after_first_chunk)

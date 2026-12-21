@@ -1,5 +1,7 @@
 import errno
 import os
+from contextlib import nullcontext
+from unittest.mock import Mock
 
 import pytest
 
@@ -173,7 +175,7 @@ def test_expired_capture_deadline_does_not_start_capture(tmp_path, monkeypatch):
     def unexpected_capture(*args):
         pytest.fail(f"Capture started after its deadline: {args!r}")
 
-    monkeypatch.setattr(snapshot, "_capture", unexpected_capture)
+    monkeypatch.setattr(snapshot, "checkout_identity", unexpected_capture)
 
     with pytest.raises(TimeoutError, match="Whole memory compilation deadline"):
         snapshot.capture_snapshot(tmp_path, deadline=float("-inf"))
@@ -187,7 +189,7 @@ def test_failed_inventory_closes_its_walk_with_the_traceback_retained(
     walk_fds = []
 
     def expire_after_directory(items, deadline):
-        assert deadline == 1.0
+        assert deadline == float("inf")
         _, _, _, walking_fd = next(iter(items))
         walk_fds.append(walking_fd)
         raise timeout
@@ -195,8 +197,11 @@ def test_failed_inventory_closes_its_walk_with_the_traceback_retained(
     monkeypatch.setattr(snapshot, "within_compilation_deadline", expire_after_directory)
 
     with snapshot.memory_directory(tmp_path) as caller_fd:
+        monkeypatch.setattr(
+            snapshot, "memory_directory", Mock(return_value=nullcontext(caller_fd))
+        )
         with pytest.raises(TimeoutError) as failure:
-            snapshot._inventory(caller_fd, 1.0)
+            snapshot.capture_snapshot(tmp_path, deadline=float("inf"))
         assert failure.value is timeout
         assert os.fstat(caller_fd).st_ino == path.parent.stat().st_ino
         (walking_fd,) = walk_fds

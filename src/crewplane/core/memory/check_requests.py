@@ -18,7 +18,7 @@ _CHECK_ENUMERATION = (
     r"(?:(?:\s*[,;]\s*(?:(?:and(?:\s+then)?|then)\s+)?|\s+(?:and(?:\s+then)?|then)\s+)"
     rf"(?:check\s+)?{_CHECK_MEMBER})*+"
 )
-_NUMBERED_CHECKS = re.compile(_CHECK_ENUMERATION, re.IGNORECASE)
+NUMBERED_CHECKS = re.compile(_CHECK_ENUMERATION, re.IGNORECASE)
 _RANGE_CONTINUATION = re.compile(
     r"\s*(?:through\s+|to\s+|[-–—]\s*)(?:checks?\s+)?[0-9]", re.IGNORECASE
 )
@@ -117,7 +117,7 @@ def _collect_attached_members(
         prose, qualification.end(), next_request
     )
     limit = sentence_end.start() if sentence_end is not None else next_request
-    for group in _NUMBERED_CHECKS.finditer(prose, qualification.end(), limit):
+    for group in NUMBERED_CHECKS.finditer(prose, qualification.end(), limit):
         if order is None or _RANGE_CONTINUATION.match(prose, group.end(), limit):
             return False
         numbers.update(_numbered_members(group, line))
@@ -191,7 +191,7 @@ def following_check_reference(prose: str, line: int) -> CheckReference | None:
     if not FORWARD_REFERENCE.search(prose):
         return None
     reference = CheckReference()
-    groups = {group.start(): group for group in _NUMBERED_CHECKS.finditer(prose)}
+    groups = {group.start(): group for group in NUMBERED_CHECKS.finditer(prose)}
     for group in groups.values():
         if _NUMBERED_SUFFIX.match(prose, group.end()):
             reference.numbers.update(_numbered_members(group, line))

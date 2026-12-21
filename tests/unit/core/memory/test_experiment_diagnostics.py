@@ -16,6 +16,7 @@ from crewplane.core.memory.retrieval import RoleRetrieval
 from crewplane.core.workspace import cache
 from tests.experiments.memory import extraction_trials, paired_markdown
 from tests.experiments.memory.compare_markdown import (
+    fact_titles,
     grade_transition,
     lexical_timings,
     measure_row,
@@ -70,9 +71,7 @@ def test_compact_lexical_recall_meets_the_declared_workload_gates(tmp_path):
             for q in workload["queries"]
         )
         selections = asyncio.run(preflight.score_roles(roles, tmp_path, True))
-        from tests.experiments.memory.compare_markdown import _fact_titles
-
-        titles = _fact_titles(workload, phase)
+        titles = fact_titles(workload, phase)
         phases[phase] = [
             measure_row(
                 q,

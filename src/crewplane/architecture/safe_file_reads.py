@@ -13,7 +13,7 @@ from .safe_file_paths import is_safe_relative_path
 
 _MAX_READ_CHUNK_BYTES = 1024 * 1024
 
-type _FileSignature = tuple[int, int, int, int, int, int]
+type FileSignature = tuple[int, int, int, int, int, int]
 
 
 def open_regular_file(path: Path) -> AbstractContextManager[int]:
@@ -26,7 +26,7 @@ def open_shared_regular_file(path: Path) -> AbstractContextManager[int]:
     return safe_file_operations.safe_file_operations().open_shared_regular_file(path)
 
 
-def stable_file_signature(metadata: os.stat_result) -> _FileSignature:
+def stable_file_signature(metadata: os.stat_result) -> FileSignature:
     """Return a signature of file identity, size, timestamps and link count."""
     # Windows stat and fstat expose different legacy ctime semantics.
     return (
@@ -107,7 +107,7 @@ def read_contained_bytes(
         return bytes(payload)
 
 
-def _source_changed(expected: _FileSignature, descriptor: int, path: Path) -> bool:
+def _source_changed(expected: FileSignature, descriptor: int, path: Path) -> bool:
     if expected != stable_file_signature(os.fstat(descriptor)):
         return True
     return expected != stable_file_signature(path.lstat())
