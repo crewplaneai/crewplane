@@ -149,7 +149,7 @@ def hybrid_selection(role: RoleRetrieval, reranked: MemorySelection) -> MemorySe
 
 async def measure(root, workload, phase):
     facts = workload["facts"]
-    title_for = _fact_titles(workload, phase)
+    title_for = fact_titles(workload, phase)
     started = time.monotonic()
     view = preflight.prepare_project(root, True)
     prepare = time.monotonic() - started
@@ -305,7 +305,7 @@ def _fact_markdown(fact):
     return memory_bullet(f"{fact['title']}. {fact['body']}", *fact["qualifications"])
 
 
-def _fact_titles(workload, phase):
+def fact_titles(workload: dict[str, object], phase: str) -> dict[str, str]:
     return {
         _fact_markdown(fact): fact["title"] for fact in facts_for_phase(workload, phase)
     }
@@ -350,7 +350,7 @@ async def lexical_timings(workload, repetitions):
             for phase in ("cold", "changed", "warm"):
                 if phase == "changed":
                     write_facts(root, workload)
-                title_for = _fact_titles(workload, phase)
+                title_for = fact_titles(workload, phase)
                 started = time.monotonic()
                 view = preflight.prepare_project(root, True)
                 prepared = time.monotonic()

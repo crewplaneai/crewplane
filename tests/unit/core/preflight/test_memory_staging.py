@@ -79,8 +79,8 @@ def test_captured_file_text_cache_is_shared_by_roles_but_not_by_calls(
     source = PreflightWorkflowSource.from_workflow(
         memory_workflow("Read {{file:request.txt}}.", "Review {{file:request.txt}}.")
     )
-    decode = Mock(wraps=preflight_memory._bounded_captured_text)
-    monkeypatch.setattr(preflight_memory, "_bounded_captured_text", decode)
+    decode = Mock(wraps=preflight_memory.bounded_captured_text)
+    monkeypatch.setattr(preflight_memory, "bounded_captured_text", decode)
 
     first = capture_preflight(source, config, runtime, options)
     assert [role.role for role in first.memory_roles] == ["executor", "reviewer"]
@@ -110,7 +110,7 @@ def test_unavailable_snapshot_keeps_empty_queries_in_role_order(
     inputs = Mock(
         side_effect=AssertionError("Unavailable memory must not capture inputs.")
     )
-    monkeypatch.setattr(preflight_memory, "_query_inputs", inputs)
+    monkeypatch.setattr(preflight_memory, "iter_node_render_token_occurrences", inputs)
 
     captured = capture_preflight(source, config, runtime, options)
 
@@ -126,7 +126,7 @@ def test_captured_file_hint_tuple_preserves_utf8_across_decoder_chunks():
     decoded = payload.decode("utf-8", errors="replace")
     tail = decoded[limit:]
 
-    captured = preflight_memory._bounded_captured_text(payload, None)
+    captured = preflight_memory.bounded_captured_text(payload, None)
 
     assert type(captured) is tuple
     assert captured == (
