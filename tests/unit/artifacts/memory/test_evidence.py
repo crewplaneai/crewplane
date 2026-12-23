@@ -29,7 +29,11 @@ from crewplane.core.config import MemorySettings
 from crewplane.core.execution_state import ResumeOrigin, ReviewCheckpointResumeSummary
 from crewplane.core.memory.lesson_rendering import render_candidate
 from crewplane.core.memory.markdown import MAX_MARKDOWN_LINES
-from crewplane.core.memory.models import PARTIAL_VERIFICATION, EvidenceReceipt
+from crewplane.core.memory.models import (
+    PARTIAL_VERIFICATION,
+    EvidenceReceipt,
+    digest_payload,
+)
 from crewplane.core.memory.packets import EvidencePacket
 from crewplane.core.preflight import PreflightWorkflowSource
 from crewplane.core.preflight.source import load_workflow_source_for_preflight
@@ -252,6 +256,19 @@ def test_five_outputs_retain_failed_check_and_recheck_in_order(tmp_path):
     ] * 2 + ["agent_output"] * 3
     assert len({e.evidence_id for e in packet.evidence}) == 7
     first, last = packet.evidence[2:4]
+    state = json.loads(
+        (parent.stages_dir / node_state_relative_path("build.node")).read_bytes()
+    )
+    identity = (
+        state["run_id"],
+        state["run_key_name"],
+        "build.node",
+        "alpha_executor_0",
+    )
+    check_key = (*identity, "executor", None, 1, "captured_check", first.source_sha256)
+    assert (
+        first.evidence_id == "e-" + digest_payload((*check_key, 1, first.excerpt))[:24]
+    )
     assert (
         first.source_sha256
         == last.source_sha256
@@ -439,6 +456,28 @@ def test_oversubscribed_history_prioritizes_final_review(tmp_path):
         e.round_num for e in packet.evidence
     )
     assert len(json_bytes(packet.model_dump(mode="json"))) <= 65536
+
+
+@requires_project_memory
+def test_latest_review_with_unknown_selection_precedes_correction(tmp_path):
+    parent = review_history(tmp_path)
+    captured = capture_evidence(parent.plan, parent.stages_dir, parent.results_dir)
+    correction, review = captured.evidence[-2:]
+    review = review.model_copy(update={"selected": None})
+    args = (parent.plan, "succeeded", captured.captured_at)
+    # Leave room for either receipt alone, including the larger correction.
+    required = pack_evidence(*args, (), (correction,), ())
+    free = PACKET_LIMIT_BYTES - len(json_bytes(required.model_dump(mode="json")))
+
+    packet = pack_evidence(
+        *args, ("x" * (free - 256),), (correction, review), ("Earlier omission.",)
+    )
+
+    assert packet.evidence == (review,)
+    assert packet.omissions == (
+        "Earlier omission.",
+        "build.node: selected executor agent_output: 1 omitted by packet byte bound.",
+    )
 
 
 @requires_project_memory
@@ -644,10 +683,100 @@ def test_truncated_executor_keeps_verified_findings_with_origin(
     assert supplement.source_sha256 == original.source_sha256
     findings = parent.results_dir / parent.plan.nodes[0].artifact_contract.findings_path
     assert str(findings) in " ".join(supplement.provenance)
+    state = json.loads(
+        (parent.stages_dir / node_state_relative_path("build.node")).read_bytes()
+    )
+    (item,) = state["memory_outputs"]
+    report_key = (
+        state["run_id"],
+        state["run_key_name"],
+        "build.node",
+        item["task_id"],
+        None,
+        1,
+        1,
+        "agent_output",
+        item["relative_path"],
+        item["sha256"],
+    )
+    assert original.evidence_id == "e-" + digest_payload(report_key)[:24]
+    findings_digest = hashlib.sha256(findings.read_bytes()).hexdigest()
+    supplement_key = (original.evidence_id, "findings", findings_digest)
+    assert supplement.evidence_id == "e-" + digest_payload(supplement_key)[:24]
     findings.write_bytes(b"altered")
     limited = capture_evidence(parent.plan, parent.stages_dir, parent.results_dir)
     assert [item.evidence_id for item in limited.evidence] == [original.evidence_id]
     assert limited.omissions
+
+
+@requires_project_memory
+def test_missing_findings_precede_history_omissions(tmp_path):
+    report = "Checked.<!-- findings -->done<!-- /findings -->"
+    parent = sequential_history(tmp_path, [report], findings=True)
+    node = parent.plan.nodes[0]
+    (parent.results_dir / node.artifact_contract.findings_path).unlink()
+    path = parent.stages_dir / node_state_relative_path(node.id)
+    state = json.loads(path.read_bytes())
+    state["omitted_memory_outputs"] = 1
+    atomic_write_json(path, state)
+
+    packet = capture_evidence(parent.plan, parent.stages_dir, parent.results_dir)
+
+    assert packet.evidence[0].excerpt == report
+    findings, history = packet.omissions
+    assert "findings unavailable" in findings
+    assert "1 invocation descriptors omitted" in history
+
+
+@requires_project_memory
+@pytest.mark.parametrize("duplicate", [False, True])
+def test_visible_findings_still_require_one_block_in_full_report(tmp_path, duplicate):
+    block = "<!-- findings -->done<!-- /findings -->"
+    report = block + "x" * 4096
+    parent = sequential_history(tmp_path, [report], findings=True)
+    if duplicate:
+        path = parent.stages_dir / node_state_relative_path("build.node")
+        state = json.loads(path.read_bytes())
+        (item,) = state["memory_outputs"]
+        changed = (report[: -len(block)] + block).encode()
+        (parent.stages_dir / item["relative_path"]).write_bytes(changed)
+        item["sha256"] = hashlib.sha256(changed).hexdigest()
+        atomic_write_json(path, state)
+
+    packet = capture_evidence(parent.plan, parent.stages_dir, parent.results_dir)
+
+    (retained,) = packet.evidence
+    assert retained.selected and retained.excerpt == report[:4096]
+    unavailable = "findings attribution unavailable" in " ".join(packet.omissions)
+    assert unavailable == duplicate
+
+
+@requires_project_memory
+def test_unmatched_findings_keep_report_after_grouped_history_omissions(tmp_path):
+    report = "x" * 4096 + "<!-- findings -->done<!-- /findings -->"
+    parent = sequential_history(tmp_path, [report] * 5, findings=True)
+    path = parent.stages_dir / node_state_relative_path("build.node")
+    state = json.loads(path.read_bytes())
+    *earlier, final = sorted(
+        state["memory_outputs"], key=lambda item: item["round_num"]
+    )
+    for item in earlier:
+        item["sha256"] = "0" * 64
+    changed = report.replace("done", "lost").encode()
+    (parent.stages_dir / final["relative_path"]).write_bytes(changed)
+    final["sha256"] = hashlib.sha256(changed).hexdigest()
+    atomic_write_json(path, state)
+
+    packet = capture_evidence(parent.plan, parent.stages_dir, parent.results_dir)
+
+    (retained,) = packet.evidence
+    assert retained.selected and retained.source_sha256 == final["sha256"]
+    task = final["task_id"]
+    assert packet.omissions == (
+        f"build.node: {task} audit None round 1, {task} audit None round 2, "
+        f"{task} audit None round 3 and 1 more: executor output unavailable or invalid (ValueError).",
+        f"build.node: {task} audit None round 5: findings attribution unavailable.",
+    )
 
 
 @requires_project_memory
@@ -818,7 +947,7 @@ def test_verified_sources_tamper_rejection_and_saved_packet_reuse(tmp_path: Path
         capture_evidence(parent.plan, parent.stages_dir, parent.results_dir)
 
 
-@pytest.mark.parametrize("corruption", ["expansion", "findings"])
+@pytest.mark.parametrize("corruption", ["expansion", "run-key", "findings"])
 @requires_project_memory
 def test_generated_evidence_isolates_invalid_retained_sources(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, corruption: str
@@ -877,8 +1006,11 @@ def test_generated_evidence_isolates_invalid_retained_sources(
     state = json.loads(state_path.read_bytes())
     assert state["expansion"] == node.expansion.model_dump(mode="json")
     expected_qualifications = packet.qualifications
-    if corruption == "expansion":
-        state["expansion"]["digest"] = "0" * 64
+    if corruption in {"expansion", "run-key"}:
+        if corruption == "expansion":
+            state["expansion"]["digest"] = "0" * 64
+        else:
+            state["run_key_name"] = "other"
         atomic_write_json(state_path, state)
         expected_receipts = packet.evidence[1:]
         expected_qualifications = tuple(
@@ -898,6 +1030,9 @@ def test_generated_evidence_isolates_invalid_retained_sources(
         receipt.model_dump(exclude={"captured_at"}) for receipt in packet.evidence
     ] == [receipt.model_dump(exclude={"captured_at"}) for receipt in expected_receipts]
     assert packet.qualifications == expected_qualifications
+    assert [node.node_id for node in packet.nodes] == [
+        receipt.node_id for receipt in expected_receipts
+    ]
     assert len(packet.omissions) == 1
     assert node_ids[0] in packet.omissions[0]
     assert expected_error in packet.omissions[0]
@@ -939,7 +1074,12 @@ def test_saved_packet_rejects_mismatched_plan_without_overwriting(
 
 @pytest.mark.parametrize(
     ("field", "value"),
-    [("run_id", "other"), ("workflow_signature", "0" * 64), ("status", "cancelled")],
+    [
+        ("run_id", "other"),
+        ("run_key_name", "other"),
+        ("workflow_signature", "0" * 64),
+        ("status", "cancelled"),
+    ],
 )
 @requires_project_memory
 def test_capture_rejects_ineligible_manifest_without_saving(
@@ -1123,6 +1263,8 @@ def test_complete_unit_packing_and_mandatory_context_overflow(tmp_path: Path):
     assert all(len(item.excerpt) == 4096 for item in packet.evidence)
     assert packet.omissions
     assert len(json_bytes(packet.model_dump(mode="json"))) <= PACKET_LIMIT_BYTES
+    with pytest.raises(ValueError, match="parent_outcome"):
+        pack_evidence(parent.plan, "cancelled", packet.captured_at, (), evidence, ())
     with pytest.raises(NoEligibleEvidence, match="Mandatory outcome"):
         pack_evidence(
             parent.plan,
@@ -1153,7 +1295,9 @@ def test_packing_reconsiders_smaller_evidence_after_omission_cost(tmp_path):
     free = PACKET_LIMIT_BYTES - len(json_bytes(single.model_dump(mode="json")))
     packet = pack_evidence(*args, ("x" * (free + 1),), (large, small), ())
     assert packet.evidence == (small,)
-    assert len(packet.omissions) == 1
+    assert packet.omissions == (
+        "node: selected executor agent_output: 1 omitted by packet byte bound.",
+    )
     assert len(json_bytes(packet.model_dump(mode="json"))) <= PACKET_LIMIT_BYTES
 
 

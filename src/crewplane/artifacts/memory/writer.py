@@ -42,28 +42,27 @@ from .snapshot import SourceChanged, SourceSnapshot, SourceUnavailable
 _STORAGE_FULL_ERRNOS = {errno.ENOSPC, getattr(errno, "EDQUOT", errno.ENOSPC)}
 
 
-def _start_publication(result_dir: Path, journal: WriteJournal) -> str | None:
+def _write_failure_reason(error: OSError | ValueError) -> str | None:
+    if isinstance(error, PermissionError):
+        return "permission_denied"
+    if isinstance(error, OSError) and error.errno in _STORAGE_FULL_ERRNOS:
+        return "storage_full"
+    return None
+
+
+def _write_plan(result_dir: Path, journal: WriteJournal) -> str | None:
     try:
         write_journal(result_dir, journal)
-    except PermissionError:
-        return "permission_denied"
     except OSError as error:
-        return (
-            "storage_full"
-            if error.errno in _STORAGE_FULL_ERRNOS
-            else "journal_write_failed"
-        )
+        return _write_failure_reason(error) or "journal_write_failed"
     return None
 
 
 def _report_write_error(
     inspected: LearningOutcome, operation: Operation, error: OSError | ValueError
 ) -> LearningOutcome:
-    if isinstance(error, PermissionError):
-        reason = "permission_denied"
-    elif isinstance(error, OSError) and error.errno in _STORAGE_FULL_ERRNOS:
-        reason = "storage_full"
-    else:
+    reason = _write_failure_reason(error)
+    if reason is None:
         return inspected
     return inspected.model_copy(
         update={
@@ -113,25 +112,23 @@ async def save_lessons(
             )
     except LearningDisabled:
         return finish_pending(outcome, "unsaved", "learning_disabled")
-    except CapacityExceeded:
-        reason = "capacity_limit"
-    except UnsafeAppend:
-        reason = "unsafe_markdown_append"
-    except TimeoutError:
-        reason = "lock_timeout"
-    except PermissionError:
-        reason = "permission_denied"
-    except (SourceUnavailable, FileNotFoundError):
-        reason = "source_changed"
     except (OSError, ValueError) as error:
-        reason = (
-            "storage_full"
-            if isinstance(error, OSError) and error.errno in _STORAGE_FULL_ERRNOS
-            else "publication_failed"
-        )
+        reason = _save_failure_reason(error)
     return finish_pending(
         report_unretired_losses(outcome, observed_losses), "unsaved", reason
     )
+
+
+def _save_failure_reason(error: OSError | ValueError) -> str:
+    if isinstance(error, CapacityExceeded):
+        return "capacity_limit"
+    if isinstance(error, UnsafeAppend):
+        return "unsafe_markdown_append"
+    if isinstance(error, TimeoutError):
+        return "lock_timeout"
+    if isinstance(error, (SourceUnavailable, FileNotFoundError)):
+        return "source_changed"
+    return _write_failure_reason(error) or "publication_failed"
 
 
 def _permission_failure(
@@ -211,12 +208,9 @@ def _publish_prepared(
             prepared = prepare_publication(session.snapshot, outcome, matching)
             outcome = prepared.outcome
             if prepared.operations:
-                journal = _publication_journal(session.snapshot, prepared)
-                if failure := _start_publication(result_dir, journal):
-                    outcome = finish_pending(outcome, "unsaved", failure)
-                else:
-                    publication = _Publication(session, journal, outcome)
-                    publication.publish(fd, prepared, result_dir)
+                outcome, publication = _begin_publication(session, prepared, result_dir)
+            if publication is not None:
+                publication.publish(fd, prepared, result_dir)
     except SourceUnavailable:
         if publication is None:
             outcome = finish_pending(outcome, "unsaved", "source_changed")
@@ -227,6 +221,16 @@ def _publish_prepared(
     if publication is not None:
         outcome = publication.result()
     return session.report(outcome)
+
+
+def _begin_publication(
+    session: PermissionSession, prepared: PreparedPublication, result_dir: Path
+) -> tuple[LearningOutcome, "_Publication | None"]:
+    outcome = prepared.outcome
+    journal = _publication_journal(session.snapshot, prepared)
+    if failure := _write_plan(result_dir, journal):
+        return finish_pending(outcome, "unsaved", failure), None
+    return outcome, _Publication(session, journal, outcome)
 
 
 @dataclass
@@ -250,15 +254,8 @@ class _Publication:
                 if p.proposal_id in operation.proposals
             )
             try:
-                grants = _grants(prepared, proposals)
-                self.revoke(proposals)
-                payload = prepared.payloads[operation.path]
-                publish_operation(
-                    fd,
-                    self.session.snapshot,
-                    operation,
-                    payload,
-                    partial(self.authorize, proposals),
+                payload, grants = self.write_operation(
+                    fd, prepared, operation, proposals
                 )
             except LearningDisabled:
                 self.outcome = finish_pending(
@@ -283,6 +280,25 @@ class _Publication:
             if not self.confirm(index, payload, grants, result_dir):
                 break
             index += 1
+
+    def write_operation(
+        self,
+        fd: int,
+        prepared: PreparedPublication,
+        operation: Operation,
+        proposals: tuple[Proposal, ...],
+    ) -> tuple[bytes, tuple[Permission, ...]]:
+        grants = _grants(prepared, proposals)
+        self.revoke(proposals)
+        payload = prepared.payloads[operation.path]
+        publish_operation(
+            fd,
+            self.session.snapshot,
+            operation,
+            payload,
+            partial(self.authorize, proposals),
+        )
+        return payload, grants
 
     def result(self) -> LearningOutcome:
         if self.interruption is not None:
@@ -351,6 +367,14 @@ class _Publication:
         )
         if index + 1 == len(self.journal.operations):
             return False
+        if not self.replan_remaining(index):
+            return False
+        if failure := _write_plan(result_dir, self.journal):
+            self.outcome = finish_pending(self.outcome, "unsaved", failure)
+            return False
+        return True
+
+    def replan_remaining(self, index: int) -> bool:
         try:
             matching = self.session.refresh()
             remaining = prepare_publication(
@@ -373,9 +397,6 @@ class _Publication:
                 "operations": self.journal.operations[:index] + remaining.operations
             }
         )
-        if failure := _start_publication(result_dir, self.journal):
-            self.outcome = finish_pending(self.outcome, "unsaved", failure)
-            return False
         return True
 
     def interrupted(self, index: int, error: OSError | ValueError) -> LearningOutcome:
@@ -418,6 +439,9 @@ class _Publication:
         self.revoked.difference_update(operation.proposals)
         observed[index] = operation.model_copy(update={"observed": True})
         self.journal = self.journal.model_copy(update={"operations": tuple(observed)})
+        return self.record_confirmation(result_dir, operation)
+
+    def record_confirmation(self, result_dir: Path, operation: Operation) -> bool:
         try:
             write_journal(result_dir, self.journal)
         except (OSError, ValueError):

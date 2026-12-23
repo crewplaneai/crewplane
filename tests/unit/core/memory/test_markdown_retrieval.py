@@ -43,6 +43,28 @@ def select(data, query, **limits):
     return select_lexical_sections(role, LexicalCorpus(sections).rank(request))
 
 
+def test_sections_wildcard_exports():
+    exports = {}
+    exec("from crewplane.core.memory.sections import *", {}, exports)
+
+    assert set(exports) == {
+        "LESSON_END",
+        "LESSON_START",
+        "MarkdownSection",
+        "PreparedMemory",
+        "SectionBudget",
+        "bullet_checks_complete",
+        "cache",
+        "digest_payload",
+        "has_forward_reference",
+        "has_inline_evidence",
+        "hashlib",
+        "inline_evidence_links",
+        "parse_markdown",
+        "section_markdown",
+    }
+
+
 @pytest.mark.parametrize("ending", ["\n", "\r\n", "\r"])
 @pytest.mark.parametrize("title", ["", "# Project memory\n\n"])
 def test_five_complete_bullets_have_exact_source_ranges(ending, title):
@@ -109,6 +131,24 @@ def test_headings_prose_quotes_and_fences_do_not_become_lessons():
     (section,) = section_markdown("ops.md", data.encode())
     assert section.markdown == "- Verify the lease before restarting."
     assert not select(data, "authToken").selected
+
+
+def test_sibling_heading_resets_nested_permission_context_but_keeps_parent():
+    parent = b"# Deployment\n\n"
+    nested = b"## Linux\n\n### Setup\n\n> > Read [guide].\n\n- Check the lease.\n\n"
+    sibling = b"## macOS\n\n- Verify the queue.\n\n"
+    data = parent + nested + sibling + b"[guide]: linux.md\n"
+
+    linux, mac = section_markdown("ops.md", data)
+    revised, unchanged = section_markdown(
+        "ops.md", data.replace(b"linux.md", b"new.md")
+    )
+    (direct,) = section_markdown("ops.md", parent + sibling)
+    (standalone,) = section_markdown("ops.md", sibling)
+
+    assert linux.context_digest != revised.context_digest
+    assert mac.context_digest == unchanged.context_digest == direct.context_digest
+    assert mac.context_digest != standalone.context_digest
 
 
 @pytest.mark.parametrize(

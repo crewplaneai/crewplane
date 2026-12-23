@@ -13,7 +13,9 @@ from crewplane.core.memory.learning import (
     LearningOutcome,
 )
 from crewplane.core.memory.lesson_comparison import LessonComparison
+from crewplane.core.memory.lesson_inline import inline_parts
 from crewplane.core.memory.lesson_matcher import LessonMatcher
+from crewplane.core.memory.markdown import parse_markdown
 from crewplane.core.memory.models import PARTIAL_VERIFICATION, digest_payload
 from crewplane.core.memory.packets import PacketContents
 from crewplane.core.memory.proposal_batch_classifier import classify_candidates
@@ -632,6 +634,83 @@ def test_matcher_preserves_significant_advice(left, right, same):
     sections = section_markdown("MEMORY.md", f"- {left}".encode())
     matcher = LessonMatcher(sections)
     assert bool(matcher.find_matching_advice("MEMORY.md", f"- {right}")) is same
+
+
+def test_inline_parts_resume_prose_after_adjacent_plain_and_complex_code():
+    tokens = parse_markdown(
+        "Run  <code>a  b</code><code>c<br>d</code> <br>  Then  finish."
+    )[1].children
+
+    assert inline_parts(tokens) == [
+        "Run ",
+        ("code_inline", "a  b", {}),
+        "",
+        ("html_inline", "<code>", {}),
+        "",
+        ("text", "c", {}),
+        "",
+        ("html_inline", "<br>", {}),
+        "",
+        ("text", "d", {}),
+        "",
+        ("html_inline", "</code>", {}),
+        "\nThen finish.",
+    ]
+
+
+def test_inline_parts_resolve_image_children_before_adjacent_html_links():
+    anchor = '<a href="a b" title="Guide">'
+    tokens = parse_markdown(f"![[doc](guide.md)](map.png){anchor}go</a>")[1].children
+    targets = []
+
+    def resolve(target):
+        targets.append(target)
+        return f"resolved/{target}"
+
+    assert inline_parts(tokens) == [
+        "",
+        ("image", "[doc](guide.md)", {"src": "map.png", "alt": ""}),
+        "",
+        ("html_inline", anchor, {}),
+        "go",
+        ("html_inline", "</a>", {}),
+        "",
+    ]
+    label = [
+        "",
+        ("link_open", "", {"href": "resolved/guide.md"}),
+        "doc",
+        ("link_close", "", {}),
+        "",
+    ]
+    assert inline_parts(tokens, resolve) == [
+        "",
+        ("image", label, {"src": "resolved/map.png", "alt": ""}),
+        "",
+        ("link_open", "", {"href": "resolved/a%20b", "title": "Guide"}),
+        "go",
+        ("link_close", "", {}),
+        "",
+    ]
+    assert targets == ["map.png", "guide.md", "a%20b"]
+    assert tokens[0].children[0].attrs["href"] == "resolved/guide.md"
+    assert tokens[1].attrs == {}
+
+
+def test_inline_parts_keep_resolved_image_when_child_resolution_fails():
+    tokens = parse_markdown("![[doc](guide.md)](map.png)")[1].children
+    image = tokens[0]
+
+    def resolve(target):
+        if target == "guide.md":
+            raise ValueError(target)
+        return f"resolved/{target}"
+
+    with pytest.raises(ValueError, match="guide.md"):
+        inline_parts(tokens, resolve)
+
+    assert image.attrs["src"] == "resolved/map.png"
+    assert image.children[0].attrs["href"] == "guide.md"
 
 
 @pytest.mark.parametrize(

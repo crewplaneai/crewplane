@@ -13,7 +13,7 @@ from rich.console import Console
 
 from crewplane.artifacts.memory import publication_io
 from crewplane.artifacts.memory.lesson_publication import prepare_publication
-from crewplane.artifacts.memory.lesson_update import authorize_updates
+from crewplane.artifacts.memory.lesson_update import authorize_updates, replace_sections
 from crewplane.artifacts.memory.permissions import PermissionObservation, Permissions
 from crewplane.artifacts.memory.publication_journal import read_journal
 from crewplane.artifacts.memory.reports import (
@@ -171,6 +171,30 @@ def test_publication_skips_append_screen_without_pending_additions(
     else:
         assert publication.outcome == outcome
         assert not publication.operations
+
+
+@pytest.mark.parametrize("reverse", [False, True])
+def test_publication_prefers_first_proposal_when_only_one_fits(
+    tmp_path, monkeypatch, reverse
+):
+    root = initialize_memory(tmp_path)
+    baseline = capture_snapshot(tmp_path)
+    _, _, outcome = retained_run(tmp_path, baseline)
+    first = outcome.proposals[0].model_copy(update={"markdown": "- Verify backups."})
+    second = first.model_copy(
+        update={"proposal_id": "e" * 64, "markdown": "- Review release logs."}
+    )
+    if reverse:
+        first, second = second, first
+    monkeypatch.setattr(publication_io, "SOURCE_LIMIT", len(root.read_bytes()) + 30)
+
+    prepared = prepare_publication(
+        baseline, outcome.model_copy(update={"proposals": (first, second)})
+    )
+
+    assert prepared.outcome.proposals == (first, second.unsaved("capacity_limit"))
+    assert prepared.operations[0].proposals == (first.proposal_id,)
+    assert tuple(prepared.results) == (first.proposal_id,)
 
 
 @pytest.mark.parametrize(
@@ -2515,6 +2539,195 @@ def test_filing_without_move_retires_a_lesson_deleted_after_save(
     blocked = asyncio.run(save_lessons(restored, pending, results))
     assert blocked.proposals[0].disposition == "unsaved"
     assert topic.read_bytes() == original
+
+
+def cancel_filing_from_worker(loop, task):
+    from threading import Event
+
+    # A fast worker can finish before the event loop delivers a queued cancellation.
+    requested = Event()
+    loop.call_soon_threadsafe(task.cancel)
+    loop.call_soon_threadsafe(requested.set)
+    assert requested.wait(10)
+
+
+@pytest.mark.race
+@pytest.mark.parametrize("state", ["intact", "missing", "restored", "cancel_again"])
+def test_cancelled_filing_preflight_retires_only_observed_losses(
+    tmp_path, monkeypatch, state
+):
+    from crewplane.artifacts.memory import organizer
+
+    rule = "- Run smoke tests."
+    root, topic = save_release_rule(tmp_path, rule)
+    original = topic.read_bytes()
+    destination = root.with_name("checks.md")
+    destination.write_bytes(b"# Checks\n")
+    results, saved = save_topic(tmp_path, "checks", "Checks", "Inspect the logs.")
+    before = root.read_bytes()
+    journal = read_journal(results)
+    if state != "intact":
+        topic.unlink()
+
+    async def scenario():
+        loop = asyncio.get_running_loop()
+        check = organizer._check_append
+
+        def cancel_after_observation(*args):
+            if state == "restored":
+                topic.write_bytes(original)
+            cancel_filing_from_worker(loop, task)
+            return check(*args)
+
+        if state == "cancel_again":
+            from contextlib import asynccontextmanager
+
+            from crewplane.artifacts.memory import organizer_cancellation
+
+            @asynccontextmanager
+            async def cancel_waiting_for_lock(snapshot):
+                waiting = asyncio.Event()
+                loop.call_soon(task.cancel)
+                loop.call_soon(waiting.set)
+                await asyncio.wait_for(waiting.wait(), 10)
+                async with publication_io.writer_lock(snapshot) as fd:
+                    yield fd
+
+            monkeypatch.setattr(
+                organizer_cancellation, "writer_lock", cancel_waiting_for_lock
+            )
+        monkeypatch.setattr(organizer, "_check_append", cancel_after_observation)
+        task = asyncio.create_task(organizer.organize_lessons(tmp_path, results, saved))
+        with pytest.raises(asyncio.CancelledError):
+            await asyncio.wait_for(task, 10)
+
+    asyncio.run(scenario())
+
+    assert read_journal(results) == journal
+    assert root.read_bytes() == before
+    assert destination.read_bytes() == b"# Checks\n"
+    if state != "intact":
+        assert_restored_topic_blocked(tmp_path, topic, original, rule)
+    expected = {root.name, topic.name} if state == "intact" else {root.name}
+    current = current_permissions(capture_snapshot(tmp_path))
+    assert {p.path for p in current.values()} == expected
+
+
+@pytest.mark.race
+@pytest.mark.parametrize(
+    "state, deny_final, fail_unlock",
+    [
+        ("initial_denied", False, False),
+        ("worker_error", False, False),
+        ("missing", True, False),
+        ("worker_error", True, False),
+        ("restored", False, False),
+        ("restored", True, False),
+        ("missing", False, True),
+        ("initial_denied", False, True),
+        ("restored", True, True),
+    ],
+)
+def test_cancelled_filing_preflight_preserves_failures(
+    tmp_path, monkeypatch, state, deny_final, fail_unlock
+):
+    from contextlib import asynccontextmanager
+
+    from crewplane.artifacts.memory import (
+        organizer,
+        organizer_cancellation,
+        permissions,
+    )
+    from crewplane.artifacts.memory.permission_session import RetirementFailed
+    from crewplane.artifacts.memory.snapshot import SourceChanged
+
+    root, topic = save_checks_topic(tmp_path, "- Verify the lease.")
+    results, saved = asyncio.run(save_initial(tmp_path, "- Keep logs.", key="logs"))
+    journal = read_journal(results)
+    original = topic.read_bytes()
+    before = root.read_bytes()
+    topic.unlink()
+    edited = b"# Edited by hand\n"
+    write = permissions.guarded_write_bytes
+    worker_error = OSError("Preflight verification failed.")
+    unlock_error = OSError("Writer lock release failed.")
+
+    @asynccontextmanager
+    async def failing_release(snapshot):
+        async with publication_io.writer_lock(snapshot) as fd:
+            try:
+                yield fd
+            finally:
+                raise unlock_error
+
+    if fail_unlock:
+        monkeypatch.setattr(organizer_cancellation, "writer_lock", failing_release)
+
+    def edit_after_retirement(*args):
+        if state == "initial_denied":
+            raise PermissionError
+        if root.read_bytes() == edited:
+            if deny_final:
+                raise PermissionError
+            return write(*args)
+        write(*args)
+        root.write_bytes(edited)
+
+    async def scenario():
+        loop = asyncio.get_running_loop()
+        check = organizer._check_append
+
+        def cancel_after_observation(*args):
+            if state == "restored":
+                topic.write_bytes(original)
+            cancel_filing_from_worker(loop, task)
+            if state == "worker_error":
+                raise worker_error
+            return check(*args)
+
+        monkeypatch.setattr(organizer, "_check_append", cancel_after_observation)
+        task = asyncio.create_task(organizer.organize_lessons(tmp_path, results, saved))
+        with pytest.raises(asyncio.CancelledError) as cancelled:
+            await asyncio.wait_for(task, 10)
+        return cancelled.value.__cause__
+
+    monkeypatch.setattr(permissions, "guarded_write_bytes", edit_after_retirement)
+    cause = asyncio.run(scenario())
+
+    assert read_journal(results) == journal
+    remaining = Permissions.read(capture_snapshot(tmp_path)).entries
+    if state == "initial_denied":
+        assert root.read_bytes() == before
+        assert {p.path for p in remaining} == {root.name, topic.name}
+    else:
+        assert root.read_bytes() == edited
+        assert [p.path for p in remaining] == ([root.name] if deny_final else [])
+
+    expected = {
+        "initial_denied": [RetirementFailed],
+        "worker_error": [OSError],
+        "missing": [],
+        "restored": [SourceChanged],
+    }[state]
+    if deny_final:
+        expected.append(RetirementFailed)
+    if fail_unlock:
+        expected.append(OSError)
+
+    if len(expected) == 1:
+        failures = (cause,)
+    else:
+        assert isinstance(cause, ExceptionGroup)
+        failures = cause.exceptions
+    assert [type(error) for error in failures] == expected
+    if fail_unlock:
+        assert failures[-1] is unlock_error
+    if state == "initial_denied":
+        assert isinstance(failures[0].__cause__, PermissionError)
+    elif state == "restored":
+        assert topic.read_bytes() == original
+    elif state == "worker_error":
+        assert failures[0] is worker_error
 
 
 @pytest.mark.race
@@ -5350,29 +5563,75 @@ def test_prepared_replacement_never_appends_after_target_change(tmp_path, mutati
     asyncio.run(scenario())
 
 
-@pytest.mark.parametrize("ending", ["\n", "\r\n", "\r"])
-@pytest.mark.parametrize("prefix", ["# Project memory\n\n", "\ufeff"])
-def test_bullet_replacement_keeps_other_bytes_and_line_endings(ending, prefix):
-    from crewplane.artifacts.memory.lesson_update import replace_sections
+def bullet_update(target, markdown):
     from crewplane.core.memory.learning import Proposal
 
-    body = "- Check twice.\n  On staging only.\n\n- Keep this.\n"
-    original = (prefix + body).replace("\n", ending).encode()
-    target, _ = section_markdown("rules.md", original)
-    p = Proposal(
-        proposal_id="a" * 64,
+    return Proposal(
+        proposal_id=target.identity,
         title="Replacement receipt title",
-        markdown="- Check three times.\n  On staging only.",
+        markdown=markdown,
         qualifications=(),
         evidence=(),
         intended_path="rules.md",
         operation="update",
         target=SectionRevision.capture(target),
     )
-    result, _ = replace_sections(
-        "rules.md", original, section_markdown("rules.md", original), {0: p}
-    )
+
+
+@pytest.mark.parametrize("ending", ["\n", "\r\n", "\r"])
+@pytest.mark.parametrize("prefix", ["# Project memory\n\n", "\ufeff"])
+def test_bullet_replacement_keeps_other_bytes_and_line_endings(ending, prefix):
+    body = "- Check twice.\n  On staging only.\n\n- Keep this.\n"
+    original = (prefix + body).replace("\n", ending).encode()
+    before = section_markdown("rules.md", original)
+    update = bullet_update(before[0], "- Check three times.\n  On staging only.")
+    result, _ = replace_sections("rules.md", original, before, {0: update})
     assert result == original.replace(b"Check twice.", b"Check three times.")
+
+
+def test_adjacent_bullet_replacements_keep_local_endings_and_unterminated_eof():
+    original = b"- Check once.\r\n- Save logs.\n  Keep for a week."
+    before = section_markdown("rules.md", original)
+    changes = {
+        0: bullet_update(before[0], "- Check twice.\n  On staging only."),
+        1: bullet_update(before[1], "- Archive logs."),
+    }
+
+    result, after = replace_sections("rules.md", original, before, changes)
+
+    assert result == b"- Check twice.\r\n  On staging only.\r\n- Archive logs."
+    assert after == section_markdown("rules.md", result)
+
+
+def test_bullet_replacement_rejects_overlapping_baseline_spans():
+    original = b"- Check once.\n"
+    (target,) = section_markdown("rules.md", original)
+    changes = {
+        0: bullet_update(target, "- Check twice."),
+        1: bullet_update(target, "- Check once."),
+    }
+
+    with pytest.raises(
+        ValueError, match="The exact replacement spans must be disjoint"
+    ):
+        replace_sections("rules.md", original, (target, target), changes)
+
+
+@pytest.mark.parametrize(
+    ("original", "error"),
+    [
+        (b"- Edited.\n", "The exact replacement spans must be disjoint."),
+        (b"- Check once.\n", "Replacement would change section boundaries."),
+    ],
+)
+def test_bullet_replacement_checks_baseline_before_reparsing(original, error):
+    before = section_markdown("rules.md", b"- Check once.\n")
+    update = bullet_update(before[0], "- Check twice.\n- Save logs.")
+
+    with pytest.raises(ValueError) as caught:
+        replace_sections("rules.md", original, before, {0: update})
+
+    assert str(caught.value) == error
 
 
 @pytest.mark.parametrize(

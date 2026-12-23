@@ -1,17 +1,18 @@
 """Coordinate extraction, durable fallback, guarded saving and final reporting per pass."""
 
-import uuid
-from collections.abc import Callable
-from contextlib import AsyncExitStack
-from functools import partial
-from pathlib import Path
+from __future__ import annotations
 
-from rich.console import Console
+import uuid
+from contextlib import AsyncExitStack
+from dataclasses import dataclass
+from functools import partial
+from typing import TYPE_CHECKING, Literal, cast
 
 from crewplane.artifacts.memory.evidence import NoEligibleEvidence, capture_evidence
 from crewplane.artifacts.memory.io import complete_memory_io
 from crewplane.artifacts.memory.lesson_publication import prepare_publication
 from crewplane.artifacts.memory.lesson_update import authorize_updates
+from crewplane.artifacts.memory.organizer import organize_lessons
 from crewplane.artifacts.memory.permission_session import report_unretired_losses
 from crewplane.artifacts.memory.permissions import (
     PermissionChanged,
@@ -19,41 +20,48 @@ from crewplane.artifacts.memory.permissions import (
 )
 from crewplane.artifacts.memory.publication_locations import verify_report_locations
 from crewplane.artifacts.memory.publication_recovery import finish_pending
-from crewplane.artifacts.memory.receipts import ExtractionAttempt, extraction_attempt
+from crewplane.artifacts.memory.receipts import extraction_attempt
 from crewplane.artifacts.memory.reports import (
     RECEIPT,
     bind_attempt,
     bind_summary_path,
     summary_locator,
 )
-from crewplane.artifacts.memory.snapshot import SourceSnapshot, SourceUnavailable
+from crewplane.artifacts.memory.snapshot import SourceUnavailable
 from crewplane.artifacts.memory.writer import save_lessons
-from crewplane.cli.run.completion import CompletedRun
-from crewplane.core.config import Config, load_config, resolve_memory_extractor
+from crewplane.core.config import load_config, resolve_memory_extractor
 from crewplane.core.memory.learning import (
     LearningIdentity,
     LearningOutcome,
 )
 from crewplane.core.memory.lexical import LexicalCorpus
-from crewplane.core.memory.packets import EvidencePacket
 from crewplane.core.memory.project import MEMORY_ROOT
 from crewplane.core.memory.proposal_batch_classifier import classify_candidates
 from crewplane.core.memory.query import QueryContribution, build_query
-from crewplane.core.memory.sections import MarkdownSection
 
-from .extraction import ExtractionResult, execute_extraction
-from .learning_rendering import render_body
-from .learning_report import (
-    emit,
-    emit_provider_diagnostic,
-    finalize_delivery,
-    prepare_delivery,
-)
+from .extraction import execute_extraction
+from .learning_failure import FailureCode, deliver_failure, failed_extraction
+from .learning_report import emit, finalize_delivery, prepare_delivery
 from .learning_revalidation import (
     fresh_snapshot,
     needs_revalidation,
     reconcile_changed_sources,
 )
+
+if TYPE_CHECKING:
+    from collections.abc import Callable
+    from pathlib import Path
+
+    from rich.console import Console
+
+    from crewplane.artifacts.memory.receipts import ExtractionAttempt
+    from crewplane.artifacts.memory.snapshot import SourceSnapshot
+    from crewplane.cli.run.completion import CompletedRun
+    from crewplane.core.config import Config
+    from crewplane.core.memory.packets import EvidencePacket
+    from crewplane.core.memory.sections import MarkdownSection
+
+    from .extraction import CandidateClassifier, ExtractionResult
 
 _RELEVANT_LESSON_CHAR_LIMIT = 8000
 _TOPIC_CATALOG_CHAR_LIMIT = 4096
@@ -62,6 +70,7 @@ _TOPIC_CATALOG_CHAR_LIMIT = 4096
 def baseline_context(
     sections: tuple[MarkdownSection, ...], packet: EvidencePacket
 ) -> tuple[str, frozenset[str]]:
+    """Return bounded topic and lesson context and the IDs of sections supplied in full."""
     query = build_query(
         tuple(
             QueryContribution(kind="literal", source=e.evidence_id, text=e.excerpt)
@@ -72,6 +81,7 @@ def baseline_context(
     lookup = {s.identity: s for s in sections}
     relevant = []
     supplied = set()
+    separator = "\n\n"
     remaining = _RELEVANT_LESSON_CHAR_LIMIT
     for key in ranks:
         section = lookup[key]
@@ -81,7 +91,7 @@ def baseline_context(
         if len(text) <= remaining:
             relevant.append(text)
             supplied.add(key)
-            remaining -= len(text) + 2
+            remaining -= len(text) + len(separator)
     catalog = "\n".join(dict.fromkeys(s.path for s in sections))[
         :_TOPIC_CATALOG_CHAR_LIMIT
     ]
@@ -89,45 +99,58 @@ def baseline_context(
         "Topic catalog\n"
         + catalog
         + "\n\nRelevant current lessons\n"
-        + "\n\n".join(relevant)
+        + separator.join(relevant)
     )
     return context, frozenset(supplied)
 
 
-async def _extract(
+async def _eligible_evidence(
     config: Config,
     parent: CompletedRun,
     outcome: LearningOutcome,
-    attempt: ExtractionAttempt,
     learning_enabled: Callable[[], bool] | None,
-    console: Console,
-) -> tuple[LearningOutcome, PermissionObservation | None]:
+) -> EvidencePacket | LearningOutcome:
     plan, stages, results = parent.plan, parent.stages_dir, parent.results_dir
     assert plan is not None and stages is not None and results is not None
-    if parent.learning_blocker:
+    if blocker := parent.learning_blocker:
         return outcome.model_copy(
             update={
                 "extraction_reason_code": "lifecycle_prerequisite",
-                "extraction_reason": parent.learning_blocker,
+                "extraction_reason": blocker,
             }
-        ), None
+        )
     if not config.settings.memory.learn:
-        return _disabled_extraction(outcome), None
+        return _skipped_extraction(outcome, "learning_disabled")
     if not plan.default_memory_extractor:
-        return outcome, None
+        return outcome
     if learning_enabled is not None and not await complete_memory_io(learning_enabled):
-        return _disabled_extraction(outcome), None
+        return _skipped_extraction(outcome, "learning_disabled")
     try:
-        packet = await complete_memory_io(
+        return await complete_memory_io(
             partial(capture_evidence, plan, stages, results)
         )
     except NoEligibleEvidence:
-        return outcome.model_copy(
-            update={
-                "extraction_reason_code": "no_eligible_evidence",
-                "extraction_reason": "because the run had no eligible evidence",
-            }
-        ), None
+        return _skipped_extraction(outcome, "no_eligible_evidence")
+
+
+@dataclass(frozen=True)
+class _PreparedExtraction:
+    outcome: LearningOutcome
+    observation: PermissionObservation
+    extractor: str
+    classify: CandidateClassifier
+    context: str
+
+
+async def _prepare_extraction(
+    config: Config,
+    parent: CompletedRun,
+    outcome: LearningOutcome,
+    packet: EvidencePacket,
+    learning_enabled: Callable[[], bool] | None,
+) -> _PreparedExtraction | LearningOutcome:
+    plan = parent.plan
+    assert plan is not None
     try:
         observation = await complete_memory_io(
             partial(PermissionObservation.capture, parent.project_root)
@@ -136,21 +159,16 @@ async def _extract(
         target = parent.project_root / MEMORY_ROOT / baseline.root_path
         sections = baseline.lesson_matcher.sections
     except (OSError, ValueError):
-        return outcome.model_copy(
-            update={
-                "extraction_reason_code": "baseline_unavailable",
-                "extraction_reason": "because the learning baseline was unavailable",
-            }
-        ), None
+        return _skipped_extraction(outcome, "baseline_unavailable")
     try:
         extractor = resolve_memory_extractor(config, plan.default_memory_extractor)
     except ValueError:
-        return _failed_extraction(outcome, "missing_extractor"), None
+        return failed_extraction(outcome, "missing_extractor")
     if observation.matching is None:
         outcome = outcome.model_copy(update={"permission_issue": "unavailable"})
     context, supplied = baseline_context(sections, packet)
     if learning_enabled is not None and not await complete_memory_io(learning_enabled):
-        return _disabled_extraction(outcome), None
+        return _skipped_extraction(outcome, "learning_disabled")
     classify = partial(
         classify_candidates,
         packet=packet,
@@ -160,27 +178,56 @@ async def _extract(
         resolve_alias=baseline.link_target_uri,
         supplied_section_ids=supplied,
     )
-    result = await execute_extraction(
-        config, parent, packet, attempt, extractor, classify, context
+    return _PreparedExtraction(outcome, observation, extractor, classify, context)
+
+
+async def _extract(
+    config: Config,
+    parent: CompletedRun,
+    outcome: LearningOutcome,
+    attempt: ExtractionAttempt,
+    learning_enabled: Callable[[], bool] | None,
+) -> tuple[LearningOutcome, PermissionObservation | None, str | None]:
+    packet = await _eligible_evidence(config, parent, outcome, learning_enabled)
+    if isinstance(packet, LearningOutcome):
+        return packet, None, None
+    prepared = await _prepare_extraction(
+        config, parent, outcome, packet, learning_enabled
     )
-    classified = _interpret_extraction_result(result, outcome, results, baseline)
+    if isinstance(prepared, LearningOutcome):
+        return prepared, None, None
+
+    result = await execute_extraction(
+        config,
+        parent,
+        packet,
+        attempt,
+        prepared.extractor,
+        prepared.classify,
+        prepared.context,
+    )
+    observation = prepared.observation
+    assert parent.results_dir is not None
+    classified = _interpret_extraction_result(
+        result, prepared.outcome, parent.results_dir, observation.snapshot
+    )
     if classified.extraction_status == "failed":
-        emit_provider_diagnostic(console, result.provider_diagnostic)
-        return classified, None
+        return classified, None, result.provider_diagnostic
     classified = classified.model_copy(update={"evidence_omissions": packet.omissions})
-    return authorize_updates(classified, observation.matching or {}), observation
+    authorized = authorize_updates(classified, observation.matching or {})
+    return authorized, observation, None
 
 
 def _interpret_extraction_result(
     result: ExtractionResult,
     outcome: LearningOutcome,
-    results: Path,
+    results_dir: Path,
     baseline: SourceSnapshot,
 ) -> LearningOutcome:
     """Attach extraction provenance and the validated proposals to the outcome."""
     child_artifact = result.child_summary
     if child_artifact is None and result.child_key:
-        child_artifact = results.parent / result.child_key
+        child_artifact = results_dir.parent / result.child_key
     outcome = outcome.model_copy(
         update={
             "baseline_id": baseline.snapshot_id,
@@ -188,7 +235,9 @@ def _interpret_extraction_result(
         }
     )
     if result.proposals is None:
-        return _failed_extraction(outcome, result.reason, result.exit_code)
+        return failed_extraction(
+            outcome, cast(FailureCode, result.reason), result.exit_code
+        )
     return outcome.model_copy(
         update={
             "extraction_status": "succeeded",
@@ -199,37 +248,61 @@ def _interpret_extraction_result(
     )
 
 
-def _failed_extraction(
-    outcome: LearningOutcome, reason: str, exit_code: int | None = None
+def _skipped_extraction(
+    outcome: LearningOutcome,
+    code: Literal["learning_disabled", "no_eligible_evidence", "baseline_unavailable"],
 ) -> LearningOutcome:
-    details = {
-        "attempt_unavailable": "The learning attempt could not be locked or recorded",
-        "evidence_or_artifact_unavailable": "A required retained artifact could not be verified",
-        "missing_extractor": "The selected extractor is unavailable",
-        "invalid_output": "The candidate document, size, or evidence reference is invalid",
-        "extractor_timeout": "The extractor timed out",
-        "provider_failure": (
-            f"Exit code {exit_code}"
-            if exit_code is not None
-            else "The extractor provider failed"
-        ),
+    reasons = {
+        "learning_disabled": "because memory learning is disabled",
+        "no_eligible_evidence": "because the run had no eligible evidence",
+        "baseline_unavailable": "because the learning baseline was unavailable",
     }
     return outcome.model_copy(
-        update={
-            "extraction_status": "failed",
-            "extraction_reason_code": reason,
-            "extraction_reason": details[reason],
-        }
+        update={"extraction_reason_code": code, "extraction_reason": reasons[code]}
     )
 
 
-def _disabled_extraction(outcome: LearningOutcome) -> LearningOutcome:
-    return outcome.model_copy(
-        update={
-            "extraction_reason_code": "learning_disabled",
-            "extraction_reason": "because memory learning is disabled",
-        }
+async def _prepare_attempt(
+    parent: CompletedRun, console: Console
+) -> tuple[LearningOutcome, str] | None:
+    if parent.kind == "dedupe":
+        return None
+    plan, stages, results = parent.plan, parent.stages_dir, parent.results_dir
+    if plan is None or stages is None or results is None:
+        reason = parent.learning_blocker or "the parent has no retained artifacts"
+        await complete_memory_io(partial(emit, console, f"Learning skipped: {reason}."))
+        return None
+    identity = LearningIdentity(
+        run_id=plan.run_id,
+        artifact_key=plan.run_key_name,
+        workflow_signature=plan.workflow_signature,
+        attempt_id=uuid.uuid4().hex,
     )
+    summary = parent.summary_path or stages / "logs/summary.md"
+    try:
+        locator = summary_locator(stages, summary)
+    except (ValueError, OSError) as error:
+        message = f"Learning skipped because its run summary is unavailable: {error}"
+        await complete_memory_io(partial(emit, console, message))
+        return None
+    outcome = LearningOutcome(
+        identity=identity,
+        summary_path=str(summary.absolute()),
+        receipt_path=str((results / RECEIPT).absolute()),
+        extraction_status="skipped",
+        extraction_reason_code="no_participating_node",
+        extraction_reason="because the run had no participating node",
+    )
+    return outcome, locator
+
+
+async def _begin_attempt(
+    stack: AsyncExitStack, stages: Path, identity: LearningIdentity, locator: str
+) -> ExtractionAttempt:
+    attempt = await stack.enter_async_context(extraction_attempt(stages))
+    await complete_memory_io(partial(bind_attempt, stages, identity))
+    await complete_memory_io(partial(bind_summary_path, stages, locator))
+    return attempt
 
 
 async def learn_from_run(
@@ -244,67 +317,39 @@ async def learn_from_run(
         The learning outcome, or None if no attempt could be made.
         Failed extraction is reported to the console without publishing a report.
     """
-    if parent.kind == "dedupe":
+    prepared = await _prepare_attempt(parent, console)
+    if prepared is None:
         return None
-    plan, stages, results = parent.plan, parent.stages_dir, parent.results_dir
-    if plan is None or stages is None or results is None:
-        emit(
-            console,
-            f"Learning skipped: {parent.learning_blocker or 'the parent has no retained artifacts'}.",
-        )
-        return None
-    identity = LearningIdentity(
-        run_id=plan.run_id,
-        artifact_key=plan.run_key_name,
-        workflow_signature=plan.workflow_signature,
-        attempt_id=uuid.uuid4().hex,
-    )
-    summary = parent.summary_path or stages / "logs/summary.md"
-    try:
-        locator = summary_locator(stages, summary)
-    except (ValueError, OSError) as error:
-        emit(
-            console, f"Learning skipped because its run summary is unavailable: {error}"
-        )
-        return None
-    outcome = LearningOutcome(
-        identity=identity,
-        summary_path=str(summary.absolute()),
-        receipt_path=str((results / RECEIPT).absolute()),
-        extraction_status="skipped",
-        extraction_reason_code="no_participating_node",
-        extraction_reason="because the run had no participating node",
-    )
+    initial, locator = prepared
+    stages, results = parent.stages_dir, parent.results_dir
+    assert stages is not None and results is not None
     learning_enabled = (
         partial(_learning_enabled, config_path) if config_path is not None else None
     )
     async with AsyncExitStack() as stack:
         observation = None
+        diagnostic = None
         try:
-            attempt = await stack.enter_async_context(extraction_attempt(stages))
-            await complete_memory_io(partial(bind_attempt, stages, identity))
-            await complete_memory_io(partial(bind_summary_path, stages, locator))
+            attempt = await _begin_attempt(stack, stages, initial.identity, locator)
         except (FileExistsError, TimeoutError):
-            emit(
-                console,
-                f"A learning attempt already exists. Reopen it with crewplane memory report --run {identity.artifact_key}.",
+            message = (
+                "A learning attempt already exists. Reopen it with "
+                f"crewplane memory report --run {initial.identity.artifact_key}."
             )
+            await complete_memory_io(partial(emit, console, message))
             return None
         except (OSError, ValueError):
-            outcome = _failed_extraction(outcome, "attempt_unavailable")
+            outcome = failed_extraction(initial, "attempt_unavailable")
         else:
             try:
-                outcome, observation = await _extract(
-                    config, parent, outcome, attempt, learning_enabled, console
+                outcome, observation, diagnostic = await _extract(
+                    config, parent, initial, attempt, learning_enabled
                 )
             except (ValueError, OSError):
-                outcome = _failed_extraction(
-                    outcome, "evidence_or_artifact_unavailable"
-                )
+                outcome = failed_extraction(initial, "evidence_or_artifact_unavailable")
         if outcome.extraction_status == "failed":
-            delivered = emit(console, render_body(outcome))
-            return outcome.model_copy(
-                update={"terminal_delivery": "emitted" if delivered else "failed"}
+            return await complete_memory_io(
+                partial(deliver_failure, console, initial, outcome, diagnostic)
             )
         return await publish_learning_outcome(
             parent.project_root,
@@ -320,6 +365,47 @@ async def learn_from_run(
         )
 
 
+async def _prepare_proposals(
+    baseline: SourceSnapshot, outcome: LearningOutcome, observed_losses: frozenset[str]
+) -> tuple[LearningOutcome, frozenset[str]]:
+    try:
+        prepared = await complete_memory_io(
+            partial(prepare_publication, baseline, outcome)
+        )
+        observed_losses |= prepared.lost_issuance_ids
+        outcome = prepared.outcome
+    except PermissionChanged:
+        outcome = finish_pending(
+            outcome.model_copy(update={"permission_issue": "unavailable"}),
+            "unsaved",
+            "permissions_unavailable",
+        )
+    except SourceUnavailable:
+        outcome = finish_pending(outcome, "unsaved", "source_changed")
+    except (OSError, ValueError):
+        outcome = finish_pending(outcome, "unsaved", "publication_preparation_failed")
+    return outcome, observed_losses
+
+
+async def _revalidate_unsaved(
+    baseline: SourceSnapshot,
+    outcome: LearningOutcome,
+    learning_enabled: Callable[[], bool] | None,
+) -> LearningOutcome:
+    if not any(needs_revalidation(p) for p in outcome.proposals):
+        return outcome
+    try:
+        fresh = await fresh_snapshot(baseline, learning_enabled)
+        if fresh.snapshot_id == baseline.snapshot_id:
+            return outcome
+        return await complete_memory_io(
+            partial(reconcile_changed_sources, baseline, fresh, outcome)
+        )
+    except (OSError, ValueError):
+        # Keep the writer's outcome, including proposals it could not save.
+        return outcome
+
+
 async def publish_learning_outcome(
     project_root: Path,
     stages: Path,
@@ -332,24 +418,9 @@ async def publish_learning_outcome(
 ) -> LearningOutcome:
     """Prepare, apply, and finalize proposals while the caller holds the attempt lock."""
     if baseline is not None:
-        try:
-            prepared = await complete_memory_io(
-                partial(prepare_publication, baseline, outcome)
-            )
-            observed_losses |= prepared.lost_issuance_ids
-            outcome = prepared.outcome
-        except PermissionChanged:
-            outcome = finish_pending(
-                outcome.model_copy(update={"permission_issue": "unavailable"}),
-                "unsaved",
-                "permissions_unavailable",
-            )
-        except SourceUnavailable:
-            outcome = finish_pending(outcome, "unsaved", "source_changed")
-        except (OSError, ValueError):
-            outcome = finish_pending(
-                outcome, "unsaved", "publication_preparation_failed"
-            )
+        outcome, observed_losses = await _prepare_proposals(
+            baseline, outcome, observed_losses
+        )
     outcome = await complete_memory_io(
         partial(prepare_delivery, stages, results, outcome, console)
     )
@@ -361,23 +432,12 @@ async def publish_learning_outcome(
         outcome = await save_lessons(
             baseline, outcome, results, learning_enabled, observed_losses
         )
-        if any(needs_revalidation(p) for p in outcome.proposals):
-            try:
-                fresh = await fresh_snapshot(baseline, learning_enabled)
-                if fresh.snapshot_id != baseline.snapshot_id:
-                    outcome = await complete_memory_io(
-                        partial(reconcile_changed_sources, baseline, fresh, outcome)
-                    )
-            except (OSError, ValueError):
-                # The prepared report already identifies these proposals as unsaved.
-                pass
+        outcome = await _revalidate_unsaved(baseline, outcome, learning_enabled)
     if (
         outcome.permission_issue is None
         and not outcome.permission_retirement_failed
         and any(p.disposition == "saved" for p in outcome.proposals)
     ):
-        from crewplane.artifacts.memory.organizer import organize_lessons
-
         outcome = await organize_lessons(
             project_root, results, outcome, learning_enabled
         )

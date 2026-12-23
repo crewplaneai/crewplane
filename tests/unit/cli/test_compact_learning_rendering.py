@@ -1,10 +1,13 @@
 """Compact reports preserve advice, recovery text and each lesson's link context."""
 
+from pathlib import Path
+
 import pytest
 
 from crewplane.cli.memory.learning_report import render_learning
 from crewplane.core.memory.learning import LearningIdentity, LearningOutcome, Proposal
 from crewplane.core.memory.lesson_comparison import LessonComparison, SectionRevision
+from crewplane.core.memory.models import PARTIAL_VERIFICATION
 from crewplane.core.memory.sections import section_markdown
 from tests.helpers.memory import memory_bullet
 
@@ -43,8 +46,6 @@ def proposal(index=1, **fields):
 def test_shared_save_warns_once_outside_guidance_and_leaves_other_saves_alone(
     for_summary,
 ):
-    from crewplane.core.memory.models import PARTIAL_VERIFICATION
-
     primary = proposal(1, disposition="saved", actual_paths=("moved.md",)).model_copy(
         update={"qualifications": (PARTIAL_VERIFICATION,)}
     )
@@ -65,7 +66,6 @@ def test_shared_save_warns_once_outside_guidance_and_leaves_other_saves_alone(
 @pytest.mark.parametrize("for_summary", [True, False])
 def test_formatted_existing_matches_warn_once(for_summary):
     from crewplane.core.memory.lesson_matcher import LessonMatcher
-    from crewplane.core.memory.models import PARTIAL_VERIFICATION
     from crewplane.core.memory.proposal_batch_classifier import ProposalBatchClassifier
 
     sections = section_markdown("rules.md", b"- Keep the fallback.\n")
@@ -90,7 +90,6 @@ def test_formatted_existing_matches_warn_once(for_summary):
 @pytest.mark.parametrize("for_summary", [True, False])
 def test_exact_and_paraphrased_matches_warn_once(for_summary):
     from crewplane.core.memory.lesson_matcher import LessonMatcher
-    from crewplane.core.memory.models import PARTIAL_VERIFICATION
     from crewplane.core.memory.proposal_batch_classifier import ProposalBatchClassifier
 
     sections = section_markdown("rules.md", b"- Keep the fallback.\n- Keep backups.\n")
@@ -117,8 +116,6 @@ def test_exact_and_paraphrased_matches_warn_once(for_summary):
 
 
 def test_repeated_equivalent_advice_warns_once_for_the_current_rule():
-    from crewplane.core.memory.models import PARTIAL_VERIFICATION
-
     duplicates = [
         proposal(
             i,
@@ -234,12 +231,51 @@ def test_unknown_count_is_not_a_successful_zero(status):
     assert "Learning completed. No new lessons." in render_learning(outcome())
 
 
+def test_only_summary_escapes_diagnostics():
+    failed = outcome(
+        child_artifact="extract.md",
+        reevaluation_failure="check <rule>",
+        reevaluation_artifact="check.md",
+    ).model_copy(
+        update={"extraction_status": "failed", "extraction_reason": "missing <input>"}
+    )
+
+    terminal = render_learning(failed)
+    summary = render_learning(failed, for_summary=True)
+
+    assert (
+        "Learning failed. missing <input>.\nExtractor artifact: extract.md" in terminal
+    )
+    assert (
+        "Reevaluation failed. check <rule>\n\nReevaluation artifact: check.md"
+        in terminal
+    )
+    assert "Learning failed. missing &lt;input&gt;." in summary
+    assert "Reevaluation failed. check &lt;rule&gt;" in summary
+
+
 def test_repeat_of_an_unsaved_lesson_is_not_reported_as_already_present():
     first = proposal(disposition="unsaved", reason="conflicting_current_memory")
     repeat = proposal(2, disposition="duplicate", duplicate_of=first.proposal_id)
     text = render_learning(outcome(first, repeat))
-    assert "1 unsaved, 1 repeated proposal" in text
+    assert "1 unsaved, 1 repeated proposal." in text
     assert "already present" not in text
+
+
+def test_repeated_proposals_are_counted_separately_from_unconfirmed_duplicates():
+    first = proposal(disposition="unsaved", reason="conflicting_current_memory")
+    repeats = [
+        proposal(index, disposition="duplicate", duplicate_of=first.proposal_id)
+        for index in (2, 3)
+    ]
+    unconfirmed = proposal(4, disposition="duplicate")
+
+    report = render_learning(outcome(first, *repeats, unconfirmed))
+
+    assert (
+        "4 proposals. 1 unsaved, 1 duplicate location unconfirmed, 2 repeated proposals."
+        in report
+    )
 
 
 def test_mixed_operations_partition_proposals_without_double_counting():
@@ -333,3 +369,92 @@ def test_saved_report_preserves_literal_wrapper_markers_in_advice(for_summary, m
     assert f"Saved in {p.actual_paths[0]}\n\n{body}" in report
     assert "### Added" not in report
     assert report.count(marker) == 2
+
+
+def test_replacement_recovery_shows_each_original_once_outside_copy_conflicts():
+    target = SectionRevision.capture(
+        section_markdown("topic1/rules.md", b"- Keep the original.\n")[0]
+    )
+    other = SectionRevision.capture(
+        section_markdown("other.md", b"- Keep the other copy.\n")[0]
+    )
+    blocked = proposal(
+        disposition="unsaved",
+        operation="update",
+        target=target,
+        conflicting_sections=(other,),
+    )
+    first = blocked.model_copy(
+        update={"proposal_id": "2" * 64, "conflicting_sections": ()}
+    )
+    repeat = first.model_copy(update={"proposal_id": "3" * 64})
+
+    report = render_learning(outcome(blocked, first, repeat))
+
+    expected_path = Path("/project/.crewplane/memory/other.md")
+    assert f"Current guidance in {expected_path} (line 1)" in report
+    assert report.count(target.markdown) == 1
+    assert report.index(other.markdown) < report.index(target.markdown)
+    assert report.index(target.markdown) < report.index("Original bullet shown above")
+
+
+def test_later_save_owns_shared_warning_after_recovery():
+    shared = {
+        "qualifications": (PARTIAL_VERIFICATION,),
+        "verification_group_id": "a" * 64,
+    }
+    unsaved = proposal(disposition="unsaved").model_copy(update=shared)
+    saved = proposal(2, disposition="saved", actual_paths=("rules.md",)).model_copy(
+        update=shared
+    )
+
+    report = render_learning(outcome(unsaved, saved))
+
+    assert report.count(PARTIAL_VERIFICATION) == 1
+    assert report.endswith(
+        f"Saved in rules.md\n\n{saved.markdown}\n\n{PARTIAL_VERIFICATION}"
+    )
+
+
+def test_delivery_notices_follow_permission_and_publication_order():
+    result = outcome(
+        permission_issue="interrupted",
+        permission_retirement_failed=True,
+        delivery_errors=(
+            "summary delivery metadata",
+            "receipt delivery metadata",
+            "receipt finalization",
+        ),
+        terminal_delivery="failed",
+        summary_delivery="finalized",
+        receipt_delivery="prepared",
+    )
+
+    report = render_learning(result)
+
+    assert (
+        report.index("Publication was interrupted")
+        < report.index("could not retire old permissions during recovery")
+        < report.index("The learning receipt could not be finalized")
+    )
+    assert report.endswith(
+        f"Learning receipt delivery metadata could not be updated at {result.receipt_path}.\n\n"
+        f"Learning summary delivery metadata could not be updated at {result.summary_path}.\n\n"
+        "Terminal delivery failed.\n\n"
+        f"The final report is saved at {result.summary_path}.\n\n"
+        f"Summary: {result.summary_path}\n\nReceipt: {result.receipt_path}"
+    )
+
+
+def test_skipped_learning_preserves_dot_directory_in_reason():
+    skipped = outcome().model_copy(
+        update={
+            "extraction_status": "skipped",
+            "extraction_reason_code": "unavailable",
+            "extraction_reason": "because .crewplane is unavailable.",
+        }
+    )
+
+    assert render_learning(skipped).endswith(
+        "Learning skipped because .crewplane is unavailable."
+    )

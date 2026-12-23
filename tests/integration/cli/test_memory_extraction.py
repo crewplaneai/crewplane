@@ -2,6 +2,7 @@ import asyncio
 import json
 import sys
 from dataclasses import replace
+from threading import Event, get_ident
 from unittest.mock import AsyncMock, Mock
 
 import pytest
@@ -9,6 +10,7 @@ from typer.testing import CliRunner
 
 from crewplane.adapters.invokers.cli_invoker.capabilities import CAPABILITIES
 from crewplane.adapters.invokers.mock_invoker.invoker import MockAgentInvoker
+from crewplane.artifacts.memory import snapshot
 from crewplane.artifacts.memory.receipts import read_extraction
 from crewplane.artifacts.memory.reports import read_outcome
 from crewplane.cli.app import app
@@ -275,6 +277,220 @@ def test_terminal_failure_escapes_provider_controls(
 
     assert expected in console.file.getvalue()
     assert not (parent.results_dir / "memory-learning.json").exists()
+
+
+def test_classification_resolves_topic_alias_off_loop(tmp_path, monkeypatch):
+    config, parent, packet, fixtures, console = setup_parent(tmp_path)
+    topic = tmp_path / ".crewplane/memory/reads.md"
+    topic.write_bytes(b"# Reads\n\n- Check access first.\n")
+    write_extraction(fixtures, packet, body="Keep [protected reads](READS.md) safe.")
+    identity = snapshot.link_identity
+    lookups = []
+
+    def record_lookup(project, path):
+        if path == "READS.md":
+            lookups.append(get_ident())
+        return identity(project, path)
+
+    monkeypatch.setattr(snapshot, "link_identity", record_lookup)
+    outcome = asyncio.run(learn_from_run(config, parent, console))
+
+    assert lookups
+    assert get_ident() not in lookups
+    assert outcome.extraction_status == "succeeded"
+    assert read_extraction(parent.stages_dir).validation_status == "succeeded"
+    assert read_outcome(parent.results_dir) == outcome
+
+
+@pytest.mark.race
+@pytest.mark.parametrize("validation_status", ["succeeded", "failed"])
+def test_cancellation_during_classification_records_validation(
+    tmp_path, monkeypatch, validation_status
+):
+    config, parent, packet, fixtures, console = setup_parent(tmp_path)
+    write_extraction(fixtures, packet)
+    started, release = Event(), Event()
+
+    def classify(document, **kwargs):
+        started.set()
+        assert release.wait(10)
+        if validation_status == "failed":
+            raise ValueError("Invalid evidence reference")
+        return classify_candidates(document, **kwargs)
+
+    monkeypatch.setattr(learning, "classify_candidates", classify)
+
+    async def cancel_during_classification():
+        task = asyncio.create_task(learn_from_run(config, parent, console))
+        try:
+            assert await asyncio.to_thread(started.wait, 10)
+            task.cancel()
+            with pytest.raises(TimeoutError):
+                async with learning.extraction_attempt(parent.stages_dir):
+                    pytest.fail("Attempt lock released during classification")
+        finally:
+            release.set()
+            with pytest.raises(asyncio.CancelledError):
+                await task
+        async with learning.extraction_attempt(parent.stages_dir) as owner:
+            assert owner.active
+
+    asyncio.run(cancel_during_classification())
+    receipt = read_extraction(parent.stages_dir)
+    assert receipt.provider_status == "succeeded"
+    assert receipt.validation_status == validation_status
+    assert read_outcome(parent.results_dir) is None
+
+
+def test_baseline_context_counts_separator_between_complete_lessons(
+    tmp_path, monkeypatch
+):
+    _, _, packet, _, _ = setup_parent(tmp_path)
+    sections = tuple(
+        section_markdown(path, b"- Preserve protected reads.\n")[0]
+        for path in ("a.md", "b.md")
+    )
+    lessons = [
+        f"Section ID: {s.identity}\nPath: {s.path}\n{s.content}" for s in sections
+    ]
+    limit = len("\n\n".join(lessons))
+    monkeypatch.setattr(learning, "_RELEVANT_LESSON_CHAR_LIMIT", limit)
+    context, supplied = learning.baseline_context(sections, packet)
+    assert supplied == {s.identity for s in sections}
+    assert context.endswith("\n\n".join(lessons))
+
+    monkeypatch.setattr(learning, "_RELEVANT_LESSON_CHAR_LIMIT", limit - 1)
+    context, supplied = learning.baseline_context(sections, packet)
+    assert supplied == {sections[0].identity}
+    assert context.endswith(lessons[0])
+
+
+@pytest.mark.parametrize("fail_status", [False, True])
+def test_failed_extraction_delivers_diagnostic_before_status(
+    tmp_path, monkeypatch, fail_status
+):
+    config, parent, _, _, console = setup_parent(tmp_path)
+    monkeypatch.setattr(console.file, "isatty", Mock(return_value=True))
+    monkeypatch.setattr(
+        MockAgentInvoker, "invoke", AsyncMock(side_effect=RuntimeError("Unavailable"))
+    )
+    messages = []
+    loop_thread = get_ident()
+
+    def write(message):
+        assert get_ident() != loop_thread
+        messages.append(message)
+        if fail_status and "Learning failed" in message:
+            raise BrokenPipeError
+        return len(message)
+
+    monkeypatch.setattr(console.file, "write", write)
+    outcome = asyncio.run(learn_from_run(config, parent, console))
+
+    diagnostic, status = messages
+    assert "Provider output: Unavailable" in diagnostic
+    assert "Learning failed" in status
+    assert outcome.terminal_delivery == ("failed" if fail_status else "emitted")
+    assert read_outcome(parent.results_dir) is None
+
+
+def test_terminal_probe_failure_preserves_extraction_error_boundary(
+    tmp_path, monkeypatch
+):
+    config, parent, _, _, console = setup_parent(tmp_path)
+    monkeypatch.setattr(console.file, "isatty", Mock(side_effect=OSError))
+    monkeypatch.setattr(
+        MockAgentInvoker, "invoke", AsyncMock(side_effect=RuntimeError("Unavailable"))
+    )
+
+    outcome = asyncio.run(learn_from_run(config, parent, console))
+
+    assert outcome.extraction_reason_code == "evidence_or_artifact_unavailable"
+    assert outcome.child_artifact is None
+    assert outcome.baseline_id is None
+    assert outcome.terminal_delivery == "emitted"
+    assert console.file.getvalue().count("Learning failed") == 1
+    assert read_outcome(parent.results_dir) is None
+
+
+@pytest.mark.race
+@pytest.mark.parametrize("provider_failure", [False, True])
+def test_cancellation_drains_failure_output_before_unlocking(
+    tmp_path, monkeypatch, provider_failure
+):
+    config, parent, _, _, console = setup_parent(tmp_path)
+    if provider_failure:
+        monkeypatch.setattr(console.file, "isatty", Mock(return_value=True))
+        monkeypatch.setattr(
+            MockAgentInvoker,
+            "invoke",
+            AsyncMock(side_effect=RuntimeError("Unavailable")),
+        )
+    else:
+        monkeypatch.setattr(learning, "baseline_context", Mock(side_effect=ValueError))
+    flushing, release = Event(), Event()
+    loop_thread = get_ident()
+
+    def flush():
+        flushing.set()
+        assert get_ident() != loop_thread
+        assert release.wait(10)
+
+    monkeypatch.setattr(console.file, "flush", flush)
+
+    async def cancel_during_flush():
+        task = asyncio.create_task(learn_from_run(config, parent, console))
+        try:
+            assert await asyncio.to_thread(flushing.wait, 10)
+            if provider_failure:
+                assert "Provider output: Unavailable" in console.file.getvalue()
+                assert "Learning failed" not in console.file.getvalue()
+            task.cancel()
+            await asyncio.sleep(0)
+            with pytest.raises(TimeoutError):
+                async with learning.extraction_attempt(parent.stages_dir):
+                    pytest.fail("Attempt lock released before flush finished")
+        finally:
+            release.set()
+            with pytest.raises(asyncio.CancelledError):
+                await task
+        async with learning.extraction_attempt(parent.stages_dir) as owner:
+            assert owner.active
+
+    asyncio.run(cancel_during_flush())
+    output = console.file.getvalue()
+    assert output.count("Learning failed") == 1
+    if provider_failure:
+        assert output.index("Provider output: Unavailable") < output.index(
+            "Learning failed"
+        )
+    assert read_outcome(parent.results_dir) is None
+
+
+@pytest.mark.race
+def test_failed_revalidation_keeps_the_unsaved_outcome(tmp_path, monkeypatch):
+    config, parent, packet, fixtures, console = setup_parent(tmp_path)
+    write_extraction(fixtures, packet)
+    root = tmp_path / ".crewplane/memory/MEMORY.md"
+    edited = root.read_bytes() + b"\n- Keep the editor's changes.\n"
+    prepare = learning.prepare_delivery
+
+    def edit_after_preparation(*args):
+        prepared = prepare(*args)
+        assert prepared.proposals[0].disposition == "pending"
+        root.write_bytes(edited)
+        return prepared
+
+    refresh = AsyncMock(side_effect=OSError)
+    monkeypatch.setattr(learning, "prepare_delivery", edit_after_preparation)
+    monkeypatch.setattr(learning, "fresh_snapshot", refresh)
+    outcome = asyncio.run(learn_from_run(config, parent, console))
+
+    refresh.assert_awaited_once()
+    (proposal,) = outcome.proposals
+    assert (proposal.disposition, proposal.reason) == ("unsaved", "source_changed")
+    assert read_outcome(parent.results_dir) == outcome
+    assert root.read_bytes() == edited
 
 
 @pytest.mark.parametrize("progress", ["", "Starting runtime.\nLoading..."])
