@@ -437,3 +437,198 @@ def test_relocated_history_keeps_original_paths_and_does_not_reverify(
     assert expected_link in result.output
     assert filesystem_snapshot(moved) == before
     assert not project.exists()
+
+
+@pytest.mark.parametrize("state", ["complete", "empty", "wrong_manifest"])
+def test_history_without_a_readable_receipt_checks_the_attempt_before_display(
+    tmp_path, state
+):
+    import json
+
+    from crewplane.architecture.contracts.run_summary import LEARNING_END
+
+    config, parent, packet, fixtures, console = setup_parent(tmp_path)
+    write_extraction(fixtures, packet)
+    asyncio.run(learning.learn_from_run(config, parent, console))
+    record = exact_run(parent.state_dir, parent.plan.run_key_name)
+    (parent.results_dir / "memory-learning.json").write_bytes(b"{")
+    prefix, marker, _ = parent.summary_path.read_text().partition(
+        "<!-- report format 2 -->\n"
+    )
+    body = "  Historical headline  \n\n  Details  \n" if state == "complete" else " \n"
+    parent.summary_path.write_bytes((prefix + marker + body + LEARNING_END).encode())
+    output = Console(file=StringIO())
+    if state == "wrong_manifest":
+        attempt = parent.stages_dir / "manifests/memory/learning-attempt.json"
+        data = json.loads(attempt.read_bytes())
+        data["run_id"] = "different-run"
+        attempt.write_bytes(json.dumps(data).encode())
+
+    if state == "complete":
+        assert asyncio.run(historical_report(tmp_path, record, output)) is None
+    else:
+        error = "original run manifest" if state == "wrong_manifest" else "incomplete"
+        with pytest.raises(ValueError, match=error):
+            asyncio.run(historical_report(tmp_path, record, output))
+
+    warning = "The original learning receipt could not be read.\n"
+    text = output.file.getvalue()
+    assert "current memory files were not checked.\n" + warning in text
+    if state == "complete":
+        assert text.endswith(
+            warning
+            + f"Original summary: {parent.summary_path}\n"
+            + "Summary is the only surviving learning copy.\n"
+            + f"## Project memory\n\n{body}\n"
+        )
+    else:
+        assert text.endswith(warning)
+
+
+@pytest.mark.parametrize("summary_only", [False, True])
+def test_history_reads_files_and_writes_to_the_supplied_console_off_the_event_loop(
+    tmp_path, monkeypatch, summary_only
+):
+    from threading import get_ident
+
+    from crewplane.architecture import safe_file_operations
+
+    config, parent, packet, fixtures, console = setup_parent(tmp_path)
+    write_extraction(fixtures, packet)
+    asyncio.run(learning.learn_from_run(config, parent, console))
+    if summary_only:
+        (parent.results_dir / "memory-learning.json").unlink()
+    record = exact_run(parent.state_dir, parent.plan.run_key_name)
+    loop_thread = get_ident()
+    operations = safe_file_operations.safe_file_operations
+    emit = history.emit
+
+    def worker_file_operations():
+        assert get_ident() != loop_thread, "file access blocked the event loop"
+        return operations()
+
+    def emit_off_loop(target, message):
+        assert target is output
+        assert get_ident() != loop_thread
+        return emit(target, message)
+
+    monkeypatch.setattr(
+        safe_file_operations, "safe_file_operations", worker_file_operations
+    )
+    monkeypatch.setattr(history, "emit", emit_off_loop)
+    output = Console(file=StringIO())
+    asyncio.run(historical_report(tmp_path, record, output))
+    assert "Keep protected project reads." in output.file.getvalue()
+
+
+def _pause_receipt_read(monkeypatch):
+    reading, release = Event(), Event()
+
+    def pause_read(results):
+        reading.set()
+        assert release.wait(10)
+        return read_outcome(results)
+
+    monkeypatch.setattr(history, "read_outcome", pause_read)
+    return reading, release
+
+
+@pytest.mark.race
+def test_history_cancellation_during_receipt_read_keeps_only_the_header(
+    tmp_path, monkeypatch
+):
+    _, parent, _, _, _ = setup_parent(tmp_path)
+    record = exact_run(parent.state_dir, parent.plan.run_key_name)
+    output = Console(file=StringIO())
+    reading, release = _pause_receipt_read(monkeypatch)
+
+    async def cancel_reader():
+        reader = asyncio.create_task(historical_report(tmp_path, record, output))
+        try:
+            assert await asyncio.to_thread(reading.wait, 10)
+            reader.cancel()
+            with pytest.raises(asyncio.CancelledError):
+                await asyncio.wait_for(reader, 10)
+        finally:
+            release.set()
+
+    asyncio.run(cancel_reader())
+    assert output.file.getvalue().endswith("current memory files were not checked.\n")
+
+
+@pytest.mark.race
+@pytest.mark.parametrize("cancel_waiter", [False, True])
+@pytest.mark.parametrize("separate_consoles", [False, True])
+def test_history_keeps_shared_stream_reports_together(
+    tmp_path, monkeypatch, cancel_waiter, separate_consoles
+):
+    class UnhashableStream(StringIO):
+        __hash__ = None
+
+    _, parent, _, _, _ = setup_parent(tmp_path)
+    record = exact_run(parent.state_dir, parent.plan.run_key_name)
+    stream = UnhashableStream()
+    output = Console(file=stream)
+    following = Console(file=stream) if separate_consoles else output
+    reading, release = _pause_receipt_read(monkeypatch)
+
+    async def interleave():
+        async with asyncio.timeout(10), asyncio.TaskGroup() as group:
+            group.create_task(historical_report(tmp_path, record, output))
+            try:
+                assert await asyncio.to_thread(reading.wait, 10)
+                if cancel_waiter:
+                    waiting = group.create_task(
+                        historical_report(tmp_path, record, following)
+                    )
+                    await asyncio.sleep(0)
+                    waiting.cancel()
+                    with pytest.raises(asyncio.CancelledError):
+                        await waiting
+                group.create_task(historical_report(tmp_path, record, following))
+                await asyncio.sleep(0)
+            finally:
+                release.set()
+
+    asyncio.run(interleave())
+    report = (
+        f"Historical learning report for {record.run_dir.name}. No new learning was run.\n"
+        "Recorded locations belong to the original run; current memory files were not checked.\n"
+        "No learning report is retained for this run.\n"
+    )
+    assert stream.getvalue() == report * 2
+
+
+@pytest.mark.race
+def test_history_waits_for_blocked_flush_before_releasing_console(tmp_path):
+    from threading import get_ident
+
+    _, parent, _, _, _ = setup_parent(tmp_path)
+    record = exact_run(parent.state_dir, parent.plan.run_key_name)
+    loop_thread = get_ident()
+    flushing, release = Event(), Event()
+
+    class SlowStream(StringIO):
+        def flush(self):
+            flushing.set()
+            assert get_ident() != loop_thread, "flush blocked the event loop"
+            assert release.wait(10)
+            super().flush()
+
+    output = Console(file=SlowStream())
+
+    async def cancel_during_flush():
+        reader = asyncio.create_task(historical_report(tmp_path, record, output))
+        try:
+            assert await asyncio.to_thread(flushing.wait, 10)
+            reader.cancel()
+            await asyncio.sleep(0)
+            assert not reader.done()
+        finally:
+            release.set()
+            with pytest.raises(asyncio.CancelledError):
+                await reader
+
+    asyncio.run(cancel_during_flush())
+    assert output.file.getvalue().endswith("No new learning was run.\n")
+    assert not output.file.closed

@@ -2,7 +2,7 @@ import asyncio
 import shutil
 from dataclasses import replace
 from threading import Event
-from unittest.mock import Mock
+from unittest.mock import Mock, call
 
 import pytest
 
@@ -41,6 +41,40 @@ def test_rewriting_relative_links_preserves_the_commonmark_title():
     )
 
     assert rewritten == 'See [runbook](../checks/log.txt "Queue\noperations").\n'
+
+
+def test_rewrite_checks_relative_targets_in_order_and_rechecks_references():
+    original = (
+        "[root](/root#%FF) [external](https://example.org/#%FF) "
+        "[local](old.md?view=full#step%2B1) [guide][ref]\n\n"
+        "[ref]: guide.md#intro\n"
+    )
+    find_moved = Mock(side_effect=[None, "new topic.md", None])
+
+    rewritten = rewrite_links(original, "MEMORY.md", "MEMORY.md", find_moved)
+
+    assert rewritten == original.replace("old.md", "new%20topic.md")
+    assert find_moved.call_args_list == [
+        call("guide.md", "intro"),
+        call("old.md", "step+1"),
+        call("guide.md", "intro"),
+    ]
+
+
+@pytest.mark.parametrize(
+    ("text", "error"),
+    [
+        ("[ref]: guide.md#%FF\n", "A reference link destination"),
+        ('<span style="background:url(guide.md#%FF)">Guide</span>', "An inline CSS"),
+    ],
+)
+def test_relocation_rejects_unsafe_targets_before_fragment_lookup(text, error):
+    find_moved = Mock()
+
+    with pytest.raises(ValueError, match=error):
+        rewrite_links(text, "MEMORY.md", "topics/new.md", find_moved)
+
+    find_moved.assert_not_called()
 
 
 def inventory_for(snapshot):
@@ -317,6 +351,92 @@ def setup_move(root, include_duplicate=False, source_transform=None, current_bod
     saved = asyncio.run(writer.save_lessons(snapshot, pending, results))
     assert saved.proposals[0].disposition == "saved"
     return path, guide, inbound, results, saved, pending
+
+
+@pytest.mark.parametrize("can_reconcile", [True, False])
+def test_preflight_capture_failure_keeps_only_verified_locations(
+    tmp_path, monkeypatch, can_reconcile
+):
+    path, guide, _, results, saved, _ = setup_move(tmp_path)
+    before = path.read_bytes(), guide.read_bytes()
+    monkeypatch.setattr(
+        organizer.PermissionObservation, "capture", Mock(side_effect=OSError)
+    )
+    if not can_reconcile:
+        monkeypatch.setattr(organizer, "reconcile_append", Mock(side_effect=ValueError))
+
+    report = asyncio.run(organizer.organize_lessons(tmp_path, results, saved))
+
+    assert report.organization_status == "deferred"
+    proposal = report.proposals[0]
+    assert proposal.disposition == "saved"
+    assert proposal.actual_paths == ((str(path),) if can_reconcile else ())
+    assert proposal.last_confirmed_paths == (str(path),)
+    assert (path.read_bytes(), guide.read_bytes()) == before
+
+
+@pytest.mark.parametrize("edited", [False, True])
+def test_organization_parses_and_verifies_locations_off_the_event_loop(
+    tmp_path, monkeypatch, edited
+):
+    from threading import get_ident
+
+    from crewplane.artifacts.memory import snapshot
+
+    path, _, _, results, saved, _ = setup_move(tmp_path)
+    if edited:
+        path.write_bytes(
+            path.read_bytes().replace(saved.proposals[0].markdown.encode(), b"")
+        )
+    observation = organizer.PermissionObservation(capture_snapshot(tmp_path))
+    monkeypatch.setattr(
+        organizer.PermissionObservation, "capture", Mock(return_value=observation)
+    )
+    loop_thread = get_ident()
+    parse = snapshot.section_markdown
+    verify = organizer.PublicationLocations.verify_outcome
+
+    def parse_in_worker(*args):
+        assert get_ident() != loop_thread
+        return parse(*args)
+
+    def verify_in_worker(locations, outcome):
+        assert get_ident() != loop_thread
+        return verify(locations, outcome)
+
+    if not edited:
+        monkeypatch.setattr(snapshot, "section_markdown", parse_in_worker)
+    monkeypatch.setattr(
+        organizer.PublicationLocations, "verify_outcome", verify_in_worker
+    )
+    report = asyncio.run(organizer.organize_lessons(tmp_path, results, saved))
+
+    assert report.organization_status == ("deferred" if edited else "succeeded")
+
+
+@pytest.mark.parametrize("replacement", ["", "- Unrelated change.\n"])
+def test_filing_rejects_unrelated_changes_even_without_a_grant(
+    tmp_path, monkeypatch, replacement
+):
+    from crewplane.artifacts.memory import organizer_plan
+
+    path, guide, inbound, results, saved, _ = setup_move(tmp_path)
+    before = path.read_bytes(), guide.read_bytes(), inbound.read_bytes()
+    journal = read_journal(results)
+
+    def corrupt_repair(text, source, destination, find_moved):
+        if source == inbound.name:
+            return replacement
+        return rewrite_links(text, source, destination, find_moved)
+
+    monkeypatch.setattr(organizer_plan, "rewrite_links", corrupt_repair)
+    report = asyncio.run(organizer.organize_lessons(tmp_path, results, saved))
+
+    assert report.organization_status == "failed"
+    assert report.permission_issue is None
+    assert report.proposals[0].actual_paths == (str(path),)
+    assert read_journal(results) == journal
+    assert (path.read_bytes(), guide.read_bytes(), inbound.read_bytes()) == before
 
 
 @pytest.mark.parametrize("stage", ["copy", "links", "remove"])
@@ -821,13 +941,20 @@ def test_sole_exception_moves_with_its_complete_instruction(tmp_path):
     assert "Never retry without an idempotency key." in lecture.content
 
 
-@pytest.mark.parametrize("attribute", ['ID="queue-cleanup"', "name=queue-cleanup"])
-def test_destination_explicit_anchor_defers_move(tmp_path, attribute):
+@pytest.mark.parametrize(
+    "html",
+    [
+        '<a ID="queue-cleanup"></a>',
+        "<a name=queue-cleanup></a>",
+        "<script>example</script> <span id=queue-cleanup></span>",
+    ],
+)
+def test_destination_explicit_anchor_defers_move(tmp_path, html):
     path, guide, inbound, results, saved, _ = setup_move(
         tmp_path,
         current_body="Keep cleanup safe.\n\n### Queue cleanup\n\nCheck the lease.",
     )
-    guide.write_text(guide.read_text() + f"\nExisting <a {attribute}></a> target.\n")
+    guide.write_text(guide.read_text() + f"\nExisting {html} target.\n")
     inbound.write_text("See [cleanup](MEMORY.md#queue-cleanup).\n")
     before = {file: file.read_bytes() for file in (path, guide, inbound)}
 

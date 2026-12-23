@@ -219,6 +219,9 @@ def test_reconciliation_requires_the_full_advice(
 @pytest.mark.parametrize("operation", ["add", "update"])
 @pytest.mark.parametrize("old_copy", [False, True])
 def test_outcome_after_concurrent_markdown_edit(tmp_path, operation, old_copy):
+    from unittest.mock import patch
+
+    from crewplane.artifacts.memory.permissions import Permissions
     from crewplane.artifacts.memory.snapshot import capture_snapshot
     from crewplane.core.memory.lesson_comparison import SectionRevision
     from tests.helpers.memory import learning_outcome
@@ -246,17 +249,102 @@ def test_outcome_after_concurrent_markdown_edit(tmp_path, operation, old_copy):
         else b"- Use **two** checks.\n"
     )
     path.write_bytes(edited)
-    result = learning_revalidation.reconcile_changed_sources(
-        baseline,
-        capture_snapshot(tmp_path),
-        outcome.model_copy(update={"proposals": (proposal,)}),
-    )
+    current = capture_snapshot(tmp_path)
+    with patch.object(Permissions, "read", wraps=Permissions.read) as read:
+        result = learning_revalidation.reconcile_changed_sources(
+            baseline, current, outcome.model_copy(update={"proposals": (proposal,)})
+        )
+    assert read.call_count == int(operation == "update" and not old_copy)
     blocked = old_copy and operation == "update"
     assert result.proposals[0].reason == (
         "source_changed" if blocked else "already_present"
     )
     assert result.counts()["manual_action_count"] == int(blocked)
     assert path.read_bytes() == edited
+
+
+@pytest.mark.parametrize("recorded", [False, True])
+def test_replacements_share_one_permission_read_per_batch(tmp_path, recorded):
+    from unittest.mock import patch
+
+    from crewplane.artifacts.memory.permissions import Permission, Permissions
+    from crewplane.artifacts.memory.snapshot import capture_snapshot
+    from crewplane.core.memory.lesson_comparison import SectionRevision
+    from crewplane.core.memory.models import digest_payload
+    from tests.helpers.memory import initialize_memory, learning_outcome
+
+    root = initialize_memory(tmp_path)
+    root.write_bytes(b"- Use one check.\n- Retry once.\n")
+    baseline = capture_snapshot(tmp_path)
+    outcome = learning_outcome(baseline, tmp_path)
+    pending = outcome.proposals[0].unsaved("source_changed")
+    checks, retries = baseline.sections_by_path[root.name]
+    updates = ((checks, "- Use two checks."), (retries, "- Retry twice."))
+    proposals = tuple(
+        pending.model_copy(
+            update={
+                "proposal_id": digest_payload(markdown),
+                "operation": "update",
+                "target": SectionRevision.capture(original),
+                "markdown": markdown,
+            }
+        )
+        for original, markdown in updates
+    )
+    root.write_bytes(b"- Use two checks.\n- Retry twice.\n")
+    current = capture_snapshot(tmp_path)
+    if recorded:
+        _, winner = current.sections_by_path[root.name]
+        replaced = digest_payload((baseline.snapshot_id, retries.identity))
+        grant = Permission.issue(
+            winner, "other", proposals[1].proposal_id, None, replaced
+        )
+        Permissions.read(current).persist(current, (grant,), lambda: None)
+
+    with patch.object(Permissions, "read", wraps=Permissions.read) as read:
+        result = learning_revalidation.reconcile_changed_sources(
+            baseline, current, outcome.model_copy(update={"proposals": proposals})
+        )
+
+    read.assert_called_once_with(current)
+    assert result.proposals == tuple(p.already_present(str(root)) for p in proposals)
+
+
+@pytest.mark.parametrize("winner", ["- Use two checks.", "- Use three checks."])
+def test_recorded_replacement_requires_a_unique_matching_winner(tmp_path, winner):
+    from crewplane.artifacts.memory.permissions import Permission, Permissions
+    from crewplane.artifacts.memory.snapshot import capture_snapshot
+    from crewplane.core.memory.lesson_comparison import SectionRevision
+    from crewplane.core.memory.models import digest_payload
+    from tests.helpers.memory import initialize_memory, learning_outcome
+
+    root = initialize_memory(tmp_path)
+    root.write_bytes(b"- Use one check.\n")
+    baseline = capture_snapshot(tmp_path)
+    (original,) = baseline.sections_by_path[root.name]
+    outcome = learning_outcome(baseline, tmp_path)
+    pending = outcome.proposals[0].unsaved("source_changed")
+    proposal = pending.model_copy(
+        update={
+            "operation": "update",
+            "target": SectionRevision.capture(original),
+            "markdown": "- Use two checks.",
+        }
+    )
+    root.write_bytes(b"- Use two checks.\n")
+    topic = root.with_name("checks.md")
+    topic.write_bytes(f"{winner}\n".encode())
+    current = capture_snapshot(tmp_path)
+    (recorded,) = current.sections_by_path[topic.name]
+    replaced = digest_payload((baseline.snapshot_id, original.identity))
+    grant = Permission.issue(recorded, "other", proposal.proposal_id, None, replaced)
+    Permissions.read(current).persist(current, (grant,), lambda: None)
+
+    result = learning_revalidation.reconcile_changed_sources(
+        baseline, current, outcome.model_copy(update={"proposals": (proposal,)})
+    )
+
+    assert result.proposals == (proposal,)
 
 
 @pytest.mark.race

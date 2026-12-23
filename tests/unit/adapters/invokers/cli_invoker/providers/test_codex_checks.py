@@ -297,6 +297,34 @@ def test_unfinished_check_is_marked_without_invalidating_an_independent_recheck(
     assert not finished.incomplete and len(finished.observations) == 1
 
 
+def test_command_update_ignores_unsupported_options():
+    update = event("pytest --unknown").replace("item.completed", "item.updated")
+
+    assert capture_checks(CommandResult(0, update, "")) is None
+
+
+def test_unrelated_completion_with_matching_id_leaves_check_pending():
+    started = json.loads(event())
+    started["type"] = "item.started"
+    started["item"]["id"] = "check"
+    unrelated = json.loads(event("echo pytest"))
+    unrelated["item"]["id"] = "check"
+    stream = json.dumps(started) + "\n" + json.dumps(unrelated)
+
+    capture = capture_checks(CommandResult(0, stream, ""))
+
+    assert capture.incomplete and not capture.observations
+
+
+def test_inconsistent_summary_preserves_checks_before_and_after_it():
+    stream = event() + event(output="1 failed in 1s") + event()
+
+    capture = capture_checks(CommandResult(0, stream, ""))
+
+    assert capture.incomplete
+    assert [item.ordinal for item in capture.observations] == [1, 3]
+
+
 def test_missing_and_oversized_capture_limits(tmp_path):
     path = tmp_path / "stream"
     assert capture_checks(CommandResult(0, event(), "", path)).incomplete
@@ -328,3 +356,57 @@ def test_retention_preserves_failure_and_latest_recheck_and_marks_overflow():
     last = capture.observations[-1]
     assert last.ordinal == 21 and last.incomplete and len(last.targets) == MAX_TARGETS
     assert len(capture.model_dump_json().encode()) <= MAX_CHECK_BYTES
+
+
+def test_retention_evicts_a_pass_before_protecting_the_next_failure():
+    failure = event(output="1 failed in 1s", code=1, status="failed")
+    stream = event() + failure + event() * MAX_CHECKS
+
+    capture = capture_checks(CommandResult(0, stream, ""))
+
+    assert capture.incomplete
+    assert [item.ordinal for item in capture.observations] == [
+        2,
+        *range(4, MAX_CHECKS + 3),
+    ]
+
+
+def test_oversized_event_counts_once_and_consumes_the_stream_budget(tmp_path):
+    path = tmp_path / "stdout"
+    check = event().encode()
+    oversized = b"x" * (STREAM_LIMIT - 2 * len(check) - 1) + b"\n"
+    path.write_bytes(check + oversized + check)
+    result = CommandResult(0, "", "", stdout_path=path)
+
+    capture = capture_checks(result)
+    assert capture.incomplete
+    assert [item.ordinal for item in capture.observations] == [1, 3]
+
+    path.write_bytes(check + oversized + check + b"x")
+    overflow = capture_checks(result)
+    assert overflow.incomplete and not overflow.observations
+
+
+@pytest.mark.parametrize("length", [96, 97])
+def test_matching_completion_cannot_repair_an_oversized_start_id(length):
+    record = json.loads(event())
+    record["item"]["id"] = "x" * length
+    started = json.dumps({**record, "type": "item.started"})
+    stream = started + "\n" + json.dumps(record)
+
+    capture = capture_checks(CommandResult(0, stream, ""))
+
+    assert capture.incomplete is (length > 96)
+    assert [item.ordinal for item in capture.observations] == [2]
+
+
+def test_target_limit_still_checks_duplicate_and_invalid_selectors():
+    targets = tuple(f"test_{i}" for i in range(MAX_TARGETS))
+    command = "pytest " + " ".join(f"{name}.py" for name in targets)
+    stream = event(f"{command} test_0.py") + event(f"{command} tests/")
+
+    capture = capture_checks(CommandResult(0, stream, ""))
+
+    duplicate, invalid = capture.observations
+    assert duplicate.incomplete and duplicate.targets == targets
+    assert invalid.incomplete and not invalid.targets

@@ -2,6 +2,8 @@ import ast
 import asyncio
 import hashlib
 import json
+import subprocess
+import sys
 from collections import Counter
 from dataclasses import replace
 from unittest.mock import Mock
@@ -394,6 +396,20 @@ def test_only_reranked_benchmark_uses_installed_darwin_assets(tmp_path, monkeypa
         [["Retry"]],
     ]
     assert resolve_cache_root(root) == installed
+
+
+def test_markdown_comparison_helpers_import_without_posix_resource() -> None:
+    subprocess.run(
+        [
+            sys.executable,
+            "-c",
+            "import sys\n"
+            "sys.modules['resource'] = None\n"
+            "from tests.experiments.memory.compare_markdown import hybrid_selection, measure_row",
+        ],
+        check=True,
+        timeout=10,
+    )
 
 
 def test_markdown_transition_grades_delivered_assertions_and_prior_presence():

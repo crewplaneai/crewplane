@@ -1,10 +1,19 @@
 """Display retained learning history without repairing or publishing anything."""
 
+from __future__ import annotations
+
+import asyncio
 import re
+from collections import deque
+from collections.abc import AsyncIterator
+from concurrent.futures import Future
+from contextlib import asynccontextmanager
+from functools import partial
 from pathlib import Path
+from threading import Lock
+from typing import IO, TYPE_CHECKING
 
 from markdown_it.common.utils import unescapeAll
-from rich.console import Console
 
 from crewplane.architecture.contracts.run_summary import (
     LEARNING_END,
@@ -12,6 +21,7 @@ from crewplane.architecture.contracts.run_summary import (
     split_learning_summary,
 )
 from crewplane.architecture.safe_file_reads import read_contained_bytes
+from crewplane.artifacts.memory.io import complete_memory_io
 from crewplane.artifacts.memory.reports import (
     RECEIPT,
     REPORT_LIMIT,
@@ -22,108 +32,216 @@ from crewplane.artifacts.memory.reports import (
 )
 from crewplane.artifacts.memory.selections import read_memory_execution_plan
 from crewplane.artifacts.naming import run_summary_relative_path
-from crewplane.artifacts.run_history import RunHistoryRecord
-from crewplane.core.memory.learning import LearningOutcome
 
 from .learning_rendering import display_markdown
 from .learning_report import emit, render_learning
 
+if TYPE_CHECKING:
+    from rich.console import Console
+
+    from crewplane.artifacts.run_history import RunHistoryRecord
+    from crewplane.core.memory.learning import LearningOutcome
+
 
 async def historical_report(
-    _project: Path, record: RunHistoryRecord, console: Console
+    _project: Path,  # noqa: ARG001 - Callers supply the project, but history uses recorded paths.
+    record: RunHistoryRecord,
+    console: Console,
 ) -> None:
     """Show recorded state, including pending state, without acquiring a writer lock."""
-    del _project
-    emit(
-        console,
-        f"Historical learning report for {record.run_dir.name}. No new learning was run.",
-    )
-    emit(
-        console,
-        "Recorded locations belong to the original run; current memory files were not checked.",
-    )
-    outcome = None
+    async with _report_turn(console.file):
+        await _emit(
+            console,
+            f"Historical learning report for {record.run_dir.name}. No new learning was run.",
+        )
+        await _emit(
+            console,
+            "Recorded locations belong to the original run; current memory files were not checked.",
+        )
+        await _display_retained_learning(record, console)
+
+
+# Only queue membership is shared across event loops. No lock is held during I/O.
+_report_queues: dict[int, deque[Future[None]]] = {}
+_queue_lock = Lock()
+
+
+@asynccontextmanager
+async def _report_turn(stream: IO[str]) -> AsyncIterator[None]:
+    stream_id = id(stream)
+    turn: Future[None] = Future()
+    with _queue_lock:
+        queue = _report_queues.setdefault(stream_id, deque())
+        waiting = bool(queue)
+        queue.append(turn)
+
     try:
-        outcome = read_outcome(record.results_dir)
+        if waiting:
+            await asyncio.shield(asyncio.wrap_future(turn))
+        yield
+    finally:
+        with _queue_lock:
+            owner = queue[0] is turn
+            queue.remove(turn)
+            if not queue:
+                del _report_queues[stream_id]
+            elif owner:
+                queue[0].set_result(None)
+
+
+async def _emit(console: Console, message: str) -> None:
+    await complete_memory_io(partial(emit, console, message))
+
+
+async def _display_retained_learning(
+    record: RunHistoryRecord, console: Console
+) -> None:
+    outcome = await _read_receipt(record, console)
+    summary = await _select_summary(record, outcome, console)
+    if summary is None:
+        if outcome is None:
+            await _emit(console, "No learning report is retained for this run.")
+        else:
+            await _emit(console, render_learning(outcome))
+        return
+
+    path, body = summary
+    await _emit(console, f"Original summary: {path}")
+    if outcome is None:
+        await _emit(console, "Summary is the only surviving learning copy.")
+        source = await asyncio.to_thread(_summary_path_from_plan, record, path)
+    else:
+        source = outcome.summary_path
+    await _emit(console, _summary_for_terminal(body, source))
+
+
+async def _read_receipt(
+    record: RunHistoryRecord, console: Console
+) -> LearningOutcome | None:
+    try:
+        outcome = await asyncio.to_thread(read_outcome, record.results_dir)
     except (OSError, ValueError, RecursionError):
-        emit(console, "The original learning receipt could not be read.")
+        await _emit(console, "The original learning receipt could not be read.")
+        return None
     if outcome is not None:
-        _validate_outcome_identity(record, outcome)
+        await asyncio.to_thread(_validate_outcome_identity, record, outcome)
+    return outcome
+
+
+def _validate_outcome_identity(
+    record: RunHistoryRecord, outcome: LearningOutcome
+) -> None:
+    identity = outcome.identity
+    try:
+        attempt = read_attempt(record.run_dir)
+    except FileNotFoundError:
+        if not (
+            outcome.extraction_status == "failed"
+            and outcome.extraction_reason_code == "attempt_unavailable"
+            and outcome.baseline_id is None
+            and outcome.child_artifact is None
+            and outcome.report_status != "prepared"
+        ):
+            raise
+    else:
+        if identity != attempt:
+            raise ValueError("Learning identity differs from the original attempt.")
+    _match_plan(
+        record, identity.run_id, identity.artifact_key, identity.workflow_signature
+    )
+
+
+def _resolve_summary_path(
+    record: RunHistoryRecord, outcome: LearningOutcome | None
+) -> Path | None:
     try:
         path = recorded_summary_path(record.run_dir)
     except (OSError, ValueError, RecursionError):
-        path = None
         if outcome is not None:
             _validate_display_paths(record, outcome, None)
-    else:
-        if outcome is not None:
-            locator = _validate_display_paths(record, outcome, path)
-            path = record.run_dir / locator
-        elif path is None:
-            path = record.run_dir / run_summary_relative_path()
-    section = ""
-    if path is not None:
-        try:
-            data = read_contained_bytes(
-                record.run_dir,
-                path.relative_to(record.run_dir).as_posix(),
-                REPORT_LIMIT,
-            )
-            section = split_learning_summary(data.decode())[1]
-        except (OSError, ValueError, RecursionError):
-            pass
-    if section and path is not None:
-        identity = (
-            outcome.identity if outcome is not None else read_attempt(record.run_dir)
+        return None
+    if outcome is not None:
+        return record.run_dir / _validate_display_paths(record, outcome, path)
+    if path is None:
+        return record.run_dir / run_summary_relative_path()
+    return path
+
+
+def _read_summary(
+    record: RunHistoryRecord, outcome: LearningOutcome | None
+) -> tuple[Path, str] | None:
+    path = _resolve_summary_path(record, outcome)
+    if path is None:
+        return None
+    try:
+        data = read_contained_bytes(
+            record.run_dir,
+            path.relative_to(record.run_dir).as_posix(),
+            REPORT_LIMIT,
         )
+        section = split_learning_summary(data.decode())[1]
+    except (OSError, ValueError, RecursionError):
+        return None
+    if not section:
+        return None
+
+    header, _, remainder = section.removeprefix(LEARNING_START).partition("\n")
+    _validate_summary_attempt(record, outcome, header)
+    return path, remainder
+
+
+def _validate_summary_attempt(
+    record: RunHistoryRecord, outcome: LearningOutcome | None, header: str
+) -> None:
+    if outcome is None:
+        identity = read_attempt(record.run_dir)
         _match_plan(
             record, identity.run_id, identity.artifact_key, identity.workflow_signature
         )
-        header, _, remainder = section.removeprefix(LEARNING_START).partition("\n")
-        if header not in {
-            f"<!-- attempt {identity.attempt_id} {state} -->"
-            for state in ("prepared", "finalized", "partial", "failed")
-        }:
-            raise ValueError("Learning summary does not match the original attempt.")
-        if not section.endswith(LEARNING_END) or (
-            not section.partition("<!-- report format 2 -->\n")[2]
-            .removesuffix(LEARNING_END)
-            .strip()
-        ):
-            if outcome is None:
-                raise ValueError("The retained learning summary is incomplete.")
-            emit(
-                console,
-                "The retained summary is incomplete; showing the original receipt.",
-            )
-            emit(console, render_learning(outcome))
-            return
-        preparation = re.match(r"<!-- preparation revision 1 -->\n", remainder)
-        if preparation:
-            remainder = remainder[preparation.end() :]
-        delivery = re.match(r"<!-- delivery revision ([0-9]+) -->\n", remainder)
-        summary_revision = (
-            int(preparation is not None),
-            int(delivery[1]) if delivery else 0,
-        )
-        if (
-            outcome is not None
-            and (outcome.preparation_revision, outcome.delivery_revision)
-            > summary_revision
-        ):
-            emit(console, render_learning(outcome))
-            return
-        emit(console, f"Original summary: {path}")
-        if outcome is None:
-            emit(console, "Summary is the only surviving learning copy.")
-            source = _summary_path_from_plan(record, path)
-        else:
-            source = outcome.summary_path
-        emit(console, _summary_for_terminal(section, source))
-    elif outcome is not None:
-        emit(console, render_learning(outcome))
     else:
-        emit(console, "No learning report is retained for this run.")
+        identity = outcome.identity
+    if header not in {
+        f"<!-- attempt {identity.attempt_id} {state} -->"
+        for state in ("prepared", "finalized", "partial", "failed")
+    }:
+        raise ValueError("Learning summary does not match the original attempt.")
+
+
+async def _select_summary(
+    record: RunHistoryRecord, outcome: LearningOutcome | None, console: Console
+) -> tuple[Path, str] | None:
+    summary = await asyncio.to_thread(_read_summary, record, outcome)
+    if summary is None:
+        return None
+
+    path, remainder = summary
+    body = remainder.partition("<!-- report format 2 -->\n")[2].removesuffix(
+        LEARNING_END
+    )
+    if not remainder.endswith(LEARNING_END) or not body.strip():
+        if outcome is None:
+            raise ValueError("The retained learning summary is incomplete.")
+        await _emit(
+            console,
+            "The retained summary is incomplete; showing the original receipt.",
+        )
+        return None
+
+    revision = _summary_revision(remainder)
+    if (
+        outcome is not None
+        and (outcome.preparation_revision, outcome.delivery_revision) > revision
+    ):
+        return None
+    return path, body
+
+
+def _summary_revision(remainder: str) -> tuple[int, int]:
+    preparation = re.match(r"<!-- preparation revision 1 -->\n", remainder)
+    if preparation:
+        remainder = remainder[preparation.end() :]
+    delivery = re.match(r"<!-- delivery revision ([0-9]+) -->\n", remainder)
+    return int(preparation is not None), int(delivery[1]) if delivery else 0
 
 
 def _validate_display_paths(
@@ -157,8 +275,7 @@ def _summary_path_from_plan(record: RunHistoryRecord, path: Path) -> str | None:
     return str(root / path.relative_to(record.run_dir)) if root.is_absolute() else None
 
 
-def _summary_for_terminal(section: str, source: str | None) -> str:
-    body = section.partition("<!-- report format 2 -->\n")[2].removesuffix(LEARNING_END)
+def _summary_for_terminal(body: str, source: str | None) -> str:
     headline, separator, details = body.partition("\n\n")
     if headline.startswith("Learning failed. "):
         headline = unescapeAll(headline)
@@ -181,26 +298,3 @@ def _match_plan(
         record.manifest.workflow_signature,
     ):
         raise ValueError("Learning identity does not match the original run manifest.")
-
-
-def _validate_outcome_identity(
-    record: RunHistoryRecord, outcome: LearningOutcome
-) -> None:
-    identity = outcome.identity
-    try:
-        attempt = read_attempt(record.run_dir)
-    except FileNotFoundError:
-        if not (
-            outcome.extraction_status == "failed"
-            and outcome.extraction_reason_code == "attempt_unavailable"
-            and outcome.baseline_id is None
-            and outcome.child_artifact is None
-            and outcome.report_status != "prepared"
-        ):
-            raise
-    else:
-        if identity != attempt:
-            raise ValueError("Learning identity differs from the original attempt.")
-    _match_plan(
-        record, identity.run_id, identity.artifact_key, identity.workflow_signature
-    )

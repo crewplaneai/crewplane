@@ -2,14 +2,20 @@ import json
 
 import pytest
 
+from crewplane.core.memory import markdown
 from crewplane.core.memory.learning import (
     LearningIdentity,
     LearningOutcome,
     Proposal,
 )
 from crewplane.core.memory.lesson_comparison import LessonComparison
-from crewplane.core.memory.packets import PacketContents
-from crewplane.core.memory.proposal_batch_classifier import classify_candidates
+from crewplane.core.memory.lesson_matcher import LessonMatcher
+from crewplane.core.memory.models import digest_payload
+from crewplane.core.memory.packets import NodeEvidenceContext, PacketContents
+from crewplane.core.memory.proposal_batch_classifier import (
+    ProposalBatchClassifier,
+    classify_candidates,
+)
 from crewplane.core.memory.sections import section_markdown
 from tests.helpers.memory import compatible_lesson, evidence_receipt, lesson_document
 
@@ -143,6 +149,126 @@ def test_citations_are_validated_before_classifying_the_batch(
             tmp_path / "MEMORY.md",
             identity,
         )
+
+
+def test_skipped_lesson_preserves_document_index_and_qualification_order(
+    packet, identity, tmp_path
+):
+    evidence = packet.evidence[0]
+    node = NodeEvidenceContext(
+        node_id=evidence.node_id,
+        task_scope=(),
+        failed_invocations=0,
+        qualifications=(*packet.qualifications, "Verify locally."),
+        provenance=(),
+    )
+    packet = packet.model_copy(update={"nodes": (node,)}).seal()
+    lesson = compatible_lesson(
+        title="Lease", body="Verify the lease.", evidence_ids=(evidence.evidence_id,)
+    )
+    skipped = lesson.model_copy(
+        update={"comparison": LessonComparison(decision="unsupported")}
+    )
+
+    (proposal,) = classify_candidates(
+        lesson_document(skipped, lesson), packet, (), tmp_path / "MEMORY.md", identity
+    )
+
+    assert proposal.proposal_id == digest_payload(
+        (identity.artifact_key, identity.workflow_signature, 1)
+    )
+    assert proposal.qualifications == (
+        *packet.qualifications,
+        "Verify locally.",
+        *evidence.qualifications,
+    )
+
+
+def test_only_exact_match_confirms_equivalence_without_supplied_section(
+    packet, identity, tmp_path
+):
+    (section,) = section_markdown("other.md", b"- Verify the lease.\n")
+    exact = compatible_lesson(
+        title="Lease",
+        body="Verify the lease.",
+        evidence_ids=(packet.evidence[0].evidence_id,),
+    ).model_copy(
+        update={
+            "comparison": LessonComparison(
+                decision="equivalent", section_ids=(section.identity,)
+            )
+        }
+    )
+    paraphrase = exact.model_copy(update={"body": "Check the lease."})
+
+    matched, rejected = classify_candidates(
+        lesson_document(exact, paraphrase),
+        packet,
+        (section,),
+        tmp_path / "MEMORY.md",
+        identity,
+    )
+
+    assert matched.reason == "already_present"
+    assert matched.actual_paths == (str(tmp_path / "other.md"),)
+    assert matched.equivalent_section_digest is None
+    assert rejected.reason == "comparison_target_not_supplied"
+
+
+def test_publication_keeps_prior_rejection_when_key_exceeds_budget(
+    packet, identity, tmp_path, monkeypatch
+):
+    lesson = compatible_lesson(
+        title="Lease",
+        body="Verify the **lease**.",
+        evidence_ids=(packet.evidence[0].evidence_id,),
+    )
+    (pending,) = classify_candidates(
+        lesson_document(lesson), packet, (), tmp_path / "MEMORY.md", identity
+    )
+    rejected = pending.model_copy(update={"proposal_id": "c" * 64}).unsaved(
+        "unsafe_markdown_append"
+    )
+    monkeypatch.setattr(markdown, "MAX_INLINE_MARKUP", 0)
+
+    batch = ProposalBatchClassifier(LessonMatcher(())).recheck_publication(
+        (pending, rejected)
+    )
+
+    assert batch == (pending.unsaved("capacity_limit"), rejected)
+
+
+def test_publication_redirects_prior_duplicate_when_alias_merges_groups(
+    packet, identity, tmp_path
+):
+    first = compatible_lesson(
+        title="Lease",
+        body="Read [policy](lease.md).",
+        evidence_ids=(packet.evidence[0].evidence_id,),
+    )
+    alias = first.model_copy(update={"body": "Read [policy](LEASE.md)."})
+    primary, other, duplicate = classify_candidates(
+        lesson_document(first, alias, alias),
+        packet,
+        (),
+        tmp_path / "MEMORY.md",
+        identity,
+    )
+    assert duplicate.duplicate_of == other.proposal_id
+
+    classifier = ProposalBatchClassifier(LessonMatcher((), str.lower, tmp_path))
+    batch = classifier.recheck_publication((primary, other, duplicate))
+
+    assert [p.proposal_id for p in batch] == [
+        primary.proposal_id,
+        other.proposal_id,
+        duplicate.proposal_id,
+    ]
+    assert [p.duplicate_of for p in batch] == [
+        None,
+        primary.proposal_id,
+        primary.proposal_id,
+    ]
 
 
 def test_explicit_conflict_survives_a_matching_proposal_or_existing_bullet(

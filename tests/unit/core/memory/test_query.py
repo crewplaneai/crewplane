@@ -8,6 +8,7 @@ from crewplane.core.memory.policy import MAX_QUERY_CHARS
 from crewplane.core.memory.query import (
     CapturedFileContribution,
     QueryContribution,
+    QueryExclusion,
     build_query,
     extend_token_edge,
     join_token_edges,
@@ -53,6 +54,25 @@ def test_truncated_file_prefix_breaks_identifier_adjacency_in_frozen_query():
     assert "src/retry.py" not in query.identifiers
     assert (
         query.semantic_payload() == build_query(query.contributions).semantic_payload()
+    )
+
+
+def test_exclusion_positions_follow_retained_prefixes_before_character_omissions():
+    excluded = QueryExclusion(source="env", reason="private", before_contribution=2)
+    query = build_query(
+        (
+            contribution("literal", "task", "read"),
+            contribution("variable", "empty", ""),
+            CapturedFileContribution(
+                kind="file", source="file", text="log", source_chars=8, source_start=5
+            ),
+        ),
+        (excluded,),
+    )
+
+    assert query.exclusions == (
+        QueryExclusion(source="env", reason="private", before_contribution=1),
+        QueryExclusion(source="file", reason="query character limit", start=8, end=13),
     )
 
 
@@ -206,6 +226,80 @@ def test_retained_facet_keeps_only_its_own_identifier_mentions():
     assert query.identifiers_for_facets(query.facets) == ("onlycamel", "build")
     assert query.identifiers == ("onlycamel", "build")
     assert query.identifiers_for_facets((query.facets[1],)) == ("build",)
+
+
+def test_later_authored_mention_removes_identifier_only_status_in_first_seen_order():
+    query = build_query(
+        (
+            contribution("identifier", "node", "deploy build release"),
+            contribution("literal", "task", "stage BUILD"),
+        )
+    )
+
+    assert query.terms == ("deploy", "build", "release", "stage")
+    assert query.identifier_only_terms == ("deploy", "release")
+    assert query.task_terms == {"stage", "build"}
+
+
+def test_balanced_facets_clip_source_ranges_and_apply_cuts_only_at_outer_edges():
+    text = "Alpha. Beta. Gamma. Delta. Epsilon."
+    query = build_query(
+        (
+            QueryContribution(
+                kind="literal",
+                source="task",
+                source_start=7,
+                text=text,
+                starts_in_cut_token=True,
+                cut_token=True,
+            ),
+        )
+    )
+
+    assert [facet.text for facet in query.facets] == [
+        "Alpha. Beta. ",
+        "Gamma. ",
+        "Delta. ",
+        "Epsilon.",
+    ]
+    assert [facet.terms for facet in query.facets] == [
+        ("beta",),
+        ("gamma",),
+        ("delta",),
+        (),
+    ]
+    for facet, (start, end) in zip(
+        query.facets, [(7, 20), (20, 27), (27, 34), (34, 42)], strict=True
+    ):
+        ranges = [{"source": "task", "start": start, "end": end}]
+        assert [span.model_dump() for span in facet.ranges] == ranges
+        assert facet.facet_id == digest_payload({"text": facet.text, "ranges": ranges})
+
+
+def test_facet_cut_offsets_restart_at_disjoint_runs_and_preserve_source_ranges():
+    query = build_query(
+        (
+            QueryContribution(
+                kind="literal", source="task", text="Backup. Restore", source_start=7
+            ),
+            QueryContribution(
+                kind="variable",
+                source="value",
+                text="backup logs",
+                source_start=21,
+                starts_in_cut_token=True,
+            ),
+        )
+    )
+
+    first, second = query.facets
+    assert first.terms == ("backup",)
+    assert second.text == "Restore backup logs"
+    assert second.terms == ("restore", "logs")
+    assert [(span.source, span.start, span.end) for span in second.ranges] == [
+        ("task", 15, 22),
+        ("value", 21, 32),
+    ]
 
 
 def test_twenty_files_cannot_displace_authored_terms():
