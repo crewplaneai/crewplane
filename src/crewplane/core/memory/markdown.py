@@ -273,10 +273,11 @@ class BoundedHTMLParser(HTMLParser):
 
 
 def _validate_html_attributes(blocks: list[Token]) -> None:
-    _parse_html_tokens(blocks, BoundedHTMLParser())
+    parse_html_tokens(blocks, BoundedHTMLParser())
 
 
-def _parse_html_tokens(blocks: list[Token], parser: BoundedHTMLParser) -> None:
+def parse_html_tokens(blocks: list[Token], parser: BoundedHTMLParser) -> None:
+    """Feed each Markdown HTML token separately, closing and resetting between tokens."""
     for block in blocks:
         for token in chain((block,), block.children or ()):
             if token.type in {"html_block", "html_inline"}:
@@ -340,14 +341,14 @@ def validate_html_targets(
     blocks: list[Token], supported: Mapping[str, set[str]]
 ) -> None:
     """Reject source-dependent attributes outside the supported HTML target set."""
-    _parse_html_tokens(blocks, _RelativeHTMLLinkGuard(supported))
+    parse_html_tokens(blocks, _RelativeHTMLLinkGuard(supported))
 
 
 def validate_html_relocation(
     blocks: list[Token], supported: Mapping[str, set[str]], directory_changed: bool
 ) -> None:
     """Validate remaining HTML and CSS links before moving the document."""
-    _parse_html_tokens(
+    parse_html_tokens(
         blocks,
         _RelativeHTMLLinkGuard(
             supported,

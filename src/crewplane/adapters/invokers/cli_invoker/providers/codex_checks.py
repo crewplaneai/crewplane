@@ -18,6 +18,29 @@ from crewplane.architecture.contracts.checks import (
 STREAM_LIMIT = 8 * 1024 * 1024
 EVENT_LIMIT = 256 * 1024
 _COMMAND_LIMIT = 16 * 1024
+_MAX_EVENT_ID_LENGTH = 96
+_MAX_TARGET_NAME_LENGTH = 96
+_VALUE_OPTIONS = (
+    "--profile",
+    "--coverage",
+    "--workers",
+    "--timeout",
+    "--maxfail",
+    "--junitxml",
+    "--basetemp",
+)
+_FLAG_OPTIONS = (
+    "-q",
+    "-qq",
+    "-v",
+    "-vv",
+    "-x",
+    "-s",
+    "--disable-warnings",
+    "--no-header",
+    "--no-summary",
+    "--strict-markers",
+)
 _ENV_PREFIX = re.compile(r"env(?:\s|$)|[A-Za-z_]\w*=")
 _SHELL = re.compile(r"(?:/[\w./-]+/)?(?:bash|zsh|sh)[ \t]+-l?c[ \t]+")
 _WRAPPER = re.compile(
@@ -49,18 +72,21 @@ def capture_checks(result: CommandResult) -> CheckCapture | None:
 
 def _lines(stream: BinaryIO) -> Iterator[bytes]:
     remaining = STREAM_LIMIT
-    while line := stream.readline(min(remaining, EVENT_LIMIT) + 1):
-        remaining -= len(line)
+
+    def read_chunk() -> bytes:
+        nonlocal remaining
+        chunk = stream.readline(min(remaining, EVENT_LIMIT) + 1)
+        remaining -= len(chunk)
         if remaining < 0:
             raise ValueError("Check stream exceeds limit.")
+        return chunk
+
+    while line := read_chunk():
         if len(line) <= EVENT_LIMIT:
             yield line
             continue
-        while not line.endswith(b"\n") and line:
-            line = stream.readline(min(remaining, EVENT_LIMIT) + 1)
-            remaining -= len(line)
-            if remaining < 0:
-                raise ValueError("Check stream exceeds limit.")
+        while line and not line.endswith(b"\n"):
+            line = read_chunk()
         yield b""
 
 
@@ -70,56 +96,89 @@ def _capture(stream: BinaryIO) -> CheckCapture | None:
     pending: set[str] = set()
     for ordinal, line in enumerate(_lines(stream), 1):
         try:
-            record = json.loads(line.decode("utf-8"))
-            if not isinstance(record, dict):
-                raise ValueError("Invalid event")
-            item = record.get("item")
-            if not isinstance(item, dict) or item.get("type") != "command_execution":
-                continue
-            event_id = item.get("id")
-            if record.get("type") == "item.started":
-                command = item.get("command")
-                if isinstance(command, str) and _test_arguments(command) is not None:
-                    if (
-                        isinstance(event_id, str)
-                        and len(event_id) <= 96
-                        and len(pending) < MAX_CHECKS
-                    ):
-                        pending.add(event_id)
-                    else:
-                        incomplete = True
-                continue
-            if record.get("type") != "item.completed":
-                continue
-            check = _observation(item, ordinal)
-            if check is not None and isinstance(event_id, str):
-                pending.discard(event_id)
+            check = _process_event(line, ordinal, pending)
         except (ValueError, RecursionError):
             incomplete = True
             continue
-        if check is None:
-            continue
-        if len(observations) == MAX_CHECKS:
-            # Keep the earliest failure and most recent rechecks.
-            first_failure = next(
-                (i for i, c in enumerate(observations) if c.result == "failed"), None
-            )
-            observations.pop(1 if first_failure == 0 else 0)
-            incomplete = True
-        observations.append(check)
+        if check is not None:
+            evicted = _retain_observation(observations, check)
+            incomplete = incomplete or evicted
     incomplete = incomplete or bool(pending)
     if not observations and not incomplete:
         return None
     return CheckCapture(observations=tuple(observations), incomplete=incomplete)
 
 
-def _observation(item: JsonObject, ordinal: int) -> CheckObservation | None:
+def _process_event(
+    line: bytes, ordinal: int, pending: set[str]
+) -> CheckObservation | None:
+    record = json.loads(line.decode("utf-8"))
+    if not isinstance(record, dict):
+        raise ValueError("Invalid event")
+    item = record.get("item")
+    if not isinstance(item, dict) or item.get("type") != "command_execution":
+        return None
+    event_type = record.get("type")
+    if event_type not in ("item.started", "item.completed"):
+        return None
     command = item.get("command")
     if not isinstance(command, str):
         return None
     arguments = _test_arguments(command)
     if arguments is None:
         return None
+
+    event_id = item.get("id")
+    if event_type == "item.started":
+        if (
+            not isinstance(event_id, str)
+            or len(event_id) > _MAX_EVENT_ID_LENGTH
+            or len(pending) >= MAX_CHECKS
+        ):
+            raise ValueError("Cannot track pending check")
+        pending.add(event_id)
+        return None
+
+    check = _observation(item, ordinal, arguments)
+    if isinstance(event_id, str):
+        pending.discard(event_id)
+    return check
+
+
+def _retain_observation(
+    observations: list[CheckObservation], check: CheckObservation
+) -> bool:
+    """Append a check and report whether an older observation was evicted."""
+    evicted = len(observations) == MAX_CHECKS
+    if evicted:
+        # Keep the earliest failure and most recent rechecks.
+        observations.pop(1 if observations[0].result == "failed" else 0)
+    observations.append(check)
+    return evicted
+
+
+def _observation(
+    item: JsonObject, ordinal: int, arguments: tuple[list[str], bool]
+) -> CheckObservation:
+    code, counts = _validate_completion(item)
+    candidates, filtered = arguments
+    targets, limited = _select_targets(
+        candidates, filtered or bool(counts.get("deselected"))
+    )
+    passed = counts.get("passed", 0)
+    return CheckObservation(
+        targets=targets,
+        ordinal=ordinal,
+        incomplete=limited,
+        result="failed" if code else "passed" if passed else "skipped",
+        passed=passed,
+        failed=counts.get("failed", 0),
+        skipped=counts.get("skipped", 0),
+        errors=counts.get("error", 0),
+    )
+
+
+def _validate_completion(item: JsonObject) -> tuple[int, dict[str, int]]:
     output, code = item.get("aggregated_output"), item.get("exit_code")
     if (
         not isinstance(output, str)
@@ -131,30 +190,25 @@ def _observation(item: JsonObject, ordinal: int) -> CheckObservation | None:
     counts = _counts(output)
     if bool(code) != bool(counts.get("failed") or counts.get("error")):
         raise ValueError("Exit and summary disagree")
+    return code, counts
+
+
+def _select_targets(
+    candidates: list[str], filtered: bool
+) -> tuple[tuple[str, ...], bool]:
+    if filtered:
+        return (), True
     targets: list[str] = []
-    candidates, filtered = arguments
-    limited = filtered or bool(counts.get("deselected"))
-    for argument in () if limited else candidates:
+    limited = False
+    for argument in candidates:
         name = _target_name(argument)
         if name is None:
-            limited = True
-            targets.clear()
-            break
+            return (), True
         if len(targets) == MAX_TARGETS:
             limited = True
         elif name not in targets:
             targets.append(name)
-    passed = counts.get("passed", 0)
-    return CheckObservation(
-        targets=tuple(targets),
-        ordinal=ordinal,
-        incomplete=limited,
-        result="failed" if code else "passed" if passed else "skipped",
-        passed=passed,
-        failed=counts.get("failed", 0),
-        skipped=counts.get("skipped", 0),
-        errors=counts.get("error", 0),
-    )
+    return tuple(targets), limited
 
 
 def _target_name(argument: str) -> str | None:
@@ -162,7 +216,9 @@ def _target_name(argument: str) -> str | None:
     if not match:
         return None
     name = argument.rsplit("::", 1)[-1] if "::" in argument else match[1]
-    return name if len(name) <= 96 and name.startswith("test_") else None
+    if len(name) > _MAX_TARGET_NAME_LENGTH or not name.startswith("test_"):
+        return None
+    return name
 
 
 def _runner_arguments(args: list[str]) -> list[str] | None:
@@ -208,6 +264,14 @@ def _contains_test_command(script: str) -> bool:
 def _test_arguments(command: str) -> tuple[list[str], bool] | None:
     if "pytest" not in command and "run_tests.py" not in command:
         return None
+    script = _test_script(command)
+    if script is None:
+        return None
+    args = _runner_arguments(shlex.split(script))
+    return _parse_test_options(args) if args is not None else None
+
+
+def _test_script(command: str) -> str | None:
     shell = _SHELL.match(command)
     script = command[shell.end() :] if shell else command
     unsupported_shell = False
@@ -218,8 +282,7 @@ def _test_arguments(command: str) -> tuple[list[str], bool] | None:
         else:
             unsupported_shell = True
             script = " ".join(shlex.split(script[:_COMMAND_LIMIT]))
-    wrapper = _WRAPPER.fullmatch(script) if not unsupported_shell else None
-    if wrapper:
+    if not unsupported_shell and (wrapper := _WRAPPER.fullmatch(script)):
         script = wrapper["run"]
     prefix = script[:_COMMAND_LIMIT]
     if (
@@ -231,9 +294,10 @@ def _test_arguments(command: str) -> tuple[list[str], bool] | None:
         if _contains_test_command(prefix):
             raise ValueError("Oversized or unsupported test command")
         return None
-    args = _runner_arguments(shlex.split(script))
-    if args is None:
-        return None
+    return script
+
+
+def _parse_test_options(args: list[str]) -> tuple[list[str], bool]:
     targets = []
     filtered = False
     values = iter(args)
@@ -241,28 +305,9 @@ def _test_arguments(command: str) -> tuple[list[str], bool] | None:
         if token in ("-k", "-m"):
             filtered = True
             next(values, None)
-        elif token in (
-            "--profile",
-            "--coverage",
-            "--workers",
-            "--timeout",
-            "--maxfail",
-            "--junitxml",
-            "--basetemp",
-        ):
+        elif token in _VALUE_OPTIONS:
             next(values, None)
-        elif token in (
-            "-q",
-            "-qq",
-            "-v",
-            "-vv",
-            "-x",
-            "-s",
-            "--disable-warnings",
-            "--no-header",
-            "--no-summary",
-            "--strict-markers",
-        ):
+        elif token in _FLAG_OPTIONS:
             continue
         elif token.startswith("-"):
             # Unknown options can consume a test-looking value as a private argument.

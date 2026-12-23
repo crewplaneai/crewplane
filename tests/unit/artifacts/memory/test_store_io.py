@@ -1,7 +1,9 @@
 import asyncio
+import errno
 import hashlib
 from contextlib import contextmanager
 from threading import Event
+from unittest.mock import Mock
 
 import pytest
 
@@ -510,6 +512,35 @@ def test_write_error_reconciles_observed_destination(tmp_path, monkeypatch, afte
     assert report.proposals[0].reason == (
         "published_fingerprint_confirmed" if after else "permission_denied"
     )
+
+
+@pytest.mark.parametrize(
+    ("boundary", "error_code", "reason"),
+    [
+        ("writer_lock", errno.ENOSPC, "storage_full"),
+        ("write_journal", errno.ENOSPC, "storage_full"),
+        ("writer_lock", errno.EIO, "publication_failed"),
+        ("write_journal", errno.EIO, "journal_write_failed"),
+    ],
+)
+def test_failure_before_publication_preserves_pending_lesson(
+    tmp_path, monkeypatch, boundary, error_code, reason
+):
+    target = initialize_directory(tmp_path)
+    before = target.read_bytes()
+    snapshot = capture_snapshot(tmp_path)
+    results = tmp_path / "result"
+    results.mkdir()
+    pending = learning_outcome(snapshot, results)
+
+    error = OSError(error_code, "injected failure")
+    monkeypatch.setattr(writer, boundary, Mock(side_effect=error))
+    (reported,) = asyncio.run(writer.save_lessons(snapshot, pending, results)).proposals
+
+    assert (reported.disposition, reported.reason) == ("unsaved", reason)
+    assert reported.markdown == pending.proposals[0].markdown
+    assert target.read_bytes() == before
+    assert not (results / "memory-write.json").exists()
 
 
 @pytest.mark.parametrize("observe", [False, True], ids=["prepare", "observe"])

@@ -4,7 +4,6 @@ import argparse
 import asyncio
 import hashlib
 import json
-import resource
 import statistics
 import subprocess
 import tempfile
@@ -391,6 +390,9 @@ async def lexical_timings(workload, repetitions):
 
 
 async def compare(workload, repeats):
+    # Only the full benchmark needs POSIX peak RSS counters.
+    import resource
+
     if repeats < 3:
         raise ValueError(
             "Use at least three measurements for cold, changed and warm preparation."

@@ -221,24 +221,40 @@ async def _validate_extraction_result(
             partial(retained_extraction_result, state_dir, receipt, packet)
         )
         document = parse_candidates(markdown)
-        proposals = classify(document)
     except (ValueError, OSError):
-        await _save_receipt(
-            attempt,
-            receipt.model_copy(
-                update={
-                    "validation_status": "failed",
-                    "message": "Invalid candidate document or evidence reference.",
-                }
-            ),
+        return await _complete_extraction_io(
+            partial(_record_invalid_output, attempt, receipt)
         )
-        return ExtractionResult(
-            reason="invalid_output", child_key=receipt.extraction_run_key
+
+    def classify_and_record() -> ExtractionResult:
+        try:
+            proposals = classify(document)
+        except (ValueError, OSError):
+            return _record_invalid_output(attempt, receipt)
+        save_extraction(
+            attempt, receipt.model_copy(update={"validation_status": "succeeded"})
         )
-    await _save_receipt(
-        attempt, receipt.model_copy(update={"validation_status": "succeeded"})
+        return ExtractionResult(proposals, child_key=receipt.extraction_run_key)
+
+    # Cancellation must drain classification and its receipt before unlocking.
+    return await _complete_extraction_io(classify_and_record)
+
+
+def _record_invalid_output(
+    attempt: ExtractionAttempt, receipt: ExtractionReceipt
+) -> ExtractionResult:
+    save_extraction(
+        attempt,
+        receipt.model_copy(
+            update={
+                "validation_status": "failed",
+                "message": "Invalid candidate document or evidence reference.",
+            }
+        ),
     )
-    return ExtractionResult(proposals, child_key=receipt.extraction_run_key)
+    return ExtractionResult(
+        reason="invalid_output", child_key=receipt.extraction_run_key
+    )
 
 
 async def _finalize_failed_extraction(
