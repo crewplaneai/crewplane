@@ -24,8 +24,8 @@ nodes:
 ---
 
 <!-- Run crewplane memory init and configure codex and claude before validation.
-     The assess node's first executor, codex, extracts compatible lessons for automatic saving.
-     Set settings.memory.learn to false for recall only. See
+     The assess node's first executor, codex, handles recall and learning by default.
+     Set settings.memory.enabled to false to disable both across all workflows. See
      https://github.com/crewplaneai/crewplane/blob/master/docs/guides/project-memory.md
      for setup and offline preparation.
      Replace the sample brief with the current task. -->

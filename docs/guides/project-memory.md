@@ -5,21 +5,27 @@ separate from provider-native memory. Run `crewplane memory init` in the project
 root to create `.crewplane/memory/MEMORY.md` without overwriting existing notes.
 Keyword search works immediately and needs no downloads.
 
-The directory enables memory by default for the checkout, and learning is on by
-default. After an eligible run, learning sends retained task and output evidence,
-a catalog of memory paths, and selected existing lesson text to a
-provider. It can automatically save compatible lessons. Before running a workflow,
-set `settings.memory.learn: false` in `.crewplane/config.yml` for recall only:
+The directory enables recall and learning by default for this checkout.
+**Recall can send task inputs and candidate lessons to a provider before the
+workflow runs.** After a run, learning can send complete agent answers and
+current lessons to that provider and automatically save compatible guidance.
+
+To turn both off for every workflow, set `settings.memory.enabled` to `false`
+in `.crewplane/config.yml`.
 
 ```yaml
 settings:
   memory:
-    learn: false
+    enabled: false
 ```
 
-Set `memory: false` on a workflow to change its inherited default, or on a
-provider node to opt that node out. An explicit `memory: true` on a node or an
-imported workflow can override the workflow default; see the
+This setting overrides even an explicit `memory: true`. Runs skip memory
+reads, provider calls for memory, and learning reports. Existing lessons,
+permissions and history stay in place. Set `enabled` back to `true` to resume.
+
+With memory enabled, set `memory: false` on a workflow to change its inherited
+default, or on a provider node to opt that node out. An explicit `memory: true`
+on a node or an imported workflow can override the workflow default. See the
 [precedence rules](../reference/workflow-syntax.md#memory). Another participating
 node may receive and repeat an opted-out node’s output.
 
@@ -52,18 +58,39 @@ crewplane memory search "payment timeout retry"
 crewplane memory doctor
 ```
 
-Each new execution plan captures current Markdown once. Recall uses each role’s
-task text and checks for exact matches to its node ID. Reviewers also inherit
-the executor’s task and its eligible static inputs, including referenced files.
+Search runs locally and matches words and identifiers. For workflow recall,
+Crewplane captures Markdown once and prepares a task for each participating
+role. It includes the workflow description, node ID, task text, eligible
+variables and up to 32,000 characters from each static file or file input.
+Reviewers inherit relevant executor context. Each literal `foreach` task
+includes its complete item after sensitive fields are removed. Item paths
+do not trigger file reads. Runtime-generated collections share template
+selections.
 
-Workflow recall and `memory search` match words and identifiers in bullets.
-Exact identifier matches come first among keyword candidates. Copies that
-differ only in formatting, such as emphasis, share one recall slot. Each provider
-role gets at most five matching bullets. The default character budget is 8,000
-rendered characters. A bullet that cannot fit with its complete qualifications
-is omitted. An unrelated query adds no memory to the prompt. A link can point
-to longer instructions; keep any condition needed to use the advice in the
-bullet itself.
+Crewplane excludes environment values, sensitive variable and item field names
+and their values, and runtime output. Review the text of your tasks, static
+inputs and memory files for sensitive material before enabling memory.
+
+One packaged recall workflow asks the memory provider to choose lesson IDs
+for all tasks. Crewplane sends shared instructions once. It includes all
+eligible lessons when the collection fits within 32,000 serialized characters,
+even if the task has no searchable keywords. For larger collections, it
+shortlists complete lessons by keywords and identifiers across tasks.
+If the task data, lessons and packaged instructions together exceed 128,000
+characters, Crewplane skips the provider, warns and continues without recall.
+The provider may select nothing.
+
+Crewplane renders the selected Markdown locally in preference order, counting
+equivalent lessons once. Each role gets
+up to five bullets within 8,000 rendered characters by default. If a bullet
+cannot fit with its conditions and exceptions, Crewplane tries the next one.
+
+Before checking whether to skip or resume the parent, Crewplane can reuse a
+verified successful recall run with the same inputs, even with `--force`. It
+retries an invalid historical result once with a fresh run. If selection fails,
+Crewplane warns and continues without recalled lessons. Learning can still
+run. A busy selector lock, cancellation or unconfirmed cleanup or lock
+release stops the command.
 
 The plan retains the source paths and exact text it delivers. Relative links in
 search results and recalled bullets resolve from `.crewplane/memory/`. Edits
@@ -71,7 +98,8 @@ and deletions take effect with the next plan. An active run and its `foreach`
 instances keep their frozen selections. Current workflow instructions govern
 the task.
 
-`validate` and `run --dry-run` read current Markdown without changing the project.
+For participating workflows, `validate` and `run --dry-run` read current
+Markdown without changing the project.
 An actual run or search can refresh `.crewplane/cache/memory-index.sqlite3`.
 Crewplane creates this file with owner-only permissions because it contains lesson text.
 You may delete this cache. If Markdown is unreadable or unstable, exceeds the
@@ -85,24 +113,37 @@ of any assets prepared for maintainer evaluation.
 ## Learning after a run
 
 After recording the parent result, completing cleanup and releasing the
-execution lock, Crewplane sends bounded retained evidence to the first
-participating executor. An explicitly configured `settings.memory.extractor`
-selects another agent. With the built-in CLI invoker, Codex and Claude extractors
+execution lock, Crewplane verifies the retained sources. The extraction
+workflow receives only answer IDs, complete answers and relevant current
+lessons. Small collections enter comparison in full. For larger collections,
+Crewplane includes unchanged recalled revisions and uses answer text to find
+additional lessons. Age, repetition and renaming alone do not justify editing
+a rule. Checks, task prompts and logs stay local unless an agent included
+their contents in an answer.
+
+Both memory workflows default to the first participating executor. Set
+`settings.memory.extractor` to select another agent for both. With the
+built-in CLI invoker, Codex and Claude memory workflows
 default to `high` reasoning independently of the parent workflow. Commands that
 already set reasoning or cannot accept the extra argument use their native settings.
 Successful and failed workflows can both supply evidence. Crewplane considers
 two kinds of lessons.
 
 - **Demonstrated fixes** explain what failed, why it failed and how to prevent
-  it. A relevant check or other retained observation must demonstrate the
-  corrected behavior. An agent's assurance that tests passed is insufficient.
+  it. Crewplane verifies each required check against a focused passing
+  observation from the cited invocation. A broad passing suite or an agent’s
+  assurance alone cannot verify the fix.
 - **Adopted decisions** explain what the project decided, where the rule applies
   and which conditions or exceptions matter. A passing test alone cannot
   establish a policy.
 
-Crewplane keeps earlier reviews and corrections alongside the final work when
-they fit. The built-in Codex integration can capture test names and result counts
-from completed pytest commands, including the focused Crewplane test launcher.
+Crewplane includes earlier reviews and corrections alongside final work,
+including qualifications in the reviewer’s original answer. If an eligible
+answer is missing, changed or too large to verify, or the provider cannot
+accept the complete prompt, learning fails without changing the parent
+result, summary or memory. The built-in Codex integration can capture test
+names and result counts from completed pytest commands, including the focused
+Crewplane test launcher.
 Those counts describe the selected tests as a group. They record what Codex
 observed and cannot prove that the entire change is correct. Other providers
 can still supply agent reports and evidence of adopted decisions.
@@ -118,7 +159,7 @@ saves repeated advice at most once.
 When a contributing invocation failed, the terminal, parent summary and
 `crewplane memory report --run <run-key>` show a verification warning beside
 the affected guidance. The warning stays out of new bullets. The learning
-receipt retains the cited evidence, limitations and omissions. Existing
+receipt retains compact evidence references, limitations and omissions. Existing
 Markdown stays as authored.
 
 Crewplane can update a bullet automatically when the extractor finds an
@@ -129,7 +170,8 @@ any conditions and later review outcomes. No particular phrasing is required.
 
 The writer verifies that the extractor received the complete bullet, quoted
 one contiguous decision passage from a cited agent output and targeted a unique current
-revision with local permission. It rechecks the source under the writer lock.
+revision with local permission. A named test condition also requires a verified
+passing observation. The writer rechecks the source under the writer lock.
 A successful learning pass removes permission for a changed, missing or
 ambiguous revision even when the pass saves nothing. Pasting the old text
 back or rebuilding the index cannot restore that permission.

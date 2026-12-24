@@ -8,7 +8,7 @@ from crewplane.version import SCHEMA_VERSION
 def test_memory_policy_defaults_preserve_disabled_config_loading() -> None:
     config = Config(version=SCHEMA_VERSION, agents={})
     assert config.settings.memory == MemorySettings(
-        learn=True,
+        enabled=True,
         extractor=None,
         max_records=5,
         max_chars=8000,
@@ -26,9 +26,9 @@ def test_memory_integer_limits_are_strict_positive(field: str, value: object) ->
 
 
 @pytest.mark.parametrize("value", [None, "true", "false", 0, 1])
-def test_memory_learning_flag_requires_boolean(value: object) -> None:
-    with pytest.raises(ValidationError, match="learn"):
-        MemorySettings.model_validate({"learn": value})
+def test_memory_enabled_requires_boolean(value: object) -> None:
+    with pytest.raises(ValidationError, match="enabled"):
+        MemorySettings.model_validate({"enabled": value})
 
 
 @pytest.mark.parametrize(
@@ -59,9 +59,10 @@ def test_memory_extractor_rejects_invalid_names(value: object) -> None:
         MemorySettings.model_validate({"extractor": value})
 
 
-def test_memory_policy_rejects_unknown_fields() -> None:
+@pytest.mark.parametrize("field", ["automatic_accept", "learn"])
+def test_memory_policy_rejects_unknown_fields(field: str) -> None:
     with pytest.raises(ValidationError, match="extra"):
-        MemorySettings.model_validate({"automatic_accept": True})
+        MemorySettings.model_validate({field: True})
 
 
 @pytest.mark.parametrize(

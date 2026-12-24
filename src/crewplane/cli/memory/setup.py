@@ -39,7 +39,11 @@ from .acquisition import acquire_assets
 from .managed_runtime import provision_runtime, verify_runtime
 from .preflight import prepare_project
 from .rendering import print_literal
-from .setup_project import initialize_directory
+from .setup_project import (
+    initialize_directory,
+    read_memory_settings,
+    require_memory_enabled,
+)
 
 
 def interactive(console: Console) -> bool:
@@ -54,6 +58,7 @@ async def initialize_memory(
     root: Path, console: Console, yes: bool = False, from_dir: Path | None = None
 ) -> None:
     """Enable Markdown immediately. Preparing optional assets requires consent."""
+    require_memory_enabled(root)
     _initialize_markdown(root, console)
     requested = yes or from_dir is not None
     can_prompt = interactive(console)
@@ -103,7 +108,7 @@ def _initialize_markdown(root: Path, console: Console) -> None:
     print_literal(
         console,
         f"Project memory ready at {path.relative_to(root)} ({file_count} {file_label}).\n"
-        "Crewplane can now save lessons from runs and recall them by keyword.",
+        "Recall and learning can send tasks, lessons and agent answers to a provider.",
     )
 
 
@@ -138,7 +143,7 @@ def _print_proposal(
     print_literal(
         console,
         f"\nOptional numerical evaluation assets · {profile.profile} ({profile.backend})\n"
-        "  Workflow recall and memory search use keyword retrieval.",
+        "  Memory search runs locally. Workflow recall uses the memory provider.",
     )
     if from_dir is None:
         sources = sorted(
@@ -206,6 +211,9 @@ def _prepare_runtime_assets(
 
 async def doctor_memory(root: Path, console: Console) -> None:
     """Inspect the Markdown corpus and managed installation without changing them."""
+    if not read_memory_settings(root).enabled:
+        print_literal(console, "Project memory: disabled by settings.memory.enabled")
+        return
     enabled = project_memory_enabled(root)
     print_literal(console, f"Project memory: {'enabled' if enabled else 'disabled'}")
     print_literal(console, "Preparation and repair: crewplane memory init")

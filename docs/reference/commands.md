@@ -204,7 +204,13 @@ Options:
 When the mock invoker is active, `run` prints that no provider CLI commands will
 be started. `run --dry-run` skips provider executable availability checks and
 may read existing manifests for an advisory skip/resume message.
-Dry-run also skips capability probes and remains artifact-free. Real runs check
+Dry-run also skips capability probes and remains artifact-free. Both `validate`
+and `run --dry-run` can read verified recall history without running the
+selector or updating the index. When selection is needed and no matching
+result can be verified, the preview shows the number of pending task roles.
+The final skip or resume decision waits for recall.
+
+Real runs check
 availability before dedupe or resume selection, including Ollama diagnostic
 inference; even a run eligible for reuse requires successful preflight.
 
@@ -387,6 +393,10 @@ sensitive provider output; inspection does not publish or upload it.
 | `memory search QUERY` | `--max-records`, `--max-chars` | Show matching complete Markdown bullets and actual retrieval mode. Overrides must be positive integers; defaults come from project settings. At most five bullets are returned even if `--max-records` is higher. May refresh the disposable cache. |
 | `memory doctor` | | Inspect source and backend readiness. |
 | `memory report` | Required `--run ARTIFACT_KEY` | Reopen the recorded per-run learning outcome without changing reports or project memory. |
+
+With `settings.memory.enabled: false`, `memory init` and `memory search` stop
+before opening the memory directory. `memory doctor` reports the disabled
+setting and `memory report` can still display earlier results.
 
 See [project memory](../guides/project-memory.md) for editing, automatic saving and manual recovery.
 

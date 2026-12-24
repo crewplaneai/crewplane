@@ -1,4 +1,4 @@
-"""Project-local delivery and learning settings."""
+"""Project memory settings for recall and learning."""
 
 from pydantic import (
     BaseModel,
@@ -15,7 +15,7 @@ from crewplane.core.provider_names import normalize_provider_name
 class MemorySettings(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
-    learn: StrictBool = True
+    enabled: StrictBool = True
     extractor: str | None = None
     max_records: int = Field(default=5, strict=True, gt=0)
     max_chars: int = Field(default=8000, strict=True, gt=0)

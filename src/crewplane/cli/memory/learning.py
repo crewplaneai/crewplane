@@ -34,10 +34,12 @@ from crewplane.core.memory.learning import (
     LearningIdentity,
     LearningOutcome,
 )
+from crewplane.core.memory.lesson_comparison import revision_digest
 from crewplane.core.memory.lexical import LexicalCorpus
 from crewplane.core.memory.project import MEMORY_ROOT
 from crewplane.core.memory.proposal_batch_classifier import classify_candidates
 from crewplane.core.memory.query import QueryContribution, build_query
+from crewplane.core.memory.selection import complete_lesson_inputs, lesson_input
 
 from .extraction import execute_extraction
 from .learning_failure import FailureCode, deliver_failure, failed_extraction
@@ -63,52 +65,64 @@ if TYPE_CHECKING:
 
     from .extraction import CandidateClassifier, ExtractionResult
 
-_RELEVANT_LESSON_CHAR_LIMIT = 8000
-_TOPIC_CATALOG_CHAR_LIMIT = 4096
+RELEVANT_LESSON_CHAR_LIMIT = 8000
 
 
 def baseline_context(
     sections: tuple[MarkdownSection, ...], packet: EvidencePacket
 ) -> tuple[str, frozenset[str]]:
-    """Return bounded topic and lesson context and the IDs of sections supplied in full."""
+    """Compare all eligible lessons when small, always retaining current recalled revisions."""
+    sections = tuple(section for section in sections if section.checks_complete)
+    answers = packet.answers()
+    participating = {item.node_id for item in answers.values()}
+    revisions = dict.fromkeys(
+        key
+        for node in packet.nodes
+        if node.node_id in participating
+        for key in node.recalled_revisions
+    )
+    matches: dict[tuple[str, str], str | None] = {}
+    if revisions:
+        for current in sections:
+            revision = (current.path, revision_digest(current))
+            if revision in revisions:
+                matches[revision] = (
+                    current.identity if revision not in matches else None
+                )
+    recalled = dict.fromkeys(
+        key for revision in revisions if (key := matches.get(revision))
+    )
+    lookup = {section.identity: section for section in sections}
+    ordered = dict.fromkeys((*recalled, *lookup))
+    complete = complete_lesson_inputs(
+        ((key, lookup[key]) for key in ordered), RELEVANT_LESSON_CHAR_LIMIT
+    )
+    if complete is not None:
+        return complete, frozenset(ordered)
+
     query = build_query(
         tuple(
-            QueryContribution(kind="literal", source=e.evidence_id, text=e.excerpt)
-            for e in packet.evidence
+            QueryContribution(kind="literal", source=key, text=item.excerpt)
+            for key, item in answers.items()
         )
     )
-    ranks = LexicalCorpus(sections).rank(query)
-    lookup = {s.identity: s for s in sections}
-    relevant = []
-    supplied = set()
-    separator = "\n\n"
-    remaining = _RELEVANT_LESSON_CHAR_LIMIT
-    for key in ranks:
-        section = lookup[key]
-        text = (
-            f"Section ID: {section.identity}\nPath: {section.path}\n" + section.content
-        )
-        if len(text) <= remaining:
-            relevant.append(text)
-            supplied.add(key)
-            remaining -= len(text) + len(separator)
-    catalog = "\n".join(dict.fromkeys(s.path for s in sections))[
-        :_TOPIC_CATALOG_CHAR_LIMIT
-    ]
-    context = (
-        "Topic catalog\n"
-        + catalog
-        + "\n\nRelevant current lessons\n"
-        + separator.join(relevant)
-    )
-    return context, frozenset(supplied)
+    supplied = {key: lesson_input(key, lookup[key]) for key in recalled}
+    remaining = RELEVANT_LESSON_CHAR_LIMIT - 2
+    for key in LexicalCorpus(sections).rank(query):
+        if key in supplied:
+            continue
+        entry = lesson_input(key, lookup[key])
+        cost = len(entry) + bool(supplied)
+        if cost <= remaining:
+            supplied[key] = entry
+            remaining -= cost
+    return "[" + ",".join(supplied.values()) + "]", frozenset(supplied)
 
 
 async def _eligible_evidence(
-    config: Config,
     parent: CompletedRun,
     outcome: LearningOutcome,
-    learning_enabled: Callable[[], bool] | None,
+    memory_enabled: Callable[[], bool] | None,
 ) -> EvidencePacket | LearningOutcome:
     plan, stages, results = parent.plan, parent.stages_dir, parent.results_dir
     assert plan is not None and stages is not None and results is not None
@@ -119,11 +133,9 @@ async def _eligible_evidence(
                 "extraction_reason": blocker,
             }
         )
-    if not config.settings.memory.learn:
-        return _skipped_extraction(outcome, "learning_disabled")
     if not plan.default_memory_extractor:
         return outcome
-    if learning_enabled is not None and not await complete_memory_io(learning_enabled):
+    if memory_enabled is not None and not await complete_memory_io(memory_enabled):
         return _skipped_extraction(outcome, "learning_disabled")
     try:
         return await complete_memory_io(
@@ -147,7 +159,7 @@ async def _prepare_extraction(
     parent: CompletedRun,
     outcome: LearningOutcome,
     packet: EvidencePacket,
-    learning_enabled: Callable[[], bool] | None,
+    memory_enabled: Callable[[], bool] | None,
 ) -> _PreparedExtraction | LearningOutcome:
     plan = parent.plan
     assert plan is not None
@@ -166,8 +178,10 @@ async def _prepare_extraction(
         return failed_extraction(outcome, "missing_extractor")
     if observation.matching is None:
         outcome = outcome.model_copy(update={"permission_issue": "unavailable"})
-    context, supplied = baseline_context(sections, packet)
-    if learning_enabled is not None and not await complete_memory_io(learning_enabled):
+    context, supplied = await complete_memory_io(
+        partial(baseline_context, sections, packet)
+    )
+    if memory_enabled is not None and not await complete_memory_io(memory_enabled):
         return _skipped_extraction(outcome, "learning_disabled")
     classify = partial(
         classify_candidates,
@@ -186,13 +200,13 @@ async def _extract(
     parent: CompletedRun,
     outcome: LearningOutcome,
     attempt: ExtractionAttempt,
-    learning_enabled: Callable[[], bool] | None,
+    memory_enabled: Callable[[], bool] | None,
 ) -> tuple[LearningOutcome, PermissionObservation | None, str | None]:
-    packet = await _eligible_evidence(config, parent, outcome, learning_enabled)
+    packet = await _eligible_evidence(parent, outcome, memory_enabled)
     if isinstance(packet, LearningOutcome):
         return packet, None, None
     prepared = await _prepare_extraction(
-        config, parent, outcome, packet, learning_enabled
+        config, parent, outcome, packet, memory_enabled
     )
     if isinstance(prepared, LearningOutcome):
         return prepared, None, None
@@ -253,7 +267,7 @@ def _skipped_extraction(
     code: Literal["learning_disabled", "no_eligible_evidence", "baseline_unavailable"],
 ) -> LearningOutcome:
     reasons = {
-        "learning_disabled": "because memory learning is disabled",
+        "learning_disabled": "because project memory is disabled",
         "no_eligible_evidence": "because the run had no eligible evidence",
         "baseline_unavailable": "because the learning baseline was unavailable",
     }
@@ -317,14 +331,16 @@ async def learn_from_run(
         The learning outcome, or None if no attempt could be made.
         Failed extraction is reported to the console without publishing a report.
     """
+    if not config.settings.memory.enabled:
+        return None
     prepared = await _prepare_attempt(parent, console)
     if prepared is None:
         return None
     initial, locator = prepared
     stages, results = parent.stages_dir, parent.results_dir
     assert stages is not None and results is not None
-    learning_enabled = (
-        partial(_learning_enabled, config_path) if config_path is not None else None
+    memory_enabled = (
+        partial(_memory_enabled, config_path) if config_path is not None else None
     )
     async with AsyncExitStack() as stack:
         observation = None
@@ -343,7 +359,7 @@ async def learn_from_run(
         else:
             try:
                 outcome, observation, diagnostic = await _extract(
-                    config, parent, initial, attempt, learning_enabled
+                    config, parent, initial, attempt, memory_enabled
                 )
             except (ValueError, OSError):
                 outcome = failed_extraction(initial, "evidence_or_artifact_unavailable")
@@ -358,7 +374,7 @@ async def learn_from_run(
             outcome,
             observation.snapshot if observation else None,
             console,
-            learning_enabled,
+            memory_enabled,
             observed_losses=observation.lost_issuance_ids
             if observation
             else frozenset(),
@@ -390,12 +406,12 @@ async def _prepare_proposals(
 async def _revalidate_unsaved(
     baseline: SourceSnapshot,
     outcome: LearningOutcome,
-    learning_enabled: Callable[[], bool] | None,
+    memory_enabled: Callable[[], bool] | None,
 ) -> LearningOutcome:
     if not any(needs_revalidation(p) for p in outcome.proposals):
         return outcome
     try:
-        fresh = await fresh_snapshot(baseline, learning_enabled)
+        fresh = await fresh_snapshot(baseline, memory_enabled)
         if fresh.snapshot_id == baseline.snapshot_id:
             return outcome
         return await complete_memory_io(
@@ -413,7 +429,7 @@ async def publish_learning_outcome(
     outcome: LearningOutcome,
     baseline: SourceSnapshot | None,
     console: Console,
-    learning_enabled: Callable[[], bool] | None,
+    memory_enabled: Callable[[], bool] | None,
     observed_losses: frozenset[str] = frozenset(),
 ) -> LearningOutcome:
     """Prepare, apply, and finalize proposals while the caller holds the attempt lock."""
@@ -430,17 +446,15 @@ async def publish_learning_outcome(
     elif baseline is not None:
         # A stale batch cannot write Markdown, but still needs locked retirement.
         outcome = await save_lessons(
-            baseline, outcome, results, learning_enabled, observed_losses
+            baseline, outcome, results, memory_enabled, observed_losses
         )
-        outcome = await _revalidate_unsaved(baseline, outcome, learning_enabled)
+        outcome = await _revalidate_unsaved(baseline, outcome, memory_enabled)
     if (
         outcome.permission_issue is None
         and not outcome.permission_retirement_failed
         and any(p.disposition == "saved" for p in outcome.proposals)
     ):
-        outcome = await organize_lessons(
-            project_root, results, outcome, learning_enabled
-        )
+        outcome = await organize_lessons(project_root, results, outcome, memory_enabled)
     elif baseline is not None:
         outcome = await complete_memory_io(
             partial(verify_report_locations, baseline.project_root, outcome, baseline)
@@ -450,5 +464,5 @@ async def publish_learning_outcome(
     )
 
 
-def _learning_enabled(config_path: Path) -> bool:
-    return load_config(config_path).settings.memory.learn
+def _memory_enabled(config_path: Path) -> bool:
+    return load_config(config_path).settings.memory.enabled

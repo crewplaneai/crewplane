@@ -65,8 +65,20 @@ def validate_execution_plan_semantics(plan: PreflightExecutionPlan) -> None:
 
 
 def validate_execution_graph_semantics(plan: PreflightExecutionPlan) -> None:
+    if not plan.memory_recall_completed and (
+        any(selection.selected for selection in plan.memory_selections)
+        or any(
+            selection.selected
+            for template in plan.foreach_templates
+            for selection in template.memory_selections
+        )
+    ):
+        raise ValueError("Incomplete recall cannot deliver memory selections.")
     plan_contract_memory.validate_memory_contract(
-        plan.nodes, plan.render_plans, plan.memory_selections
+        plan.nodes,
+        plan.render_plans,
+        plan.memory_selections,
+        tuple(plan.foreach_templates),
     )
     nodes_by_id = plan_contract_records.unique_records(plan.nodes, "id", "node")
     plan_contract_records.validate_execution_order(plan.execution_order, nodes_by_id)

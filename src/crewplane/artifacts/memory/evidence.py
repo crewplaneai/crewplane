@@ -1,23 +1,25 @@
-"""Capture verified retained evidence, pack bounded packets, and persist them."""
+"""Capture and persist complete verified invocation evidence."""
 
 from __future__ import annotations
 
 import json
-from collections import Counter
 from dataclasses import dataclass
 from datetime import UTC, datetime
 from typing import TYPE_CHECKING, Literal
 
 from crewplane.architecture.contracts import NodeArtifactRequest
-from crewplane.architecture.safe_file_reads import read_contained_bytes
-from crewplane.artifacts.atomic import json_bytes
+from crewplane.architecture.safe_file_reads import (
+    FileReadLimitExceeded,
+    read_contained_bytes,
+)
+from crewplane.architecture.safe_files import contained_regular_file
 from crewplane.artifacts.expansions import reconstruct_expansions
 from crewplane.artifacts.naming import node_state_relative_path
 from crewplane.artifacts.verification import read_verified_node_artifact
 from crewplane.core.execution_state import NodeState, RunManifest
+from crewplane.core.memory.lesson_comparison import revision_digest
 from crewplane.core.memory.packets import NodeEvidenceContext, PacketContents
 
-from .evidence_priority import selection_order
 from .outcomes import (
     STRUCTURED_LIMIT_BYTES,
     has_new_execution,
@@ -26,8 +28,8 @@ from .outcomes import (
     read_process_evidence,
     read_review,
 )
-from .receipts import PACKET_LIMIT_BYTES, read_packet, save_packet
-from .work import SOURCE_BYTE_LIMIT, NodeWork
+from .receipts import read_packet, save_packet
+from .work import SOURCE_BYTE_LIMIT, IncompleteEvidence, NodeWork, required_producers
 
 if TYPE_CHECKING:
     from pathlib import Path
@@ -53,60 +55,32 @@ class NoEligibleEvidence(ValueError):
 def capture_evidence(
     plan: PreflightExecutionPlan, stages_dir: Path, results_dir: Path
 ) -> EvidencePacket:
-    """Reuse a saved packet or capture and persist evidence for the frozen plan.
-
-    A valid saved packet matching the plan's run ID, run key, and workflow
-    signature is returned without rechecking retained sources. If no packet
-    exists, capture requires a matching succeeded or failed run manifest and
-    collects verified artifacts from memory-enabled nodes with new execution.
-    Receipts follow expanded-plan and numeric invocation order. Primary output
-    excerpts retain the first 4096 characters at most. Verified findings beyond
-    that prefix can appear in a separate supplement from the same invocation.
-
-    Per-node I/O, validation, and decoding failures become omissions. Receipts
-    already collected from that node remain eligible. Invocation failures and
-    unavailable lifecycle, review, or process evidence remain explicit in the
-    qualifications rather than being treated as proof of success. Run-level
-    validation and I/O failures propagate.
-
-    A new packet retains mandatory outcome context, fits within 64 KiB, and
-    contains at least one complete receipt. It is atomically saved to
-    ``stages_dir/manifests/memory/evidence.json`` before being returned.
-
-    Args:
-        plan: Frozen parent execution plan identifying the run and enabled nodes.
-        stages_dir: Parent run's retained execution-stage directory.
-        results_dir: Parent run's retained execution-results directory.
-
-    Returns:
-        The matching saved packet or the newly persisted evidence packet.
-
-    Raises:
-        NoEligibleEvidence: The parent is ineligible, no usable new evidence
-            remains, no complete receipt fits, or mandatory context exceeds
-            the packet bound.
-        ValueError: Saved-packet identity or other run-level validation fails.
-        OSError: A run-level read or packet persistence operation fails.
-    """
-    saved = _read_saved_packet(plan, stages_dir)
-    if saved is not None:
-        return saved
+    """Reverify source bindings even when reusing an existing sealed packet."""
     manifest, outcome = _read_completed_manifest(plan, stages_dir)
     collected = _collect_node_evidence(plan, manifest, stages_dir, results_dir)
-    if not collected.evidence:
+    if not any(item.kind == "agent_output" for item in collected.evidence):
         raise NoEligibleEvidence(
             "No new usable retained evidence from memory-enabled nodes. "
             + " ".join(collected.omissions)
         )
-    packet = pack_evidence(
-        plan,
-        outcome,
-        collected.captured_at,
-        collected.qualifications,
-        collected.evidence,
-        collected.omissions,
-        collected.nodes,
-    )
+    packet = PacketContents(
+        parent_run_id=plan.run_id,
+        parent_run_key=plan.run_key_name,
+        workflow_signature=plan.workflow_signature,
+        parent_outcome=outcome,
+        captured_at=collected.captured_at,
+        qualifications=collected.qualifications,
+        nodes=collected.nodes,
+        evidence=collected.evidence,
+        omissions=collected.omissions,
+    ).seal()
+    saved = _read_saved_packet(plan, stages_dir, packet)
+    if saved is not None:
+        if saved.packet_digest != packet.packet_digest:
+            raise ValueError(
+                "Saved memory evidence no longer matches retained sources."
+            )
+        return saved
     save_packet(stages_dir, packet)
     return packet
 
@@ -122,10 +96,10 @@ def _matches_run(
 
 
 def _read_saved_packet(
-    plan: PreflightExecutionPlan, stages_dir: Path
+    plan: PreflightExecutionPlan, stages_dir: Path, expected: EvidencePacket
 ) -> EvidencePacket | None:
     try:
-        saved = read_packet(stages_dir)
+        saved = read_packet(stages_dir, expected)
     except FileNotFoundError:
         return None
     if not _matches_run(
@@ -144,9 +118,20 @@ def _read_completed_manifest(
         read_contained_bytes(stages_dir, "manifests/run.json", SOURCE_BYTE_LIMIT)
     )
     outcome = manifest.status
-    if outcome not in ("succeeded", "failed") or not _matches_run(
-        plan, manifest.run_id, manifest.run_key_name, manifest.workflow_signature
+    matches = (
+        _matches_run(
+            plan, manifest.run_id, manifest.run_key_name, manifest.workflow_signature
+        )
+        and manifest.workflow_name == plan.workflow_name
+        and manifest.plan_schema_version == plan.plan_schema_version
+    )
+    if not matches and contained_regular_file(
+        stages_dir, "manifests/memory/evidence.json"
     ):
+        raise ValueError(
+            "Saved memory packet does not belong to a matching parent run."
+        )
+    if outcome not in ("succeeded", "failed") or not matches:
         raise NoEligibleEvidence(
             "Memory extraction requires a matching completed, non-cancelled parent run."
         )
@@ -247,10 +232,24 @@ def _collect_node_evidence(
         f"Parent workflow outcome: {manifest.status}. Success does not prove a lesson correct or tests passed.",
         "Agent-reported claims require support. Captured checks record provider observations. Framework lifecycle and process outcomes are context only.",
     )
-    omissions = [
-        f"Generated group {group}: frozen expansion is unavailable or invalid."
-        for group in sorted(expanded.invalid_groups)
-    ]
+    omissions = []
+    for template in plan.foreach_templates:
+        group = template.group_id
+        if group not in expanded.invalid_groups or not any(
+            node.memory for node in template.nodes
+        ):
+            continue
+        # A failed parent may never have reached this group. Once a child has
+        # produced work, its frozen expansion is needed to verify ownership.
+        if manifest.status == "succeeded" or any(
+            event["event_type"] == "invocation_finished"
+            and str(event["node_id"]).startswith(f"{group}.")
+            for event in sources.invocations.events
+        ):
+            raise IncompleteEvidence(f"Incomplete expansion for memory group {group}.")
+        omissions.append(
+            f"Generated group {group}: frozen expansion is unavailable or invalid."
+        )
     evidence: list[EvidenceReceipt] = []
     nodes = []
     for node in expanded.plan.nodes:
@@ -269,12 +268,16 @@ def _collect_node_evidence(
                 sources.node_context(state, review, expanded.plan.memory_selections)
             )
             findings = (
-                sources.read_findings(request, omissions) if node.findings else None
+                sources.read_findings(state, request, omissions)
+                if node.findings
+                else None
             )
             work = NodeWork(
                 stages_dir, node, state, review, sources.invocations, captured_at
             )
             evidence.extend(work.collect(omissions, findings))
+        except IncompleteEvidence:
+            raise
         except (OSError, ValueError) as exc:
             omissions.append(
                 f"{node.id}: retained evidence unavailable, invalid, or oversized ({type(exc).__name__}: {exc})."
@@ -296,11 +299,56 @@ class _RunSources:
     def verified_output(
         self, node: PreflightExecutionNode
     ) -> tuple[NodeState, NodeArtifactRequest] | None:
-        state = _read_matching_node_state(self.plan, node, self.stages_dir)
+        if node.id in self.manifest.resumed_nodes:
+            return None
+        try:
+            state = read_matching_node_state(
+                self.plan, node, self.stages_dir, self.manifest.workflow_identity
+            )
+        except (OSError, ValueError) as exc:
+            checkpoint = any(
+                item.node_id == node.id
+                for item in self.manifest.resumed_review_checkpoints
+            )
+            # Success requires every fresh node to publish state, even when
+            # invocation logging is unavailable. A failed run may never reach it.
+            if self.manifest.status != "succeeded" or checkpoint:
+                selected = (
+                    ()
+                    if checkpoint
+                    else read_review(self.stages_dir, node).selected or ()
+                )
+                if not required_producers(
+                    self.stages_dir, node, self.invocations, selected
+                ):
+                    raise
+            if isinstance(exc, FileReadLimitExceeded):
+                raise IncompleteEvidence(
+                    f"Incomplete evidence for {node.id}: node state exceeds "
+                    f"the verification limit of {STRUCTURED_LIMIT_BYTES} bytes."
+                ) from exc
+            raise IncompleteEvidence(
+                f"Incomplete invocation history for {node.id}."
+            ) from exc
         if not has_new_execution(node, state, self.manifest, self.invocations):
             return None
         request = NodeArtifactRequest(node.id, node.artifact_contract)
-        self._read_artifact(request, "output")
+        if any(
+            item.kind == "output" and item.size_bytes > SOURCE_BYTE_LIMIT
+            for item in state.artifacts
+        ):
+            raise IncompleteEvidence(
+                f"Incomplete evidence for {node.id}: consolidated output exceeds "
+                f"the verification limit of {SOURCE_BYTE_LIMIT} bytes."
+            )
+        try:
+            read_verified_node_artifact(
+                state, self.results_dir, request, "output", SOURCE_BYTE_LIMIT
+            )
+        except (OSError, ValueError) as exc:
+            raise IncompleteEvidence(
+                f"Unverified consolidated output for {node.id}."
+            ) from exc
         return state, request
 
     def node_context(
@@ -315,6 +363,14 @@ class _RunSources:
             node_id=node_id,
             failed_invocations=failed,
             task_scope=_task_scope(selections, node_id),
+            recalled_revisions=tuple(
+                dict.fromkeys(
+                    (section.path, revision_digest(section))
+                    for selection in selections
+                    if selection.node_id == node_id
+                    for section in selection.selected
+                )
+            ),
             qualifications=(
                 *invocation_context,
                 *review.qualifications,
@@ -326,43 +382,37 @@ class _RunSources:
         )
 
     def read_findings(
-        self, request: NodeArtifactRequest, omissions: list[str]
+        self, state: NodeState, request: NodeArtifactRequest, omissions: list[str]
     ) -> VerifiedNodeArtifact | None:
         try:
-            return self._read_artifact(request, "findings")
+            return read_verified_node_artifact(
+                state, self.results_dir, request, "findings", SOURCE_BYTE_LIMIT
+            )
         except (OSError, ValueError) as exc:
             omissions.append(
                 f"{request.node_id}: findings unavailable ({type(exc).__name__}: {exc})."
             )
             return None
 
-    def _read_artifact(
-        self, request: NodeArtifactRequest, kind: Literal["output", "findings"]
-    ) -> VerifiedNodeArtifact:
-        return read_verified_node_artifact(
-            self.stages_dir,
-            self.results_dir,
-            request,
-            kind,
-            SOURCE_BYTE_LIMIT,
-            STRUCTURED_LIMIT_BYTES,
-        )
 
-
-def _read_matching_node_state(
-    plan: PreflightExecutionPlan, node: PreflightExecutionNode, stages_dir: Path
+def read_matching_node_state(
+    plan: PreflightExecutionPlan,
+    node: PreflightExecutionNode,
+    stages_dir: Path,
+    workflow_identity: str,
 ) -> NodeState:
-    state = NodeState.model_validate_json(
-        read_contained_bytes(
-            stages_dir,
-            node_state_relative_path(node.id).as_posix(),
-            STRUCTURED_LIMIT_BYTES,
-        )
+    """Bind the descriptors used for memory verification to one run and node."""
+    payload = read_contained_bytes(
+        stages_dir, node_state_relative_path(node.id).as_posix(), STRUCTURED_LIMIT_BYTES
     )
+    state = NodeState.model_validate_json(payload)
     if (
         not _matches_run(
             plan, state.run_id, state.run_key_name, state.workflow_signature
         )
+        or state.workflow_identity != workflow_identity
+        or state.workflow_name != plan.workflow_name
+        or state.plan_schema_version != plan.plan_schema_version
         or state.node_id != node.id
         or state.expansion != node.expansion
     ):
@@ -396,83 +446,3 @@ def _node_provenance(
             + json.dumps(state.workspace, sort_keys=True)
         )
     return tuple(lineage)
-
-
-def pack_evidence(
-    plan: PreflightExecutionPlan,
-    outcome: _CompletedOutcome,
-    captured_at: str,
-    qualifications: tuple[str, ...],
-    evidence: tuple[EvidenceReceipt, ...],
-    omissions: tuple[str, ...],
-    nodes: tuple[NodeEvidenceContext, ...] = (),
-) -> EvidencePacket:
-    """Return an in-memory packet with whole receipts in their original input order.
-
-    Reserve space for mandatory context before selecting receipts by priority.
-    ``capture_evidence`` saves the returned packet.
-    """
-    context = PacketContents(
-        parent_run_id=plan.run_id,
-        parent_run_key=plan.run_key_name,
-        workflow_signature=plan.workflow_signature,
-        parent_outcome=outcome,
-        qualifications=qualifications,
-        nodes=nodes,
-        evidence=(),
-        omissions=omissions,
-        captured_at=captured_at,
-    )
-    if not _fits_packet_limit(context.seal()):
-        raise NoEligibleEvidence(
-            "Mandatory outcome qualifiers exceed the 64 KiB memory packet bound; extraction skipped rather than omitting uncertainty."
-        )
-    return _select_receipts(context, evidence)
-
-
-def _fits_packet_limit(packet: EvidencePacket) -> bool:
-    return len(json_bytes(packet.model_dump(mode="json"))) <= PACKET_LIMIT_BYTES
-
-
-def _candidate_packet(
-    context: PacketContents,
-    evidence: tuple[EvidenceReceipt, ...],
-    omissions: tuple[str, ...],
-) -> EvidencePacket:
-    return PacketContents.model_validate(
-        {**dict(context), "evidence": evidence, "omissions": omissions}
-    ).seal()
-
-
-def _select_receipts(
-    context: PacketContents, evidence: tuple[EvidenceReceipt, ...]
-) -> EvidencePacket:
-    labels = [
-        f"{item.node_id}: {'selected ' if item.selected else ''}{item.role or ''} {item.kind}"
-        for item in evidence
-    ]
-    excluded = Counter(labels)
-    selected: set[int] = set()
-    packet = None
-    for index in selection_order(evidence):
-        label = labels[index]
-        excluded[label] -= 1
-        items = tuple(evidence[i] for i in sorted((*selected, index)))
-        omissions = context.omissions + tuple(
-            f"{name}: {count} omitted by packet byte bound."
-            for name, count in sorted(excluded.items())
-            if count
-        )
-        candidate = _candidate_packet(context, items, omissions)
-        if _fits_packet_limit(candidate):
-            selected.add(index)
-            packet = candidate
-        else:
-            excluded[label] += 1
-    if packet and any(
-        item.kind in {"agent_output", "captured_check"} for item in packet.evidence
-    ):
-        return packet
-    raise NoEligibleEvidence(
-        "No complete work evidence fits with mandatory context and omissions."
-    )

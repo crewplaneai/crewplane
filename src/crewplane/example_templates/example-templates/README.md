@@ -47,9 +47,9 @@ Before running your chosen example:
   and [existing-change](https://github.com/crewplaneai/crewplane/blob/master/docs/examples/review-existing-change.md)
   recipes.
 - Run `crewplane memory init` to prepare project memory. The first participating
-  executor in workflow declaration order handles learning by default. Use
-  `settings.memory.extractor` to select another configured agent or
-  `settings.memory.learn: false` for recall only.
+  executor in workflow declaration order handles recall and learning by default.
+  Set `settings.memory.extractor` to select another agent or
+  `settings.memory.enabled: false` to disable both across all workflows.
   See the [project memory guide](https://github.com/crewplaneai/crewplane/blob/master/docs/guides/project-memory.md)
   before sending retained task evidence to an extractor.
 - Workspace examples need a supported clean Git repository,

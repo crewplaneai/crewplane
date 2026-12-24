@@ -26,6 +26,10 @@ print(
             "config_resource": templates.CONFIG_TEMPLATE.is_file(),
             "default_workflow_resource": templates.DEFAULT_WORKFLOW_TEMPLATE.is_file(),
             "library_resources": len(templates.discover_workflow_library_templates()),
+            "memory_recall_resource": "{{var:memory_candidates}}"
+            in files("crewplane")
+            .joinpath("resources/workflows/memory-recall.task.md")
+            .read_text(encoding="utf-8"),
             "memory_extraction_resource": "{{var:memory_evidence}}"
             in files("crewplane")
             .joinpath("resources/workflows/memory-extraction.task.md")

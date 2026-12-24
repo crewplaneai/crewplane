@@ -418,9 +418,9 @@ def test_consent_displays_only_current_wheels_and_enforced_space_before_download
     total = sum(item.size for item in (*profile.sources, *current.packages))
     assert (
         "Project memory ready at .crewplane/memory/MEMORY.md (2 Markdown files).\n"
-        "Crewplane can now save lessons from runs and recall them by keyword.\n\n"
+        "Recall and learning can send tasks, lessons and agent answers to a provider.\n\n"
         "Optional numerical evaluation assets · test-only (onnx-cpu)\n"
-        "  Workflow recall and memory search use keyword retrieval.\n"
+        "  Memory search runs locally. Workflow recall uses the memory provider.\n"
         f"  Download {total / 1000:.1f} kB from example.invalid and wheels.example.invalid\n"
         "  Requires 3.0 MB free at ~/.cache/crewplane/memory\n\n"
         "Download models for retrieval evaluation? [y/N]"
@@ -671,7 +671,9 @@ def test_missing_trust_profile_fails_before_consent_or_writes(
     before = filesystem_snapshot(case.root.parent)
     result = case.runner.invoke(app, ["memory", "init"])
     assert result.exit_code == 0, result.output
-    assert "recall them by keyword" in result.output
+    assert (
+        "Recall and learning can send tasks, lessons and agent answers" in result.output
+    )
     assert "Optional numerical evaluation assets are unavailable" in result.output
     assert filesystem_snapshot(case.root.parent) == before
 
@@ -707,7 +709,7 @@ def test_plain_init_keeps_lexical_ready_when_optional_profile_is_unavailable(
     result = case.runner.invoke(app, ["memory", "init"])
     assert result.exit_code == 0, result.output
     assert (
-        "recall them by keyword" in result.output
+        "Recall and learning can send tasks, lessons and agent answers" in result.output
         and "No numerical runtime" in result.output
     )
     assert (case.root / MEMORY_ROOT / MEMORY_FILE).is_file()

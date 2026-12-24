@@ -2,7 +2,6 @@ from __future__ import annotations
 
 import asyncio
 from collections.abc import Callable
-from contextvars import copy_context
 from dataclasses import dataclass, field
 from functools import partial
 from pathlib import Path
@@ -10,11 +9,8 @@ from typing import Literal, Self
 
 from rich.console import Console
 
-from crewplane.adapters.invokers.cli_invoker.capabilities import cli_reasoning_default
 from crewplane.architecture.contracts.invocation_failures import InvocationFailureError
-from crewplane.artifacts.memory.evidence import (
-    NoEligibleEvidence,
-)
+from crewplane.artifacts.memory.io import complete_memory_io
 from crewplane.artifacts.memory.receipts import (
     ExtractionAttempt,
     ExtractionReceipt,
@@ -23,19 +19,17 @@ from crewplane.artifacts.memory.receipts import (
 from crewplane.cli.run.completion import CompletedRun, RunArtifactLocations
 from crewplane.cli.run.execution import execute_workflow_run
 from crewplane.cli.run.observability import WorkflowCancelledByUser
-from crewplane.cli.run.preflight import uses_cli_invoker, uses_mock_invoker
+from crewplane.cli.run.resume import workflow_identity_for_source
 from crewplane.core.config import Config
 from crewplane.core.memory.candidates import CandidateDocument, parse_candidates
 from crewplane.core.memory.learning import Proposal
 from crewplane.core.memory.packets import EvidencePacket
 from crewplane.core.preflight.source import PreflightWorkflowSource
-from crewplane.core.workflow.markdown import parse_workflow_markdown_text
-from crewplane.core.workflow.models import WorkflowPlan
 from crewplane.runtime.agent.process.drain import unconfirmed_process_cleanup
 from crewplane.runtime.exception_chain import find_exception
-from crewplane.version import SCHEMA_VERSION
 
-from .extraction_verification import verified_extraction_output
+from .children import child_config, child_source
+from .extraction_verification import MemoryChild, verified_child_output
 
 type CandidateClassifier = Callable[[CandidateDocument], tuple[Proposal, ...]]
 
@@ -77,54 +71,8 @@ class ExtractionResult:
         )
 
 
-def extraction_source(
-    config: Config, extractor: str, project_root: Path
-) -> PreflightWorkflowSource:
-    """Read the packaged one-node task and select the configured extractor.
-
-    Workflow validation and resource read errors propagate before child allocation.
-    """
-    path = (
-        Path(__file__).resolve().parents[2]
-        / "resources"
-        / "workflows"
-        / "memory-extraction.task.md"
-    )
-    text = path.read_text(encoding="utf-8").replace(
-        "__SCHEMA_VERSION__", SCHEMA_VERSION
-    )
-    payload = parse_workflow_markdown_text(path, text)
-    workflow = WorkflowPlan.model_validate(
-        {key: value for key, value in payload.items() if key != "imports"}
-    )
-    provider = workflow.nodes[0].providers[0]
-    provider.provider = extractor
-    provider.reasoning = (
-        cli_reasoning_default(
-            config.agents[extractor], provider.reasoning, project_root
-        )
-        if uses_cli_invoker(config)
-        else None
-    )
-    return PreflightWorkflowSource.from_workflow(
-        workflow, workflow_content=text, root_workflow_path=path
-    )
-
-
-def extraction_config(config: Config) -> Config:
-    """Isolate the extraction child and scope its mock fixture to this run."""
-    settings = config.settings.model_copy(deep=True)
-    settings.memory.learn = False
-    settings.workspace.enabled = False
-    if uses_mock_invoker(config):
-        settings.integrations.invoker.implementation = (
-            "crewplane.adapters.invokers.mock:MemoryExtractionMockAdapter"
-        )
-    return config.model_copy(update={"settings": settings})
-
-
 def retained_extraction_result(
-    state_dir: Path, receipt: ExtractionReceipt, packet: EvidencePacket
+    state_dir: Path, receipt: ExtractionReceipt, expected: MemoryChild
 ) -> str:
     """Read verified canonical output without invoking the provider or writing.
 
@@ -134,7 +82,11 @@ def retained_extraction_result(
     ExtractionCleanupError; file and validation errors propagate unchanged.
     """
     require_extraction_completion(receipt)
-    return verified_extraction_output(state_dir, receipt, packet)
+    if not receipt.extraction_run_id or not receipt.extraction_run_key:
+        raise ValueError("Missing extraction child identity.")
+    return verified_child_output(
+        state_dir, receipt.extraction_run_key, receipt.extraction_run_id, expected
+    )
 
 
 async def execute_extraction(
@@ -154,8 +106,8 @@ async def execute_extraction(
     """
     if parent.stages_dir is None:
         raise ValueError("Parent artifacts are required for extraction.")
-    source = await _complete_extraction_io(
-        partial(extraction_source, config, extractor, parent.project_root)
+    source = await complete_memory_io(
+        partial(child_source, config, extractor, parent.project_root, "extraction")
     )
     # Before a child acquires resources, a completed preflight failure is safe to retry.
     # Execution's finally block replaces these facts with its own cleanup/release result.
@@ -168,8 +120,12 @@ async def execute_extraction(
     except asyncio.CancelledError as exc:
         return await _finalize_failed_extraction(packet, locations, attempt, exc)
     try:
+        variables = {
+            "memory_evidence": await complete_memory_io(packet.answer_input),
+            "memory_context": memory_context,
+        }
         child = await _run_extraction_child(
-            config, source, parent, packet, memory_context, locations
+            config, source, parent, variables, locations
         )
     except (Exception, asyncio.CancelledError) as exc:
         return await _finalize_failed_extraction(packet, locations, attempt, exc)
@@ -178,8 +134,18 @@ async def execute_extraction(
         return ExtractionResult.provider_failure(
             child.terminal_error, receipt.extraction_run_key, child.summary_path
         )
+    assert child.plan is not None
+    expected = MemoryChild(
+        "extract",
+        extractor,
+        child.plan,
+        variables,
+        workflow_identity_for_source(source, parent.project_root),
+        source,
+        parent.project_root,
+    )
     return await _validate_extraction_result(
-        parent.state_dir, receipt, packet, attempt, classify
+        parent.state_dir, receipt, expected, attempt, classify
     )
 
 
@@ -187,23 +153,19 @@ async def _run_extraction_child(
     config: Config,
     source: PreflightWorkflowSource,
     parent: CompletedRun,
-    packet: EvidencePacket,
-    memory_context: str,
+    variables: dict[str, str],
     locations: RunArtifactLocations,
 ) -> CompletedRun:
     async with asyncio.timeout(config.settings.memory.extraction_timeout_seconds):
         return await execute_workflow_run(
-            extraction_config(config),
+            child_config(config, "extraction"),
             source,
             force=True,
             no_live=True,
             console=Console(quiet=True),
             project_root=parent.project_root,
             state_dir=parent.state_dir,
-            runtime_variables={
-                "memory_evidence": packet.model_dump_json(indent=2),
-                "memory_context": memory_context,
-            },
+            runtime_variables=variables,
             defer_terminal_failure=True,
             artifact_locations=locations,
         )
@@ -212,17 +174,17 @@ async def _run_extraction_child(
 async def _validate_extraction_result(
     state_dir: Path,
     receipt: ExtractionReceipt,
-    packet: EvidencePacket,
+    expected: MemoryChild,
     attempt: ExtractionAttempt,
     classify: CandidateClassifier,
 ) -> ExtractionResult:
     try:
-        markdown = await _complete_extraction_io(
-            partial(retained_extraction_result, state_dir, receipt, packet)
+        markdown = await complete_memory_io(
+            partial(retained_extraction_result, state_dir, receipt, expected)
         )
         document = parse_candidates(markdown)
     except (ValueError, OSError):
-        return await _complete_extraction_io(
+        return await complete_memory_io(
             partial(_record_invalid_output, attempt, receipt)
         )
 
@@ -237,7 +199,7 @@ async def _validate_extraction_result(
         return ExtractionResult(proposals, child_key=receipt.extraction_run_key)
 
     # Cancellation must drain classification and its receipt before unlocking.
-    return await _complete_extraction_io(classify_and_record)
+    return await complete_memory_io(classify_and_record)
 
 
 def _record_invalid_output(
@@ -349,35 +311,4 @@ def require_extraction_completion(receipt: ExtractionReceipt) -> None:
 
 
 async def _save_receipt(attempt: ExtractionAttempt, receipt: ExtractionReceipt) -> None:
-    await _complete_extraction_io(partial(save_extraction, attempt, receipt))
-
-
-async def _complete_extraction_io[T](operation: Callable[[], T]) -> T:
-    """Drain file I/O before unlocking, then propagate cancellation with its cause.
-
-    Keep the executor future independent of task cancellation, including runner
-    shutdown and repeated cancellation while waiting for the worker.
-    NoEligibleEvidence is an expected skip and does not override cancellation.
-    """
-    worker = asyncio.get_running_loop().run_in_executor(
-        None, copy_context().run, operation
-    )
-    cancelled: asyncio.CancelledError | None = None
-    while not worker.done():
-        try:
-            await asyncio.wait((worker,))
-        except asyncio.CancelledError as exc:
-            cancelled = exc
-    try:
-        result = worker.result()
-    except NoEligibleEvidence:
-        if cancelled is not None:
-            raise cancelled from None
-        raise
-    except Exception as exc:
-        if cancelled is not None:
-            raise cancelled from exc
-        raise
-    if cancelled is not None:
-        raise cancelled
-    return result
+    await complete_memory_io(partial(save_extraction, attempt, receipt))

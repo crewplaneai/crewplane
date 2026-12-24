@@ -10,15 +10,16 @@ from crewplane.core.preflight import PreflightCompilationPreview, PreflightExecu
 from .context import WorkflowRunContext
 from .execution_helpers import fulfill_historical_branch_exports, handle_duplicate_skip
 from .manifest import print_resume_context_message
-from .resume import ResumePlan, build_resume_plan
+from .resume import ResumePlan, SuccessfulRunLookup, build_resume_plan
 
 
 def prepare_run_resume(
     context: WorkflowRunContext,
     preview: PreflightCompilationPreview,
     force: bool,
-) -> ResumePlan | None:
-    """Reconcile history before allocation; return None for a duplicate skip."""
+    successful_lookup: SuccessfulRunLookup | None = None,
+) -> ResumePlan:
+    """Reconcile history before allocation; keep the matched run on a duplicate skip."""
     resume_plan = build_resume_plan(
         context.config,
         context.source,
@@ -26,9 +27,10 @@ def prepare_run_resume(
         context.project_root,
         context.state_dir,
         force,
+        successful_lookup,
     )
     if handle_duplicate_skip(context, preview, resume_plan):
-        return None
+        return resume_plan
     resume_source = resume_plan.decision.resume_source
     if resume_source is not None:
         fulfill_historical_branch_exports(

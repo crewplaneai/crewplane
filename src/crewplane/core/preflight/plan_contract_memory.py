@@ -2,7 +2,12 @@
 
 from __future__ import annotations
 
+from typing import TYPE_CHECKING
+
 from crewplane.core.memory.selection import MemorySelection
+
+if TYPE_CHECKING:
+    from .models import CompiledForeach
 
 from .compiled_records import PreflightExecutionNode, RenderPlan, RenderStream
 
@@ -11,6 +16,7 @@ def validate_memory_contract(
     nodes: list[PreflightExecutionNode],
     render_plans: list[RenderPlan],
     selections: list[MemorySelection],
+    templates: tuple[CompiledForeach, ...] = (),
 ) -> None:
     """Validate frozen recall coverage and role-stream append constraints.
 
@@ -25,24 +31,54 @@ def validate_memory_contract(
             the first failed check.
         pydantic.ValidationError: A serialized frozen selection is invalid.
     """
-    _validate_role_coverage(nodes, selections)
+    literal = {
+        template.group_id: template
+        for template in templates
+        if isinstance(template.items, list)
+    }
+    counts = {
+        node.id: len(template.items)
+        for template in literal.values()
+        for node in template.nodes
+    }
+    _validate_role_coverage(nodes, selections, counts, set(literal))
     renders = {render.node_id: render for render in render_plans}
     for selection in selections:
         validated = MemorySelection.model_validate(selection.model_dump(mode="json"))
         stream = _owned_role_stream(renders.get(selection.node_id), selection)
-        _validate_memory_append(stream, validated)
+        if selection.node_id in counts:
+            if len(stream.fragments) != validated.append_after_fragment_count:
+                raise ValueError("Literal template memory append boundary changed.")
+        else:
+            _validate_memory_append(stream, validated)
 
 
 def _validate_role_coverage(
-    nodes: list[PreflightExecutionNode], selections: list[MemorySelection]
+    nodes: list[PreflightExecutionNode],
+    selections: list[MemorySelection],
+    counts: dict[str, int],
+    literal_groups: set[str],
 ) -> None:
-    expected = {
-        (node.id, provider.role.value)
-        for node in nodes
-        if node.memory
-        for provider in node.provider_records
-    }
-    keys = [(selection.node_id, selection.role) for selection in selections]
+    expected: set[tuple[str, str, int | None]] = set()
+    for node in nodes:
+        if not node.memory:
+            continue
+        expansion = node.expansion
+        ordinal = (
+            expansion.ordinal
+            if expansion and expansion.group_id in literal_groups
+            else None
+        )
+        indices = range(counts[node.id]) if node.id in counts else (ordinal,)
+        expected.update(
+            (node.id, provider.role.value, index)
+            for provider in node.provider_records
+            for index in indices
+        )
+    keys = [
+        (selection.node_id, selection.role, selection.item_index)
+        for selection in selections
+    ]
     if len(keys) != len(set(keys)) or set(keys) != expected:
         raise ValueError(
             "Memory selections must match every enabled scheduled role exactly once."

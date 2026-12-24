@@ -7,14 +7,14 @@ from contextlib import nullcontext
 from dataclasses import replace
 from pathlib import Path
 from types import SimpleNamespace
-from unittest.mock import AsyncMock, Mock
+from unittest.mock import AsyncMock, Mock, patch
 
 import pytest
 from rich.console import Console
 
 from crewplane.architecture.contracts import CommandResult
 from crewplane.artifacts.memory.scoring_assets import prepare_assets
-from crewplane.cli.memory import preflight, scoring
+from crewplane.cli.memory import preflight, recall, scoring
 from crewplane.cli.run.preflight import compile_workflow_preview
 from crewplane.core.memory import policy
 from crewplane.core.memory.scoring import RerankRequest, RerankResult, TokenOmission
@@ -29,9 +29,14 @@ from tests.helpers.hybrid_memory import (
 from tests.helpers.memory import compatible_lesson, initialize_memory
 from tests.helpers.memory_scoring_assets import write_scoring_assets
 from tests.helpers.platforms import requires_project_memory
-from tests.helpers.project_memory import memory_config, memory_workflow
+from tests.helpers.project_memory import (
+    evaluate_captured_roles,
+    memory_config,
+    memory_workflow,
+)
 
 
+@patch.object(recall, "resolve_recall", new=evaluate_captured_roles)
 def compile_at(root, prompt="protected reads", review=None, variables=None):
     config = memory_config()
     return compile_workflow_preview(
@@ -74,7 +79,7 @@ def test_missing_assets_use_read_only_lexical_fallback(
 
 
 @requires_project_memory
-def test_production_recall_uses_lexical_selection_with_numerical_assets(
+def test_production_preview_awaits_recall_while_local_search_stays_lexical(
     tmp_path, monkeypatch
 ):
     initialize_memory(
@@ -84,7 +89,16 @@ def test_production_recall_uses_lexical_selection_with_numerical_assets(
     assets = Mock(wraps=preflight.use_prepared_assets)
     monkeypatch.setattr(preflight, "use_prepared_assets", assets)
 
-    preview = compile_at(tmp_path)
+    preview = compile_workflow_preview(
+        memory_config(),
+        PreflightWorkflowSource.from_workflow(
+            memory_workflow("protected reads"), project_memory_enabled=True
+        ),
+        Console(),
+        True,
+        "read_only",
+        tmp_path,
+    )
     selection = asyncio.run(
         preflight.search_memory(
             tmp_path, "protected reads", memory_config().settings.memory
@@ -94,9 +108,10 @@ def test_production_recall_uses_lexical_selection_with_numerical_assets(
     assert not preview.has_errors(), preview.diagnostics
     (planned,) = preview.memory_selections
     assets.assert_not_called()
-    for recall in (planned, selection):
-        assert recall.retrieval_mode == "lexical"
-        assert "Retain protections." in recall.rendered
+    assert preview.pending_memory_roles == 1 and preview.workflow_signature is None
+    assert planned.retrieval_mode == "none" and not planned.rendered
+    assert selection.retrieval_mode == "lexical"
+    assert "Retain protections." in selection.rendered
 
 
 @requires_project_memory

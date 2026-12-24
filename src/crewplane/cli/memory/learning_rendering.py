@@ -26,7 +26,6 @@ def message(outcome: LearningOutcome) -> str:
     counts = outcome.counts()
     if outcome.extraction_status == "skipped":
         reason = {
-            "learning_disabled": "because project memory learning is disabled",
             "no_eligible_evidence": "because this run had no eligible evidence",
         }.get(outcome.extraction_reason_code, outcome.extraction_reason)
         return f"Learning skipped {reason.rstrip('.')}."

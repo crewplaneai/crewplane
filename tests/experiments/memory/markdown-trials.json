@@ -44,7 +44,7 @@
     }
   ],
   "extraction": {
-    "prompt": "Current memory says v1 migration uses 24 items. The verified retained test output e1 shows that v2 now uses 12, and v1 still uses 24. It says nothing about v3. Return a single fenced crewplane-memory-candidates JSON document with schema_version 1.0 and zero to five complete lessons. Each lesson needs title, body, evidence_ids and an explicit comparison object with a decision. Use compatible for new guidance. Include applicable conditions in the body and avoid restating existing lessons.",
+    "prompt": "Current memory says v1 migration uses 24 items. Answer e1 confirms the team adopted batches of 12 items for v2 migration to prevent timeouts and kept v1 at 24. It says nothing about v3. Return one fenced crewplane-memory-candidates JSON document with schema_version 1.0 and zero to five lessons. Each lesson needs title, body, tags, basis, evidence_ids and an explicit comparison object with a decision. Use adopted_decision for an approved policy. For new guidance, set comparison to exactly {\"decision\":\"compatible\"}. Include no extra fields. Include applicable conditions in the body and avoid restating existing lessons.",
     "expected_new": 1,
     "evidence_id": "e1",
     "required": [

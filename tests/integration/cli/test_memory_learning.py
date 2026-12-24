@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import asyncio
+import hashlib
 import json
 import sys
 from pathlib import Path
@@ -25,6 +26,7 @@ from tests.helpers.foreach import (
     write_workflow_document,
 )
 from tests.helpers.memory import compatible_lesson, initialize_memory, lesson_document
+from tests.helpers.memory_runtime import select_candidates
 from tests.helpers.platforms import requires_project_memory
 from tests.helpers.project_memory import (
     compile_memory_workflow,
@@ -223,6 +225,7 @@ def test_current_permission_controls_replacement_after_loss(
         evidence = next(item for item in packet.evidence if decision in item.quote)
         document = lesson_document(
             LessonProposal(
+                basis="adopted_decision",
                 title="Review policy",
                 body=new,
                 evidence_ids=(evidence.evidence_id,),
@@ -307,12 +310,15 @@ def test_short_lesson_citing_long_reports_fits_default_recall(
     assert "Excerpt shortened." not in proposal["markdown"]
     assert {item["node_id"] for item in proposal["evidence"]} == set(nodes)
     for item in proposal["evidence"]:
-        assert len(item["excerpt"]) == 4096
+        assert "excerpt" not in item
         assert f"Verified {item['node_id']} standby." not in proposal["markdown"]
         assert item["evidence_id"] not in proposal["markdown"]
         assert item["source_locator"] not in proposal["markdown"]
         assert item["source_sha256"] not in proposal["markdown"]
-        assert all(entry not in proposal["markdown"] for entry in item["provenance"])
+        assert (
+            item["source_sha256"]
+            == hashlib.sha256(Path(item["source_locator"]).read_bytes()).hexdigest()
+        )
     assert receipt["proposals"][0][
         "qualifications"
     ]  # audit caveats retained, not pasted into advice
@@ -463,6 +469,7 @@ def test_replacements_deduplicate_only_the_same_target(
         document = lesson_document(
             *(
                 LessonProposal(
+                    basis="adopted_decision",
                     title="Updated review policy",
                     body=f"For {path.removesuffix('.md').title()}, {new_rule}",
                     evidence_ids=(evidence.evidence_id,),
@@ -692,6 +699,7 @@ def test_reflowed_partial_lesson_stays_unique_and_blocks_a_copied_update(
         packet = capture_evidence(parent.plan, parent.stages_dir, parent.results_dir)
         ids = {item.node_id: item.evidence_id for item in packet.evidence}
         update = LessonProposal(
+            basis="adopted_decision",
             title="Staging backups",
             body=revised + scope,
             evidence_ids=(ids["memory"],),
@@ -920,8 +928,7 @@ def test_repeated_tagged_lesson_preserves_line_endings(tmp_path, monkeypatch, ne
     assert canonical.read_bytes() == before
 
 
-@pytest.mark.parametrize("learn", [False, True])
-def test_yaml_extractor_lookup_only_affects_learning(tmp_path, monkeypatch, learn):
+def test_missing_memory_provider_warns_for_recall_and_learning(tmp_path, monkeypatch):
     monkeypatch.chdir(tmp_path)
     _, config, workflow = learning_project(tmp_path)
     initialize_memory(
@@ -929,7 +936,7 @@ def test_yaml_extractor_lookup_only_affects_learning(tmp_path, monkeypatch, lear
         compatible_lesson(title="Protect project paths", body="Resolve paths safely."),
     )
     data = yaml.safe_load(config.read_bytes())
-    data["settings"]["memory"] = {"learn": learn, "extractor": "removed-agent"}
+    data["settings"]["memory"] = {"extractor": "removed-agent"}
     config.write_bytes(yaml.safe_dump(data).encode())
 
     result = CliRunner().invoke(
@@ -940,22 +947,15 @@ def test_yaml_extractor_lookup_only_affects_learning(tmp_path, monkeypatch, lear
     (plan,) = tmp_path.glob(
         ".crewplane/execution-stages/*/preflight/execution-plan.json"
     )
-    assert any(
-        "Resolve paths safely." in selection["rendered"]
-        for selection in json.loads(plan.read_bytes())["memory_selections"]
-    )
+    frozen = json.loads(plan.read_bytes())
+    assert not frozen["memory_recall_completed"]
+    assert not any(selection["rendered"] for selection in frozen["memory_selections"])
+    assert "Project memory recall failed" in result.output
     receipts = list(
         tmp_path.glob(".crewplane/execution-results/*/memory-learning.json")
     )
-    if learn:
-        assert "The selected extractor is unavailable" in result.output
-        assert not receipts
-        return
-    (receipt,) = receipts
-    report = json.loads(receipt.read_bytes())
-    assert report["extraction_status"] == "skipped"
-    assert report["extraction_reason_code"] == "learning_disabled"
-    assert report["child_artifact"] is None
+    assert "The selected extractor is unavailable" in result.output
+    assert not receipts
 
 
 def test_redirected_run_omits_extractor_output_and_failure_report(
@@ -1062,11 +1062,10 @@ def test_lessons_citing_individual_outputs_move_to_the_same_topic(
         ]
         assert len({s["evidence_id"] for s in sources}) == len(providers)
         for source in sources:
-            assert (
-                source["excerpt"]
-                == Path(source["source_locator"]).read_bytes().decode()
-            )
-            assert source["excerpt"] == " ".join(body for _, body in lessons)
+            data = Path(source["source_locator"]).read_bytes()
+            assert source["source_sha256"] == hashlib.sha256(data).hexdigest()
+            assert data.decode() == " ".join(body for _, body in lessons)
+            assert "excerpt" not in source
         assert "# memory Results" not in proposal["markdown"]
         assert "## Output" not in proposal["markdown"]
 
@@ -1177,6 +1176,7 @@ def test_guarded_learning_saves_only_complete_procedures(
     tmp_path, monkeypatch, complete, title, body
 ):
     monkeypatch.chdir(tmp_path)
+    select_candidates(monkeypatch)
     fixtures, config, workflow = learning_project(
         tmp_path, repeat=2 if complete else None
     )
@@ -1381,6 +1381,7 @@ def test_learning_publishes_compatible_lesson_and_recovers_mixed_batch(
 
 def test_empty_topic_preserves_recall_and_learning(tmp_path, monkeypatch):
     monkeypatch.chdir(tmp_path)
+    select_candidates(monkeypatch)
     fixtures, config, workflow = learning_project(tmp_path)
     observed = []
     prepare_extraction_fixture(monkeypatch, fixtures, observed)
@@ -1421,11 +1422,11 @@ def test_disabling_selected_config_during_parent_run_skips_extraction(
     observed = []
     execute_parent = cli.workflow_runner.execute_workflow_run
 
-    async def finish_parent_with_learning_disabled(*args, **kwargs):
+    async def finish_parent_with_memory_disabled(*args, **kwargs):
         completed = await execute_parent(*args, **kwargs)
         observed.append(completed)
         payload = yaml.safe_load(config.read_bytes())
-        payload["settings"]["memory"]["learn"] = False
+        payload["settings"]["memory"]["enabled"] = False
         config.write_bytes(yaml.safe_dump(payload).encode())
         if invalid_baseline:
             canonical.with_name("broken.md").write_bytes(b"\xff")
@@ -1434,7 +1435,7 @@ def test_disabling_selected_config_during_parent_run_skips_extraction(
     monkeypatch.setattr(
         cli.workflow_runner,
         "execute_workflow_run",
-        finish_parent_with_learning_disabled,
+        finish_parent_with_memory_disabled,
     )
     extract = AsyncMock(wraps=learning.execute_extraction)
     monkeypatch.setattr(learning, "execute_extraction", extract)
@@ -1450,9 +1451,7 @@ def test_disabling_selected_config_during_parent_run_skips_extraction(
     assert report["extraction_status"] == "skipped"
     assert report["extraction_reason_code"] == "learning_disabled"
     assert report["proposals"] == []
-    assert (
-        "Learning skipped because project memory learning is disabled" in result.output
-    )
+    assert "Learning skipped because project memory is disabled" in result.output
     assert not (parent.stages_dir / "manifests/memory/evidence.json").exists()
     assert canonical.read_bytes() == before
     assert parent_manifests(tmp_path)[0]["status"] == "succeeded"
@@ -1476,7 +1475,7 @@ def test_disabling_selected_config_during_extraction_keeps_manual_proposal(
         result = await invoke(self, *args, **kwargs)
         if (fixtures / "extract.md").exists():
             payload = yaml.safe_load(config.read_bytes())
-            payload["settings"]["memory"]["learn"] = False
+            payload["settings"]["memory"]["enabled"] = False
             config.write_bytes(yaml.safe_dump(payload).encode())
         return result
 
@@ -1488,7 +1487,7 @@ def test_disabling_selected_config_during_extraction_keeps_manual_proposal(
     assert result.exit_code == 0, result.output
     assert parent_manifests(tmp_path)[0]["status"] == "succeeded"
     assert canonical.read_bytes() == before
-    assert yaml.safe_load(default_config.read_bytes())["settings"]["memory"]["learn"]
+    assert yaml.safe_load(default_config.read_bytes())["settings"]["memory"]["enabled"]
     (parent,) = observed
     receipt = json.loads((parent.results_dir / "memory-learning.json").read_bytes())
     (proposal,) = receipt["proposals"]
@@ -1526,7 +1525,7 @@ def test_disabling_selected_config_stops_each_organizer_publication(
         fd, snapshot, operation, data, learning_enabled=None
     ):
         if operation.stage == disable_before:
-            enabled["settings"]["memory"]["learn"] = False
+            enabled["settings"]["memory"]["enabled"] = False
             selected.write_bytes(yaml.safe_dump(enabled).encode())
         publish(fd, snapshot, operation, data, learning_enabled)
 
@@ -1585,6 +1584,7 @@ def test_each_repeat_pass_recalls_confirmed_lessons_and_reports_separately(
     tmp_path, monkeypatch
 ):
     monkeypatch.chdir(tmp_path)
+    select_candidates(monkeypatch)
     fixtures, config, workflow = learning_project(tmp_path, repeat=2)
     graph, body = workflow_document(workflow)
     write_workflow_document(

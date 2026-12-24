@@ -7,8 +7,12 @@ from typing import Literal
 from rich.console import Console
 
 from crewplane.artifacts.memory.completion import RunCompletionReceipt, save_completion
+from crewplane.artifacts.run_history import RunHistoryRecord
 from crewplane.core.execution_state import TerminalRunStatus
-from crewplane.core.preflight.models import PreflightExecutionPlan
+from crewplane.core.preflight.models import (
+    PreflightCompilationPreview,
+    PreflightExecutionPlan,
+)
 from crewplane.observability import PersistentRunLogger
 
 from .branch_export_output import print_branch_export_fulfillments
@@ -40,6 +44,8 @@ class CompletedRun:
     cleanup_confirmed: bool = False
     lock_released: bool = False
     result_displayed: bool = False
+    matched_run: RunHistoryRecord | None = None
+    matched_preview: PreflightCompilationPreview | None = None
     proof_error: str | None = None
     summary_path: Path | None = None
 

@@ -45,6 +45,26 @@ def test_plain_init_and_doctor_work_without_agent_config_or_executor(
     assert filesystem_snapshot(tmp_path) == before
 
 
+@pytest.mark.parametrize(
+    "arguments,exit_code",
+    [(["doctor"], 0), (["init"], 1), (["search", "protected reads"], 1)],
+)
+def test_disabled_memory_commands_leave_project_untouched(
+    tmp_path, monkeypatch, arguments, exit_code
+):
+    monkeypatch.chdir(tmp_path)
+    state = tmp_path / ".crewplane"
+    (state / "memory").mkdir(parents=True)
+    (state / "memory/MEMORY.md").write_bytes(b"\xff")
+    (state / "config.yml").write_bytes(b"settings: {memory: {enabled: false}}\n")
+    before = filesystem_snapshot(tmp_path)
+    result = CliRunner().invoke(app, ["memory", *arguments])
+    assert result.exit_code == exit_code, result.output
+    assert "disabled" in result.output
+    assert "settings.memory.enabled" in result.output
+    assert filesystem_snapshot(tmp_path) == before
+
+
 def test_doctor_reports_lexical_readiness_when_semantic_cache_overlaps_project(
     tmp_path, monkeypatch
 ):

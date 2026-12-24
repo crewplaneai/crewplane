@@ -20,7 +20,6 @@ from crewplane.core.memory.packets import EvidencePacket
 
 from .locking import memory_lock
 
-PACKET_LIMIT_BYTES = 64 * 1024
 RECEIPT_LIMIT_BYTES = 16 * 1024 * 1024
 
 
@@ -75,18 +74,17 @@ def publish_receipt(stages_dir: Path, filename: str, payload: object) -> Path:
     )
 
 
-def read_packet(stages_dir: Path) -> EvidencePacket:
+def read_packet(stages_dir: Path, expected: EvidencePacket) -> EvidencePacket:
+    # ISO capture timestamps can omit the decimal point and six fractional digits.
+    timestamp_slack = 7 * (1 + len(expected.evidence))
+    limit = len(json_bytes(expected.model_dump(mode="json"))) + timestamp_slack
     return read_model_receipt(
-        stages_dir, "manifests/memory/evidence.json", PACKET_LIMIT_BYTES, EvidencePacket
+        stages_dir, "manifests/memory/evidence.json", limit, EvidencePacket
     )
 
 
 def save_packet(stages_dir: Path, packet: EvidencePacket) -> None:
     payload = packet.model_dump(mode="json")
-    if len(json_bytes(payload)) > PACKET_LIMIT_BYTES:
-        raise ValueError(
-            "Memory evidence packet exceeds 64 KiB; mandatory context cannot be silently truncated."
-        )
     publish_receipt(stages_dir, "evidence.json", payload)
 
 
@@ -115,7 +113,11 @@ def save_extraction(attempt: ExtractionAttempt, receipt: ExtractionReceipt) -> N
 def read_model_receipt[T: FrozenModel](
     root: Path, relative: str, max_bytes: int, model: type[T]
 ) -> T:
-    payload = json.loads(read_contained_bytes(root, relative, max_bytes))
+    raw = read_contained_bytes(root, relative, max_bytes)
+    try:
+        payload = json.loads(raw)
+    except RecursionError as exc:
+        raise ValueError(f"Memory receipt {relative} is nested too deeply.") from exc
     receipt = model.model_validate(payload)
     if payload != receipt.model_dump(mode="json"):
         raise ValueError(

@@ -123,7 +123,7 @@ def _validate_inventory(
                     directories.append(path)
                 elif not entry.is_file(follow_symlinks=False):
                     raise ValueError(f"Offline bundle contains a special file: {path}")
-                elif entry.stat(follow_symlinks=False).st_nlink != 1:
+                elif path.lstat().st_nlink != 1:
                     raise ValueError(f"Offline bundle contains a hardlink: {path}")
                 else:
                     found.add(path.relative_to(root).as_posix())

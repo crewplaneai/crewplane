@@ -45,7 +45,7 @@ def build_workflow_run_context(
     resolved_project_root = resolve_project_root(project_root)
     return WorkflowRunContext(
         config=config,
-        source=source,
+        source=source.with_memory_setting(config.settings.memory.enabled),
         console=console,
         project_root=resolved_project_root,
         state_dir=resolve_state_dir(resolved_project_root, state_dir),

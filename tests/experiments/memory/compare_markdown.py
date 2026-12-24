@@ -8,7 +8,6 @@ import statistics
 import subprocess
 import tempfile
 import time
-from contextlib import nullcontext
 from functools import partial
 from pathlib import Path
 from unittest.mock import patch
@@ -16,7 +15,7 @@ from unittest.mock import patch
 from rich.console import Console
 
 from crewplane.artifacts.memory.index import keyword_rankings
-from crewplane.cli.memory import preflight
+from crewplane.cli.memory import preflight, recall
 from crewplane.cli.memory.setup_project import initialize_directory
 from crewplane.cli.run.preflight import compile_workflow_preview
 from crewplane.core.memory.query import QueryContribution, build_query
@@ -28,7 +27,11 @@ from crewplane.core.memory.retrieval import (
 from crewplane.core.memory.selection import MemorySelection
 from crewplane.core.preflight.source import PreflightWorkflowSource
 from tests.helpers.memory import memory_bullet
-from tests.helpers.project_memory import memory_config, memory_workflow
+from tests.helpers.project_memory import (
+    evaluate_captured_roles,
+    memory_config,
+    memory_workflow,
+)
 
 from . import overlap_query, overlap_reference
 from .record_reference.candidates import LessonProposal
@@ -263,14 +266,12 @@ def planning_times(root, workload, repetitions):
             source = PreflightWorkflowSource.from_workflow(
                 workflow.model_copy(update={"memory": mode != "none"})
             )
-            environment = (
-                patch.object(
-                    preflight,
-                    "score_roles",
-                    new=partial(preflight.score_roles, evaluate_numerical=True),
-                )
-                if mode == "reranked"
-                else nullcontext()
+            environment = patch.object(
+                recall,
+                "resolve_recall",
+                new=partial(
+                    evaluate_captured_roles, evaluate_numerical=mode == "reranked"
+                ),
             )
             with environment:
                 started = time.monotonic()

@@ -133,7 +133,7 @@ def test_citations_are_validated_before_classifying_the_batch(
         classify_candidates(
             lesson_document(oversized), packet, (), tmp_path / "MEMORY.md", identity
         )
-    with pytest.raises(ValueError, match="Unknown or missing evidence reference"):
+    with pytest.raises(ValueError, match="Unknown or missing work evidence"):
         classify_candidates(
             lesson_document(oversized, missing),
             packet,
@@ -141,7 +141,7 @@ def test_citations_are_validated_before_classifying_the_batch(
             tmp_path / "MEMORY.md",
             identity,
         )
-    with pytest.raises(ValueError, match="Unknown or missing evidence reference"):
+    with pytest.raises(ValueError, match="Unknown or missing work evidence"):
         classify_candidates(
             lesson_document(missing, oversized),
             packet,

@@ -8,7 +8,7 @@ from pathlib import Path
 from typing import TYPE_CHECKING
 
 from .bullet_checks import bullet_checks_complete, has_forward_reference
-from .candidates import validate_candidate_evidence
+from .candidates import unsupported_reason, validate_candidate_evidence
 from .learning import LearningIdentity, Proposal
 from .lesson_comparison import SectionRevision
 from .lesson_matcher import LessonMatcher
@@ -344,6 +344,8 @@ def classify_candidates(
     for index, candidate in enumerate(document.lessons):
         proposal = builder.build(index, candidate)
         if proposal is not None:
+            if reason := unsupported_reason(candidate, evidence_by_id, packet):
+                proposal = proposal.unsaved(reason)
             proposals.append(proposal)
     classifier = ProposalBatchClassifier(
         LessonMatcher(sections, resolve_alias, target.parent)
@@ -383,7 +385,9 @@ class _ProposalBuilder:
             title=candidate.title,
             markdown=rendered.markdown,
             qualifications=self._qualifications_for(rendered.evidence),
-            evidence=rendered.evidence,
+            evidence=tuple(item.binding() for item in rendered.evidence),
+            basis=candidate.basis,
+            required_checks=candidate.required_checks,
             intended_path=str(destination),
             operation="update" if replacement else "add",
             target=SectionRevision.capture(replacement) if replacement else None,

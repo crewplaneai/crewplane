@@ -158,8 +158,8 @@ def test_obsolete_record_commands_are_unregistered(tmp_path, monkeypatch, remove
 
 @pytest.mark.parametrize("entry", ["symlink", "hardlink", "oversized"])
 def test_search_rejects_unsafe_optional_config(tmp_path, monkeypatch, entry):
-    initialize_memory(tmp_path)
     config = tmp_path / ".crewplane/config.yml"
+    config.parent.mkdir()
     if entry == "oversized":
         config.write_bytes(b" " * (4 * 1024**2 + 1))
     else:
@@ -172,4 +172,5 @@ def test_search_rejects_unsafe_optional_config(tmp_path, monkeypatch, entry):
     monkeypatch.chdir(tmp_path)
     result = CliRunner().invoke(app, ["memory", "search", "recall"])
     assert result.exit_code == 1 and "Memory error:" in result.output
+    assert config.name in result.output
     assert "No memory context selected" not in result.output

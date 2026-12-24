@@ -95,6 +95,7 @@ def load_cli_workflow_context(
     source = load_workflow_source_for_preflight(
         paths.tasks,
         project_root=paths.project_root,
+        memory_enabled=config.settings.memory.enabled,
     )
     if require_project_root or source.workflow.repeat_force_run_count is not None:
         validate_repeat_force_run_workspace(inventory_workflow(source), config)

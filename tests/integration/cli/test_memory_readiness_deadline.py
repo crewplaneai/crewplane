@@ -47,13 +47,217 @@ from tests.integration.cli.workflow_runner_support import run_directories
 pytestmark = requires_project_memory
 
 
+@pytest.mark.parametrize("command", ["validate", "dry-run", "run"])
+def test_empty_literal_collection_ignores_expired_recall_deadline(
+    tmp_path, monkeypatch, command
+):
+    from crewplane.cli.memory import recall
+
+    monkeypatch.chdir(tmp_path)
+    project = create_project(tmp_path, None, 1)
+    project.config["settings"]["max_concurrent_nodes"] = 2
+    project.workflow["nodes"] = [
+        dict(
+            id="files", mode="foreach", workflow="child.md", item_input="item", items=[]
+        )
+    ]
+    project.prompts = {"files": "<!-- Empty collection -->"}
+    project.workflow_path.with_name("child.md").write_bytes(b"""---
+name: Inspect file
+inputs: {item: item}
+nodes:
+  - {id: item, mode: input, source: "{{file:absent.json}}"}
+  - {id: inspect, mode: parallel, needs: [item], providers: [alpha]}
+---
+## inspect
+Inspect {{item.output}}
+""")
+    project.write()
+    initialize_memory(
+        tmp_path, compatible_lesson(title="Inspect", body="Read carefully.")
+    )
+    capture = preflight.capture_preflight
+    clock = SimpleNamespace(monotonic=Mock(return_value=0.0))
+    for module in (preflight, policy, safe_file_reads):
+        monkeypatch.setattr(module, "time", clock)
+
+    def expire_after_capture(*args, **kwargs):
+        captured = capture(*args, **kwargs)
+        assert not isinstance(captured, preflight.PreflightCompilationPreview)
+        assert captured.options.memory_deadline is not None
+        assert not captured.memory_roles
+        clock.monotonic.return_value = captured.options.memory_deadline + 1
+        return captured
+
+    resolve = AsyncMock()
+    monkeypatch.setattr(preflight, "capture_preflight", expire_after_capture)
+    monkeypatch.setattr(recall, "resolve_recall", resolve)
+    before = filesystem_snapshot(tmp_path)
+    if command == "validate":
+        result = CliRunner().invoke(
+            app,
+            [
+                "validate",
+                str(project.workflow_path),
+                "--config",
+                str(project.config_path),
+            ],
+        )
+    elif command == "dry-run":
+        result = project.run("--no-live", "--dry-run")
+    else:
+        result = project.run("--no-live")
+    assert result.exit_code == 0, (result.output, result.exception)
+    resolve.assert_not_called()
+    assert "recall pending" not in result.output
+    assert "Project memory recall failed" not in result.output
+    if command == "run":
+        (run,) = run_directories(tmp_path)
+        plan = PreflightExecutionPlan.model_validate_json(
+            (run / "preflight/execution-plan.json").read_bytes()
+        )
+        assert plan.memory_recall_completed and not plan.memory_selections
+    else:
+        assert filesystem_snapshot(tmp_path) == before
+
+
+@pytest.mark.parametrize("phase", ["selection_validation", "plan_sizing"])
+@pytest.mark.parametrize("command", ["validate", "dry-run"])
+def test_read_only_finalization_timeout_leaves_recall_pending(
+    tmp_path, monkeypatch, phase, command
+):
+    from crewplane.core.preflight.staging import CapturedCompilation
+    from tests.helpers.memory_runtime import select_candidates
+
+    monkeypatch.chdir(tmp_path)
+    project = create_project(tmp_path, None, 1)
+    initialize_memory(
+        tmp_path, compatible_lesson(title="Request", body="Read carefully.")
+    )
+    select_candidates(monkeypatch)
+    initial = project.run("--no-live")
+    assert initial.exit_code == 0, initial.output
+    before = filesystem_snapshot(tmp_path)
+    owner, method = (
+        (CapturedCompilation, "validate_selections")
+        if phase == "selection_validation"
+        else (preflight, "memory_execution_plan_size")
+    )
+    original = getattr(owner, method)
+    expired = []
+
+    def expire(target, *args, **kwargs):
+        if isinstance(target, CapturedCompilation):
+            selected = args[0]
+        else:
+            selected = target.memory_selections
+        if any(item.rendered for item in selected):
+            expired.append(phase)
+            raise TimeoutError
+        return original(target, *args, **kwargs)
+
+    monkeypatch.setattr(owner, method, expire)
+    if command == "validate":
+        result = CliRunner().invoke(
+            app,
+            [
+                "validate",
+                str(project.workflow_path),
+                "--config",
+                str(project.config_path),
+            ],
+        )
+    else:
+        result = project.run("--no-live", "--dry-run")
+    assert result.exit_code == 0, result.output
+    assert expired == [phase]
+    assert "recall pending for 1 task roles" in result.output
+    assert "would_" not in result.output
+    if command == "dry-run":
+        assert "Resume advisory unavailable until recall completes" in result.output
+    assert filesystem_snapshot(tmp_path) == before
+
+
+@pytest.mark.parametrize(
+    "outcome", ["timeout", "failure", "selection_validation", "plan_sizing"]
+)
+def test_selector_failure_finalizes_original_capture_once(
+    tmp_path, monkeypatch, outcome
+):
+    from crewplane.cli.memory.recall import Selector
+    from crewplane.core.preflight.staging import CapturedCompilation
+    from tests.helpers.memory_runtime import recall_document
+
+    monkeypatch.chdir(tmp_path)
+    project = create_project(tmp_path, None, 1)
+    project.prompts = {"node0": "Inspect {{file:request.md}}"}
+    project.write()
+    request = tmp_path / "request.md"
+    request.write_bytes(b"Original request.")
+    initialize_memory(
+        tmp_path, compatible_lesson(title="Request", body="Read carefully.")
+    )
+    now = [0.0]
+    clock = SimpleNamespace(monotonic=lambda: now[0])
+    monkeypatch.setattr(preflight, "time", clock)
+    monkeypatch.setattr(policy, "time", clock)
+    monkeypatch.setattr(safe_file_reads, "time", clock)
+    capture = Mock(wraps=preflight.capture_preflight)
+    finalize = Mock(wraps=preflight.finalize_preflight)
+    monkeypatch.setattr(preflight, "capture_preflight", capture)
+    monkeypatch.setattr(preflight, "finalize_preflight", finalize)
+
+    if outcome in {"selection_validation", "plan_sizing"}:
+        owner, method = (
+            (CapturedCompilation, "validate_selections")
+            if outcome == "selection_validation"
+            else (preflight, "memory_execution_plan_size")
+        )
+        original = getattr(owner, method)
+
+        def expire(*args, **kwargs):
+            now[0] = preflight.SCORING_TIMEOUT_SECONDS + 1
+            return original(*args, **kwargs)
+
+        monkeypatch.setattr(owner, method, expire)
+
+    calls = []
+
+    async def interrupt(selector):
+        calls.append(selector)
+        request.write_bytes(b"Edited after capture.")
+        if outcome in {"selection_validation", "plan_sizing"}:
+            section = selector.request.membership["t0"][0]
+            return selector.request.resolve(
+                recall_document([dict(target_id="t0", section_ids=[section])])
+            )
+        if outcome == "timeout":
+            now[0] = preflight.SCORING_TIMEOUT_SECONDS + 1
+            return preflight.empty_selections(selector.request.roles)
+        raise ValueError("Invalid recall")
+
+    monkeypatch.setattr(Selector, "execute", interrupt)
+    result = project.run("--no-live")
+    assert result.exit_code == 0, result.output
+    assert "Project memory recall failed" in result.output
+    assert len(calls) == 1
+    assert sum(call.args[0].uses_memory for call in capture.call_args_list) == 1
+    assert sum(call.args[0].source.uses_memory for call in finalize.call_args_list) == 1
+    (run,) = [p for p in run_directories(tmp_path) if p.name.startswith("repeat--")]
+    plan = PreflightExecutionPlan.model_validate_json(
+        (run / "preflight/execution-plan.json").read_bytes()
+    )
+    assert not plan.memory_recall_completed
+    assert "Original request." in plan.memory_selections[0].query.text
+    assert not plan.memory_selections[0].rendered
+
+
 def test_workflow_runs_when_markdown_capture_exhausts_the_deadline(
     tmp_path, monkeypatch
 ):
     monkeypatch.chdir(tmp_path)
     project = create_project(tmp_path, None, 1)
     project.workflow["memory"] = True
-    project.config["settings"]["memory"] = {"learn": False}
     project.write()
     initialize_memory(
         tmp_path, compatible_lesson(title="Protected reads", body="Retain protections.")
@@ -85,7 +289,7 @@ def test_workflow_runs_when_markdown_capture_exhausts_the_deadline(
 
     assert result.exit_code == 0, result.output
     assert "Project memory unavailable" in result.output
-    (run,) = run_directories(tmp_path)
+    (run,) = [p for p in run_directories(tmp_path) if p.name.startswith("repeat--")]
     plan = PreflightExecutionPlan.model_validate_json(
         (run / "preflight/execution-plan.json").read_bytes()
     )
@@ -104,7 +308,6 @@ def test_semantic_timeout_preserves_lexical_search_and_a_runnable_plan(
     monkeypatch.chdir(tmp_path)
     project = create_project(tmp_path, None, 1)
     project.workflow["memory"] = True
-    project.config["settings"]["memory"] = {"learn": False}
     project.prompts["node0"] = "Review protected reads."
     project.write()
     initialize_memory(
@@ -145,20 +348,22 @@ def test_semantic_timeout_preserves_lexical_search_and_a_runnable_plan(
     result = CliRunner().invoke(app, arguments)
 
     assert result.exit_code == 0, result.output
-    dense.assert_awaited_once()
     if command == "run":
-        (run,) = run_directories(tmp_path)
+        dense.assert_not_awaited()
+        (run,) = [
+            path
+            for path in run_directories(tmp_path)
+            if path.name.startswith("repeat--")
+        ]
         plan = PreflightExecutionPlan.model_validate_json(
             (run / "preflight/execution-plan.json").read_bytes()
         )
-        assert plan.workflow_signature
-        assert any(
-            selection.retrieval_mode == "lexical"
-            and "Semantic scorer unavailable" in selection.diagnostic
-            and "Retain protections." in selection.rendered
-            for selection in plan.memory_selections
+        assert plan.workflow_signature and plan.memory_recall_completed
+        assert all(
+            selection.retrieval_mode == "model" for selection in plan.memory_selections
         )
     else:
+        dense.assert_awaited_once()
         assert "Retain protections." in result.output
 
 
@@ -167,9 +372,6 @@ def test_semantic_timeout_preserves_lexical_search_and_a_runnable_plan(
     [
         "prepare_project",
         "capture_preflight",
-        "keyword_rankings",
-        "finalize_preflight",
-        "memory_execution_plan_size",
     ],
 )
 def test_expired_recall_budget_preserves_the_workflow_plan(
