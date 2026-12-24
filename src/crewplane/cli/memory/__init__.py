@@ -38,11 +38,11 @@ def search(
     from crewplane.core.memory.selection import MemorySelection
 
     from .preflight import search_memory
-    from .setup_project import read_memory_settings
+    from .setup_project import require_memory_enabled
 
     async def execute() -> MemorySelection:
         root = Path.cwd()
-        settings = read_memory_settings(root)
+        settings = require_memory_enabled(root)
         if max_records is not None:
             settings.max_records = max_records
         if max_chars is not None:

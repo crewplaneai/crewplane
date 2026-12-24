@@ -17,7 +17,7 @@ from crewplane.artifacts.manager import OutputManager
 from crewplane.artifacts.resume.decision import ResumeDecision
 from crewplane.artifacts.resume.validation import ValidatedResumeFrontier
 from crewplane.artifacts.run_history import RunHistoryRecord
-from crewplane.cli.run import execution, execution_helpers, execution_resume
+from crewplane.cli.run import execution, execution_helpers, execution_resume, preflight
 from crewplane.cli.run.observability import WorkflowCancelledByUser
 from crewplane.cli.run.resume import ResumePlan
 from crewplane.core.preflight import PreflightExecutionPlan
@@ -41,7 +41,9 @@ def test_preflight_preserves_exception_dispatch(
     monkeypatch.chdir(tmp_path)
     failure = error_type("preflight failed")
     operation = (
-        "build_runtime_config_snapshot" if phase == "snapshot" else "compile_preview"
+        "build_runtime_config_snapshot"
+        if phase == "snapshot"
+        else "compile_preview_async"
     )
     monkeypatch.setattr(execution, operation, Mock(side_effect=failure))
     converted = phase == "snapshot" or error_type is AdapterContractError
@@ -317,7 +319,7 @@ def test_blocking_setup_settles_before_cancellation(
     console = Console(file=io.StringIO(), force_terminal=False)
     operations = {
         "snapshot": "build_runtime_config_snapshot",
-        "compilation": "compile_preview",
+        "compilation": "collect_workspace_source_policy",
         "materialization": "materialize_preflight_success",
         "hydration": "hydrate_resume_frontier",
     }
@@ -339,7 +341,9 @@ def test_blocking_setup_settles_before_cancellation(
         monkeypatch.setattr(
             execution_resume, "fulfill_historical_branch_exports", Mock()
         )
-    module = execution_resume if phase == "hydration" else execution
+    module = {"hydration": execution_resume, "compilation": preflight}.get(
+        phase, execution
+    )
     operation = getattr(module, operations[phase])
 
     def block_operation(*args: object, **kwargs: object) -> object:

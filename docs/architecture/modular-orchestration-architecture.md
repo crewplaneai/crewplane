@@ -184,8 +184,11 @@ are not the authority for reconstruction. See
 ## Project Memory Boundary
 
 Artifact services capture project Markdown and guard writes against concurrent
-edits. Core selects lessons and freezes them in the execution plan. The CLI owns
-post-run learning and reporting after the parent result, cleanup, and lock release.
+edits. The CLI coordinates a batched selector before parent history lookup.
+Core validates selected IDs and freezes locally rendered lessons by role
+and known item. Runtime binds original answers to published bytes. After
+the parent result, cleanup and lock release, the CLI coordinates extraction
+and reporting. Core verifies citations and independent check support.
 See [ADR 0021](adr/0021-project-memory.md).
 
 ## Extending This Architecture

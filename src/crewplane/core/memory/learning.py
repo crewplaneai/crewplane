@@ -7,13 +7,14 @@ from typing import Literal, Self, TypedDict
 
 from pydantic import Field, model_validator
 
+from .candidates import LessonBasis, RequiredCheck
 from .lesson_comparison import (
     LessonComparison,
     PreparedWrite,
     SectionRevision,
 )
 from .lesson_matcher import LessonMatcher
-from .models import Digest, EvidenceReceipt, FrozenModel
+from .models import Digest, EvidenceBinding, FrozenModel
 
 
 class LearningIdentity(FrozenModel):
@@ -32,7 +33,9 @@ class Proposal(FrozenModel):
     title: str
     markdown: str
     qualifications: tuple[str, ...]
-    evidence: tuple[EvidenceReceipt, ...]
+    evidence: tuple[EvidenceBinding, ...]
+    basis: LessonBasis = "adopted_decision"
+    required_checks: tuple[RequiredCheck, ...] = ()
     intended_path: str
     actual_paths: tuple[str, ...] = ()
     topic: str | None = None

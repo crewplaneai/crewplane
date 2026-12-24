@@ -162,7 +162,7 @@ Runtime execution consumes compiled preflight artifacts and same-process secret
 handles. It does not re-read original `{{file:...}}` source paths.
 
 For memory-enabled workflows, `preflight/execution-plan.json` has a separate
-16 MiB limit, even when project memory is empty or learning is disabled.
+16 MiB limit, even when project memory is empty.
 If the plan exceeds the limit, reduce the workflow or recalled memory.
 
 ## Project memory
@@ -234,62 +234,94 @@ and Workspace descriptors when applicable.
 A successful memory-enabled node can also retain `memory_outputs`. Each
 descriptor identifies an actual invocation by task, role, audit and local
 round, including an initial review at round zero. It records the stage-relative
-Markdown path, byte size, SHA-256 digest and whether finalization selected it.
-Reviewers contribute normalized Markdown. Copies used to seed later audits,
-restored work and synthetic failures do not count as new invocations.
-The original state takes precedence within the 64 KiB read limit. Selected
-outputs take priority over history. `omitted_memory_outputs` counts omitted
-descriptors when space permits.
+Markdown path, `size_bytes`, SHA-256 digest and whether finalization selected it.
+For reviewers, `size_bytes` counts the normalized Markdown used by execution.
+`raw_size_bytes` and `raw_sha256` bind the original `.raw.txt` answer used by
+learning. Recovery copies, seeds, restored work and synthetic failures
+supply no new answers. The 64 KiB node-state limit still applies. Missing
+eligible history or omitted descriptors prevent extraction. A successful run
+requires state for every fresh memory-enabled node, even when invocation
+logs are unavailable. Crewplane uses the same node state to verify the run
+identity and the result files.
 
 ### Memory evidence
 
-`manifests/memory/evidence.json` is limited to 64 KiB of serialized JSON.
-It records the parent outcome and each participating node's frozen task
-scope, source exclusions, review status, execution qualifications and
-provenance. Each node's `failed_invocations` counts recorded failures or is
-`null` when invocation evidence is unavailable. Crewplane uses that count
-to add a verification warning to reports and receipts for affected proposals.
-The packet identifies missing or rejected evidence and selection limits.
-Extraction is skipped when mandatory context and a complete work receipt
-cannot fit together.
+`preflight/memory-selection.json` records the final workflow signature,
+`memory_recall_completed` and each frozen selection, including empty ones.
+Literal collection roles include their zero-based `item_index`. Generated
+collections retain one selection per template role. Completed empty recall
+and failed recall have distinct signatures. Execution, duplicate lookup and
+resume verify this receipt against the frozen plan. The selector is a separate
+memory-disabled workflow. Reuse requires its successful manifest, matching
+inputs and verified output, and its own `manifests/completion.json` proof.
 
-Each `agent_output` receipt retains up to 4,096 Unicode characters from one
-verified UTF-8 source of at most 16 MiB. It includes the invocation coordinates,
-attempt when available, selection status, locator, timestamps, complete source
-and excerpt digests, and required reference definitions within the capture
-limits. A null `quote_spans` permits the entire agent excerpt. Each explicit
-range gives a start and exclusive end in Unicode characters. A replacement
-decision must fit in one range. An empty list prevents the excerpt from
-authorizing a replacement. Unstructured feedback can still supply reference
-links. Generated review headings and verdicts cannot authorize changes.
-Crewplane verifies the consolidated result and any declared
-findings separately. If a report's prefix omits its findings, a bounded
-supplement identifies the originating receipt and the verified findings file.
-Both excerpts represent the same invocation. When space is limited, Crewplane
-prioritizes final reviews, then selected executor corrections from later
-rounds or after a round-zero review. Selected reports and checks from a
-reviewed node take priority over unrelated reports even when review ends
-in the first round. Earlier reviews, executor reports and checks leading
-to a selected correction also take priority over unrelated reports.
-Primary reports and checks take priority over supplements. Within each
-node, retained receipts stay in invocation order.
+The selector receives `memory_tasks` with a shared `inputs` array and one
+`targets` entry per eligible task and role. Each target lists its input
+indexes in order. The `memory_candidates` array uses short section IDs local
+to the request. A target without `candidate_ids` may use every supplied
+lesson. An explicit empty list permits none. The frozen parent selections
+use the original Markdown identities.
+
+Selector history lookup rejects manifests over 16 MiB and node states over
+64 KiB before decoding. These limits apply from the first discovery read.
+Ordinary workflows retain their existing history limits.
+
+`manifests/memory/evidence.json` retains the parent identity, task scope,
+recalled revisions, execution qualifications, review status, selected and
+unselected answers, checks, omissions and packet digest. Receipts follow
+expanded-plan order, then audit, round, executor before reviewer and provider
+declaration order. Each verified UTF-8 invocation source is limited to 16 MiB.
+The packet can exceed 64 KiB. Crewplane verifies consolidated output and
+declared findings separately and rechecks sources before reusing the packet.
+The reconstructed evidence determines the saved packet's read limit. For
+recall and extraction, Crewplane bounds the child plan read using the dispatched
+inputs, the bounded manifest configuration and space for plan metadata. The
+manifest and plan must agree on the runtime configuration snapshot. Its
+effective signature must match both records and the compiled configuration.
+The render plans and resolved token catalog must match the compiled inputs,
+including each variable's value, ownership and number of occurrences.
+
+Each `agent_output` includes the complete answer, coordinates, accepted
+attempt when available, path and digest. Null `quote_spans` permits the
+whole answer. Otherwise a replacement quotation must fit a single Unicode
+range with an exclusive end. Only uniquely mapped verbatim review section
+bodies qualify. Generated headings, verdicts, empty sections and unstructured
+feedback cannot authorize a change.
+
+The extraction child retains `memory_evidence` as an ordered JSON array of
+`evidence_id` and `answer` pairs and `memory_context` as complete current
+lessons with section IDs and paths. A recalled revision gets priority when its
+path and authored revision digest match a unique current section. An unrelated
+line shift preserves this priority and the child receives the current section ID.
+Host observations and source bindings stay outside the prompt. Proposals
+reference evidence by ID and binding so the learning receipt need not repeat
+long answers.
 
 An `invocation_finished` event in `logs/events.ndjson` can include `checks`
 from the accepted attempt. The Codex adapter examines up to 8 MiB of structured
 output with a 256 KiB limit per event. It retains up to eight observations
 within 10 KiB. Each includes a result, aggregate test counts, up to eight
-normalized test identifiers, attempt and observation order. Crewplane retains
-only aggregate counts with an incomplete flag when a run uses `-k` or `-m`,
-reports deselections, or includes a selector it cannot safely represent,
-such as a single parameterized case, a directory or an absolute path.
-Crewplane marks capture incomplete and omits the observation for compound
-commands such as `cd tests && pytest test_policy.py`, commands with leading
-assignments such as `PYTHONPATH=src pytest`, and summaries containing
-`xfailed` or `xpassed`. Verified checks remain available if the corresponding
-Markdown report is missing or damaged.
-The `captured_check` receipt binds the normalized observation to the event
-log digest and invocation. It carries no approval spans, commands, test
-parameters, diagnostics or raw test output.
+normalized test identifiers, the attempt and observation order. A single
+focused selector can also supply `target_sha256`, a digest of the relative
+path, class and test name. The adapter normalizes redundant separators and
+`.` directories. Module, filtered, parameterized, multiple and unresolved
+selectors cannot establish a focused pass. The `captured_check` receipt
+binds each observation to the accepted invocation and event log digest.
+It contains no commands, parameter values, diagnostics or approval spans.
+
+The extractor identifies which checks support a fix or condition an approval.
+Each `required_checks` entry cites an answer ID and the exact test reference
+in that answer. A qualified reference must match the captured digest. A bare
+name must identify a single focused target. The cited invocation must have
+one passing test in a focused observation, with no skips. A failure or skip
+requires a later focused pass. Only observations within one invocation have
+a reliable order. Concurrent or later rechecks on the same node can block
+the claim, including negative aggregate results whose scope is uncertain.
+
+When the adapter loses observations, the answer records
+`check_capture_incomplete`. That invocation cannot verify a check or rule
+out a contradiction of an earlier pass. A later execution phase can provide
+fresh verification.
 
 Terminal fields in `manifests/run.json` depend on the run status. Failed and
 cancelled runs include a nonblank reason, while successful runs include neither

@@ -19,6 +19,7 @@ from crewplane.core.preflight.models import (
     PreflightCompilationPreview,
     PreflightExecutionPlan,
 )
+from crewplane.core.preflight.staging import CapturedCompilation
 from crewplane.core.workflow.models import WorkflowPlan
 from crewplane.version import SCHEMA_VERSION
 from tests.helpers.memory import memory_bullet
@@ -38,11 +39,13 @@ def markdown_role(text: str, *lessons: LessonProposal):
     from crewplane.core.memory.query import QueryContribution, build_query
     from crewplane.core.memory.retrieval import RoleRetrieval
 
+    inputs = (QueryContribution(kind="literal", source="test", text=text),)
     return RoleRetrieval(
         markdown_memory(*lessons),
         "node",
         "executor",
-        build_query((QueryContribution(kind="literal", source="test", text=text),)),
+        build_query(inputs),
+        task_inputs=inputs,
     )
 
 
@@ -52,12 +55,27 @@ def memory_config() -> Config:
             "version": SCHEMA_VERSION,
             "agents": {"alpha": {"cli_cmd": ["mock"]}, "beta": {"cli_cmd": ["mock"]}},
             "settings": {
-                "memory": {"learn": False},
                 "max_concurrent_nodes": 1,
                 "integrations": {"invoker": {"implementation": "mock"}},
             },
         }
     )
+
+
+async def evaluate_captured_roles(
+    captured: CapturedCompilation, evaluate_numerical: bool = True
+) -> PreflightCompilationPreview:
+    """Exercise local ranking and compilation independently of provider selection."""
+    from crewplane.cli.memory.preflight import score_roles
+
+    selections = await score_roles(
+        captured.memory_roles,
+        captured.options.project_root,
+        captured.options.memory_cache_writable,
+        captured.options.memory_deadline,
+        evaluate_numerical=evaluate_numerical,
+    )
+    return finalize_preflight(captured, selections)
 
 
 def compile_memory_workflow(

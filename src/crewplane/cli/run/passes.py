@@ -73,7 +73,8 @@ async def execute_passes(
             console=console,
         )
         try:
-            await learn_from_run(context.config, completion, console, paths.config)
+            if context.source.uses_memory:
+                await learn_from_run(context.config, completion, console, paths.config)
         except (ExtractionCleanupError, WorkflowCancelledByUser):
             raise
         except Exception as error:

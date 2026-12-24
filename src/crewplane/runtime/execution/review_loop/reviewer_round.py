@@ -409,12 +409,14 @@ def evaluate_reviewer_output(
                 raise ReviewerOutputPublicationError(
                     "Reviewer output did not match its bound runtime publication."
                 ) from exc
-            persist_review_evaluation_artifacts(
+            original = persist_review_evaluation_artifacts(
                 invocation_result.output_file,
                 evaluation,
             )
     request.runtime_context.runtime_publications.retain_invocation(
-        request.node.id, invocation_result.output_file
+        request.node.id,
+        invocation_result.output_file,
+        (original, invocation_result.output_signature),
     )
     emit_review_evaluation_warnings(
         telemetry=request.telemetry,

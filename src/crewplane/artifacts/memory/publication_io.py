@@ -99,7 +99,7 @@ def verified_snapshot(expected: SourceSnapshot) -> SourceSnapshot:
 
 def check_enabled(enabled: Callable[[], bool] | None) -> None:
     if enabled is not None and not enabled():
-        raise LearningDisabled("Memory learning was disabled before publication.")
+        raise LearningDisabled("Project memory was disabled before publication.")
 
 
 def check_learning(

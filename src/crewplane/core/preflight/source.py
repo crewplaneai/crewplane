@@ -1,6 +1,6 @@
 from __future__ import annotations
 
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from pathlib import Path
 
 from crewplane.core.memory.project import project_memory_enabled
@@ -10,6 +10,7 @@ from crewplane.core.workflow.composition.models import (
 )
 from crewplane.core.workflow.loading import load_tasks_with_sources
 from crewplane.core.workflow.models import (
+    WorkflowNode,
     WorkflowPayload,
     WorkflowPlan,
     workflow_payload_dict,
@@ -62,6 +63,40 @@ class PreflightWorkflowSource:
             project_memory_enabled=project_memory_enabled,
         )
 
+    @property
+    def uses_memory(self) -> bool:
+        return any(node.memory for node in self.workflow.nodes) or any(
+            node.payload.memory
+            for template in self.foreach_templates.values()
+            for node in template.nodes
+        )
+
+    def with_memory_setting(self, enabled: bool) -> PreflightWorkflowSource:
+        """Apply the project veto after resolving workflow and node overrides."""
+        if enabled or not self.uses_memory:
+            return self
+
+        def disable(node: WorkflowNode) -> WorkflowNode:
+            return node.model_copy(update={"memory": False}) if node.memory else node
+
+        workflow = self.workflow.model_copy(
+            update={"memory": False, "nodes": [disable(n) for n in self.workflow.nodes]}
+        )
+        templates = {
+            key: replace(
+                template,
+                nodes=[replace(n, payload=disable(n.payload)) for n in template.nodes],
+            )
+            for key, template in self.foreach_templates.items()
+        }
+        return replace(
+            self,
+            workflow=workflow,
+            composed_workflow=workflow_payload_dict(workflow),
+            foreach_templates=templates,
+            project_memory_enabled=False,
+        )
+
     def referenced_workflow_payloads(self) -> list[dict[str, str]]:
         return [
             {"path": record.path.as_posix(), "sha256": record.sha256}
@@ -72,10 +107,11 @@ class PreflightWorkflowSource:
 def load_workflow_source_for_preflight(
     tasks_file: Path,
     project_root: Path,
+    memory_enabled: bool = True,
 ) -> PreflightWorkflowSource:
     """Parse and compose a workflow source without running reference validation."""
 
-    project_default = project_memory_enabled(project_root)
+    project_default = memory_enabled and project_memory_enabled(project_root)
     loaded = load_tasks_with_sources(tasks_file, project_root, project_default)
     workflow = _resolve_memory_defaults(loaded.workflow, project_default)
     return PreflightWorkflowSource(
@@ -93,7 +129,7 @@ def load_workflow_source_for_preflight(
         root_workflow_path=tasks_file.resolve(strict=False),
         foreach_templates=loaded.foreach_templates,
         project_memory_enabled=project_default,
-    )
+    ).with_memory_setting(memory_enabled)
 
 
 def _resolve_memory_defaults(

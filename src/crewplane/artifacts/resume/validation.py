@@ -10,7 +10,10 @@ from pathlib import Path
 from pydantic import ValidationError
 
 from crewplane.architecture.contracts import JsonValue
-from crewplane.architecture.safe_file_reads import read_contained_bytes
+from crewplane.architecture.safe_file_reads import (
+    FileReadLimitExceeded,
+    read_contained_bytes,
+)
 from crewplane.architecture.safe_files import contained_regular_file
 from crewplane.core.execution_state import (
     RUN_STATUS_SUCCEEDED,
@@ -79,6 +82,7 @@ def validate_resume_frontier(
     plan: PreflightExecutionPlan,
     project_observation: CheckpointProjectObservation | None = None,
     fenced_checkpoint_ids: frozenset[str] = frozenset(),
+    node_state_limit: int | None = None,
 ) -> ValidatedResumeFrontier:
     """Select reusable artifacts synchronously without writing or hydrating them.
 
@@ -103,7 +107,7 @@ def validate_resume_frontier(
     nodes_by_id = {node.id: node for node in reconstructed_plan.nodes}
     dependencies = _dependencies_by_node(reconstructed_plan)
     closed_states = _select_resume_states(
-        source, reconstructed_plan, dependencies, nodes_by_id
+        source, reconstructed_plan, dependencies, nodes_by_id, node_state_limit
     )
     eligible_groups: set[str] = set()
     templates = {
@@ -158,13 +162,14 @@ def _select_resume_states(
     plan: PreflightExecutionPlan,
     dependencies: dict[str, set[str]],
     nodes_by_id: dict[str, PreflightExecutionNode],
+    node_state_limit: int | None,
 ) -> dict[str, NodeState]:
     dependents = _dependents_by_node(dependencies)
     invalid_nodes: set[str] = set()
     valid_states: dict[str, NodeState] = {}
 
     for node in plan.nodes:
-        node_state = _read_node_state(source, node.id)
+        node_state = _read_node_state(source, node.id, node_state_limit)
         if node_state is None:
             continue
         if _node_state_is_valid(source, plan, node, node_state):
@@ -179,7 +184,9 @@ def _select_resume_states(
     return _dependency_closed_states(valid_states, dependencies, nodes_by_id)
 
 
-def _read_node_state(source: RunHistoryRecord, node_id: str) -> NodeState | None:
+def _read_node_state(
+    source: RunHistoryRecord, node_id: str, max_bytes: int | None
+) -> NodeState | None:
     node_state_path = contained_regular_file(
         source.run_dir,
         node_state_relative_path(node_id).as_posix(),
@@ -187,10 +194,14 @@ def _read_node_state(source: RunHistoryRecord, node_id: str) -> NodeState | None
     if node_state_path is None:
         return None
     try:
-        payload = json.loads(
-            read_contained_bytes(node_state_path.parent, node_state_path.name)
+        data = read_contained_bytes(
+            node_state_path.parent, node_state_path.name, max_bytes
         )
-    except (FileNotFoundError, json.JSONDecodeError, UnicodeDecodeError):
+    except (FileNotFoundError, FileReadLimitExceeded):
+        return None
+    try:
+        payload = json.loads(data)
+    except (ValueError, RecursionError):
         return None
     try:
         return NodeState.model_validate(payload)

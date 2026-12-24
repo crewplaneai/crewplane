@@ -13,7 +13,6 @@ from crewplane.architecture.safe_files import (
 )
 
 MAX_ARTIFACT_PATH_COMPONENT_CHARS = 180
-RESULT_EXCERPT_CHARS = 4096
 REVIEW_AUDIT_DIRECTORY_PREFIX = "review-audit-round-"
 _STAGE_PATTERN = re.compile(r"[^a-z0-9._-]+")
 _ARTIFACT_PATTERN = re.compile(r"[^a-z0-9]+")

@@ -78,7 +78,7 @@ from .observability import (
     print_end_of_run_summary,
 )
 from .preflight import (
-    compile_preview,
+    compile_preview_async,
     materialize_preflight_success,
     print_preflight_diagnostics,
     uses_mock_invoker,
@@ -86,6 +86,7 @@ from .preflight import (
 )
 from .resume import (
     ResumePlan,
+    SuccessfulRunLookup,
     require_filesystem_artifacts_backend,
     workflow_identity_for_source,
 )
@@ -306,16 +307,14 @@ async def _compile_run_preflight(
             snapshot_result.invoker_options,
             which_fn,
         )
-        preview = await run_blocking_work(
-            partial(
-                compile_preview,
-                context=context,
-                snapshot_result=snapshot_result,
-                fingerprint_key_policy="persist_if_needed",
-                invoker_diagnostics=invoker_diagnostics,
-                workspace_real_execution=True,
-                runtime_variables=runtime_variables,
-            )
+        require_filesystem_artifacts_backend(config)
+        preview = await compile_preview_async(
+            context=context,
+            snapshot_result=snapshot_result,
+            fingerprint_key_policy="persist_if_needed",
+            invoker_diagnostics=invoker_diagnostics,
+            workspace_real_execution=True,
+            runtime_variables=runtime_variables,
         )
     except AdapterContractError as exc:
         return await run_owned_publication(
@@ -333,7 +332,6 @@ async def _compile_run_preflight(
     await run_owned_publication(
         raise_for_workspace_runtime_error, context, snapshot_result, config, preview
     )
-    require_filesystem_artifacts_backend(config)
     return snapshot_result, preview
 
 
@@ -367,7 +365,7 @@ def _publish_run_completion(
         if display.logger is not None
         else None,
     )
-    participates = any(node.memory for node in inventory_workflow(context.source).nodes)
+    participates = context.source.uses_memory
     if participates:
         completion = persist_memory_completion(completion)
     if terminal_error is not None and not defer_terminal_failure:
@@ -394,12 +392,14 @@ async def execute_workflow_run(
     runtime_variables: dict[str, str] | None = None,
     defer_terminal_failure: bool = False,
     artifact_locations: RunArtifactLocations | None = None,
+    successful_lookup: SuccessfulRunLookup | None = None,
 ) -> CompletedRun:
     """Compile preflight, execute the plan, and finalize the run manifest."""
 
     context = build_workflow_run_context(
         config, source, console, project_root, state_dir
     )
+    source = context.source
     warning_recorder = WorkflowWarningRecorder(
         workflow=context.workflow, console=console
     )
@@ -417,6 +417,7 @@ async def execute_workflow_run(
     )
     terminalization: TerminalizationCoordinator | None = None
     running_manifest_written = False
+    duplicate = False
     display = CompletionDisplay()
     terminal_error: Exception | None = None
     completed_plan: PreflightExecutionPlan | None = None
@@ -425,10 +426,18 @@ async def execute_workflow_run(
         if cancellation is not None:
             raise cancellation
         resume_plan = await run_owned_publication(
-            prepare_run_resume, context, preview, force
+            prepare_run_resume, context, preview, force, successful_lookup
         )
-        if resume_plan is None:
-            return CompletedRun("dedupe", context.project_root, context.state_dir)
+        if resume_plan.decision.kind == "skip":
+            duplicate = True
+            return CompletedRun(
+                "dedupe",
+                context.project_root,
+                context.state_dir,
+                matched_run=resume_plan.decision.successful_run,
+                matched_preview=preview if successful_lookup else None,
+                lock_released=True,
+            )
 
         workflow_topology = workflow_topology_from_preview(preview)
         output = await run_owned_publication(
@@ -519,12 +528,14 @@ async def execute_workflow_run(
                 context.console,
             )
         except Exception as error:
-            if any(node.memory for node in inventory_workflow(source).nodes):
+            if source.uses_memory:
                 console.print(
                     f"Memory learning skipped: run release or result display failed: {error}",
                     markup=False,
                 )
             raise
+        if duplicate and not released:
+            raise RuntimeError("Duplicate execution-lock release is unconfirmed.")
         if cancellation is not None:
             raise cancellation from active_error
     return await run_owned_publication(

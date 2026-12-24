@@ -36,8 +36,8 @@ from tests.helpers.foreach import (
     workflow_document,
     write_workflow_document,
 )
-from tests.helpers.hybrid_memory import install_cli_fixture
 from tests.helpers.memory import compatible_lesson, initialize_memory
+from tests.helpers.memory_runtime import select_candidates, write_empty_extraction
 from tests.helpers.mock_resume import write_executor_fixture, write_mock_config
 from tests.helpers.platforms import requires_resume_support
 
@@ -223,15 +223,11 @@ def test_generated_review_checkpoint_resumes_only_unfinished_phases(
     root = tmp_path / "project"
     config, workflow = review_project(root, tmp_path / "fixtures", phase == "executors")
     if memory_enabled:
-        install_cli_fixture(monkeypatch)
+        select_candidates(monkeypatch)
+        write_empty_extraction(tmp_path / "fixtures")
         payload, body = workflow_document(workflow)
         payload["memory"] = True
         write_workflow_document(workflow, payload, body)
-        settings = yaml.safe_load(config.read_bytes())
-        settings["settings"]["memory"] = {
-            "learn": False,
-        }
-        config.write_text(yaml.safe_dump(settings), encoding="utf-8", newline="\n")
         initialize_memory(
             root,
             compatible_lesson(
@@ -254,7 +250,7 @@ def test_generated_review_checkpoint_resumes_only_unfinished_phases(
     monkeypatch.chdir(root)
     clock = Mock()
     clock.now.side_effect = [
-        datetime(2026, 10, 28, 12) + timedelta(seconds=i) for i in range(3)
+        datetime(2026, 10, 28, 12) + timedelta(seconds=i) for i in range(5)
     ]
     monkeypatch.setattr("crewplane.artifacts.directory_manager.datetime", clock)
     runner = CliRunner()
@@ -281,7 +277,12 @@ def test_generated_review_checkpoint_resumes_only_unfinished_phases(
         write_workflow_document(child, payload, "\n\n" + body)
     resumed = runner.invoke(app, args)
     assert resumed.exit_code == 0, resumed.output
-    runs = sorted((root / ".crewplane/execution-stages").iterdir())
+    stages = root / ".crewplane/execution-stages"
+    runs = sorted(
+        path for path in stages.iterdir() if not path.name.startswith("project-memory-")
+    )
+    assert len(runs) == 2
+    assert len(list(stages.glob("project-memory-recall--*"))) == int(memory_enabled)
     manifest = json.loads((runs[-1] / "manifests/run.json").read_bytes())
     original_manifest = json.loads((runs[0] / "manifests/run.json").read_bytes())
     assert manifest["workflow_signature"] == original_manifest["workflow_signature"]
@@ -307,6 +308,7 @@ def test_generated_review_checkpoint_resumes_only_unfinished_phases(
         for event in events
     )
     if memory_enabled:
+        assert "Learning completed. No new lessons." in resumed.output
         plans = [
             PreflightExecutionPlan.model_validate_json(
                 (run / "preflight/execution-plan.json").read_bytes()

@@ -293,7 +293,7 @@ def validate_literal_expansions(
             validation fails.
     """
     plan = PreflightExecutionPlan.from_preview(
-        preview,
+        preview.model_copy(update={"workflow_signature": "preflight"}),
         "preflight",
         "preflight",
         str(options.project_root),

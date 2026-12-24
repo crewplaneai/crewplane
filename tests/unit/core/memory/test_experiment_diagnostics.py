@@ -112,6 +112,25 @@ def test_compact_lexical_recall_meets_the_declared_workload_gates(tmp_path):
 def test_extraction_workload_publishes_and_recalls_accepted_responses(case):
     from crewplane.core.memory.lesson_comparison import LessonComparison
 
+    if "tasks" in case:
+        request = extraction_trials.recall_trial(case)
+        ids = [entry["section_id"] for entry in json.loads(request.candidates)]
+        response = {
+            "schema_version": "1.0",
+            "selections": [
+                {
+                    "target_id": f"t{i}",
+                    "section_ids": [
+                        ids[index]
+                        for index in case["expected_sections"][role.item_index]
+                    ],
+                }
+                for i, role in enumerate(request.roles)
+            ],
+        }
+        text = "```crewplane-memory-recall\n" + json.dumps(response) + "\n```"
+        assert extraction_trials.grade_recall(case, request, text)["structural_pass"]
+        return
     _, supplied, packet = extraction_trials.trial_input(case)
     decision = case["expected"]
     fields = {}
@@ -143,8 +162,11 @@ def test_extraction_workload_publishes_and_recalls_accepted_responses(case):
         advice = "Use the account invoice format, falling back to PDF when the format is unset."
     elif case["id"] == "different-service":
         advice = "Use the lightweight linter in the frontend only."
+    advice = case.get("advice", advice)
     lesson = compatible_lesson(
         title="Rule",
+        basis=case.get("basis", "adopted_decision"),
+        required_checks=case.get("checks", []),
         body=advice,
         evidence_ids=tuple(case["required_ids"]) or ("e1",),
         comparison=LessonComparison(decision=decision, **fields),
@@ -185,9 +207,10 @@ def test_extraction_grader_requires_a_current_decision_and_a_supplied_target():
     (section_id,) = supplied
     assert section_id in context and case["baseline"] in context
     candidate = Candidate(
+        basis="adopted_decision",
         title="Interactive export batch limit",
         body="Limit interactive exports to 12 records per batch.",
-        evidence_ids=("e1", "e2"),
+        evidence_ids=("e1", "e3"),
         comparison=LessonComparison(
             decision="conflict",
             section_ids=(section_id,),
@@ -222,7 +245,7 @@ def test_extraction_grader_requires_a_current_decision_and_a_supplied_target():
     ("case_id", "quote", "valid"),
     [
         ("adopted", "12", True),
-        ("adopted", "Discussed.", False),
+        ("adopted", "Discussed.", True),
         ("conditional", None, True),
         ("rejected", None, True),
         ("different-service", None, True),
@@ -254,6 +277,28 @@ def test_extraction_requires_the_expected_decision_and_full_authority(
 
     assert grade["valid"] is valid
     assert not grade["structural_pass"]
+
+
+def test_paired_extraction_requests_a_supported_decision(tmp_path, monkeypatch):
+    inputs = paired_markdown.HERE
+    policy = json.loads((inputs / "markdown-trials.json").read_bytes())
+    policy.update(tasks=[], repetitions=1)
+    comparison = json.loads((inputs / "markdown-results.json").read_bytes())
+    spec = policy["extraction"]
+    lesson = compatible_lesson(
+        title="Migration batches",
+        body="Use 12 items per v2 migration batch to prevent timeouts.",
+        evidence_ids=(spec["evidence_id"],),
+    )
+    answer = f"```crewplane-memory-candidates\n{lesson_document(lesson).model_dump_json()}\n```"
+    provider = Mock(return_value={"response": answer})
+    monkeypatch.setattr(paired_markdown, "call", provider)
+    output = tmp_path / "trials.json"
+    paired_markdown.run(policy, comparison, output)
+    prompt = provider.call_args.args[0]
+    assert all(key in prompt for key in ("basis", lesson.basis, spec["evidence_id"]))
+    [trial] = json.loads(output.read_bytes())["trials"]
+    assert trial["valid"] and trial["supported_references"] == trial["applicable"] == 1
 
 
 def test_paired_runner_rejects_the_wrong_reference(tmp_path, monkeypatch):

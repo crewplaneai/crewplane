@@ -47,7 +47,7 @@ def _write_review_state_file(
 def persist_review_evaluation_artifacts(
     output_file: Path,
     evaluation: EvaluatedReviewResult,
-) -> None:
+) -> Path:
     raw_output_path = review_raw_output_path(output_file)
     metadata_path = review_metadata_path(output_file)
     atomic_write_text(raw_output_path, evaluation.raw_text)
@@ -55,6 +55,7 @@ def persist_review_evaluation_artifacts(
         metadata_path,
         evaluation.to_metadata_dict(),
     )
+    return raw_output_path
 
 
 def _has_unresolved_review_issues(evaluation: EvaluatedReviewResult) -> bool:

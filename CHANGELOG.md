@@ -6,12 +6,13 @@ All notable user-facing changes are recorded here.
 
 ### Added
 
-- Project memory recalls editable Markdown bullets offline and automatically saves compatible additions and verified replacements. Local permissions keep automatic edits and filing independent of run history. The console and run summary flag unresolved conflicts with the file and line to review.
+- Project memory can send eligible task inputs and Markdown lessons to a provider for recall. Set `settings.memory.enabled: false` to disable recall and learning for all workflows. Literal collection items can receive different lessons. Matching runs reuse verified selections. Local permissions keep automatic edits and filing independent of run history. The console and run summary flag unresolved conflicts with the file and line to review.
 
 ### Changed
 
 - Project memory learns from demonstrated fixes and adopted decisions across review rounds. Verification warnings appear beside affected lessons in run reports and stay out of saved Markdown.
-- Project-memory extraction defaults to `high` reasoning with the built-in Codex and Claude CLIs.
+- Project memory uses complete executor and original reviewer answers for learning. It saves compatible decisions and verified replacements automatically and requires focused checks for demonstrated fixes.
+- Recall and learning default to `high` reasoning with the built-in Codex and Claude CLIs.
 - Reopen the newest retained memory report read-only; interrupted reporting is no longer completed by this command.
 
 ### Fixed

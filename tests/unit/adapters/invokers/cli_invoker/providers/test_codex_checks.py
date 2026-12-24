@@ -64,6 +64,8 @@ def test_check_targets_are_selectors_without_parameters_or_diagnostics(runner):
     [
         ("-k smoke", "1 passed, 1 deselected"),
         ("-k smoke", "1 passed"),
+        ("-k test_audit", "1 passed"),
+        ("-ktest_audit", "1 passed"),
         ("-m private_marker", "1 passed"),
         ("", "1 passed, 1 deselected"),
     ],
@@ -75,6 +77,32 @@ def test_filtered_pass_cannot_verify_a_specific_target(selector, summary):
     assert item.incomplete and not item.targets
     assert item.passed == 1
     assert "private_marker" not in capture.model_dump_json()
+
+
+@pytest.mark.parametrize(
+    "selector",
+    [
+        "tests/test_policy.py::test_audit -k private_marker",
+        "tests/test_policy.py::test_audit -kTEST_AUDIT",
+        "tests/test_policy.py::test_audit[private_marker]",
+        "../private_marker/test_policy.py::test_audit",
+        "/private_marker/test_policy.py::test_audit",
+        "tests/test_policy.py::TestPrivate",
+    ],
+)
+@pytest.mark.parametrize("failed", [True, False])
+def test_uncertain_negative_retains_only_the_outcome(selector, failed):
+    command = f"pytest {selector}"
+    record = (
+        event(command, "1 failed in 0.1s", 1, "failed")
+        if failed
+        else event(command, "1 skipped in 0.1s")
+    )
+    capture = capture_checks(CommandResult(0, record, ""))
+    (check,) = capture.observations
+    assert check.incomplete and not check.targets and check.target_sha256 is None
+    assert check.result == ("failed" if failed else "skipped")
+    assert "private" not in capture.model_dump_json().lower()
 
 
 @pytest.mark.parametrize("parameter", ["", "[linux]"])
@@ -98,14 +126,46 @@ def test_single_parameter_case_cannot_certify_the_whole_check(parameter):
         "tests/test_policy.py::test_audit tests/test_other.py::TestGroup",
     ],
 )
-def test_partial_selection_retains_only_incomplete_aggregate_counts(selectors):
-    record = event(f"pytest {selectors}", "1 passed, 1 skipped in 0.12s")
+@pytest.mark.parametrize("skipped", [False, True])
+def test_partial_selection_omits_ambiguous_targets(selectors, skipped):
+    summary = "1 passed, 1 skipped" if skipped else "1 passed"
+    record = event(f"pytest {selectors}", f"{summary} in 0.12s")
     capture = capture_checks(CommandResult(0, record, ""))
     (item,) = capture.observations
-    assert item.incomplete and not item.targets
-    assert (item.passed, item.skipped) == (1, 1)
+    assert item.incomplete
+    assert not item.targets and item.target_sha256 is None
+    assert (item.passed, item.skipped) == (1, int(skipped))
     for token in ("tests/", "smoke", "private", "test_other", "TestGroup"):
         assert token not in capture.model_dump_json()
+
+
+def test_focused_selector_preserves_module_and_class_identity_privately():
+    import hashlib
+
+    target = "tests/test_backups.py::TestDaily::test_restore"
+    command = f"pytest ./{target}"
+    other = "tests/test_other.py::TestDaily::test_restore"
+    stream = event(command) + event(f"{command} {other}")
+    focused, ambiguous = capture_checks(CommandResult(0, stream, "")).observations
+    assert focused.target_sha256 == hashlib.sha256(target.encode()).hexdigest()
+    assert ambiguous.target_sha256 is None
+    with pytest.raises(ValueError, match="exactly one"):
+        type(focused).model_validate(
+            {**focused.model_dump(), "targets": ("test_restore", "test_other")}
+        )
+    assert "TestDaily" not in focused.model_dump_json()
+    assert "tests/" not in focused.model_dump_json()
+    assert ambiguous.incomplete
+
+
+def test_single_passing_module_cannot_certify_a_named_test():
+    # The module contains only test_smoke. Its filename is not a test result.
+    module = "pytest tests/test_policy.py"
+    stream = event(module) + event(module + "::test_smoke")
+    aggregate, focused = capture_checks(CommandResult(0, stream, "")).observations
+    assert aggregate.passed == 1 and aggregate.incomplete
+    assert focused.targets == ("test_smoke",)
+    assert focused.passed == 1 and not focused.incomplete
 
 
 def test_failed_regression_and_exit_preserving_recheck(tmp_path):
@@ -398,6 +458,39 @@ def test_matching_completion_cannot_repair_an_oversized_start_id(length):
 
     assert capture.incomplete is (length > 96)
     assert [item.ordinal for item in capture.observations] == [2]
+
+
+@pytest.mark.parametrize(
+    "summary", ["1 skipped", "1 passed, 1 skipped", "1 passed", "1 failed"]
+)
+def test_aggregate_only_exposes_bounded_names(summary):
+    targets = tuple(f"test_{i}" for i in range(MAX_TARGETS))
+    selectors = " ".join(
+        f"tests/test_checks.py::{name}" for name in (*targets, "test_extra")
+    )
+    failed = "failed" in summary
+    record = event(
+        f"pytest {selectors}",
+        f"{summary} in 0.1s",
+        int(failed),
+        "failed" if failed else "completed",
+    )
+    capture = capture_checks(CommandResult(0, record, ""))
+    (check,) = capture.observations
+    assert check.incomplete and check.targets == targets
+    assert check.target_sha256 is None
+    assert not capture.incomplete
+
+
+@pytest.mark.parametrize("summary", ["1 skipped in 1s", "1 passed, 1 skipped in 1s"])
+def test_skipped_eviction_marks_the_entire_capture_incomplete(summary):
+    from crewplane.architecture.contracts.checks import CheckCapture
+
+    skipped = event("pytest tests/test_backups.py::test_policy", summary)
+    stream = skipped + event("pytest tests/test_jobs.py::test_sync") * (MAX_CHECKS + 1)
+    capture = capture_checks(CommandResult(0, stream, "")).at_attempt(2)
+    assert capture.incomplete and capture.observations[0].ordinal == 3
+    assert CheckCapture.from_event(capture.model_dump(), 2) == capture
 
 
 def test_target_limit_still_checks_duplicate_and_invalid_selectors():

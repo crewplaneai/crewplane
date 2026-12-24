@@ -32,6 +32,7 @@ from crewplane.core.memory.policy import (
     within_compilation_deadline,
 )
 from crewplane.core.memory.query import QueryContribution, build_query
+from crewplane.core.memory.recall import empty_selections
 from crewplane.core.memory.retrieval import (
     RoleRetrieval,
     fuse_candidates,
@@ -58,10 +59,10 @@ from crewplane.core.preflight.diagnostics import (
     PreflightDiagnosticCode,
     PreflightDiagnosticPhase,
 )
-from crewplane.core.preflight.foreach.compilation import inventory_workflow
 from crewplane.core.preflight.models import PreflightCompilationPreview
 from crewplane.core.preflight.runtime_config import RuntimeConfigSnapshot
 from crewplane.core.preflight.source import PreflightWorkflowSource
+from crewplane.core.preflight.staging import CapturedCompilation
 from crewplane.runtime.agent.process.drain import unconfirmed_process_cleanup
 
 from .scoring import build_rerank_request, score_dense, score_rerank
@@ -99,43 +100,51 @@ async def compile_memory_preflight(
     runtime_snapshot: RuntimeConfigSnapshot,
     options: PreflightCompileOptions,
 ) -> PreflightCompilationPreview:
-    """Freeze recall for preflight, marking memory unavailable on ordinary failure.
-
-    Preparation errors and ordinary deadline expiry can leave the workflow runnable.
-    Unconfirmed scorer cleanup still propagates.
-    """
-    if not any(node.memory for node in inventory_workflow(source).nodes):
-        return await _compile_preflight_with_memory(
-            source, config, runtime_snapshot, options
-        )
-
-    deadline = time.monotonic() + SCORING_TIMEOUT_SECONDS
-    try:
-        view = await complete_memory_io(
-            partial(
-                prepare_project,
-                options.project_root,
-                options.memory_cache_writable,
-                deadline,
-            )
-        )
-        remaining_compilation_time(deadline)
-    except (ValueError, OSError) as error:
-        options = _memory_unavailable(options, error)
-    else:
-        options = replace(options, memory_deadline=deadline, memory_snapshot=view)
+    """Capture once, resolve one batch and finalize before parent history lookup."""
+    if source.uses_memory:
+        deadline = time.monotonic() + SCORING_TIMEOUT_SECONDS
         try:
-            return await _compile_preflight_with_memory(
-                source, config, runtime_snapshot, options
+            view = await complete_memory_io(
+                partial(
+                    prepare_project,
+                    options.project_root,
+                    options.memory_cache_writable,
+                    deadline,
+                )
             )
-        except TimeoutError as error:
-            if unconfirmed_process_cleanup(error) is not None:
-                raise
+            remaining_compilation_time(deadline)
+            options = replace(options, memory_deadline=deadline, memory_snapshot=view)
+        except (ValueError, OSError) as error:
             options = _memory_unavailable(options, error)
 
-    return await _compile_preflight_with_memory(
-        source, config, runtime_snapshot, options
-    )
+    try:
+        captured = await complete_memory_io(
+            partial(capture_preflight, source, config, runtime_snapshot, options)
+        )
+    except TimeoutError as error:
+        if (
+            options.memory_deadline is None
+            or unconfirmed_process_cleanup(error) is not None
+        ):
+            raise
+        options = _memory_unavailable(options, error)
+        captured = await complete_memory_io(
+            partial(capture_preflight, source, config, runtime_snapshot, options)
+        )
+    if isinstance(captured, PreflightCompilationPreview):
+        return captured
+    if not captured.memory_roles:
+        return await complete_memory_io(partial(_finalize, captured, (), True))
+    from .recall import resolve_recall
+
+    resolved = await resolve_recall(captured)
+    if isinstance(resolved, PreflightCompilationPreview):
+        return resolved
+    if resolved is None:
+        return await complete_memory_io(
+            partial(_finalize, captured, empty_selections(captured.memory_roles), False)
+        )
+    return await complete_memory_io(partial(_finalize, captured, resolved, True))
 
 
 def _memory_unavailable(
@@ -161,24 +170,15 @@ def _memory_unavailable(
     )
 
 
-async def _compile_preflight_with_memory(
-    source: PreflightWorkflowSource,
-    config: Config,
-    runtime_snapshot: RuntimeConfigSnapshot,
-    options: PreflightCompileOptions,
+def _finalize(
+    captured: CapturedCompilation,
+    selections: tuple[MemorySelection, ...],
+    completed: bool,
 ) -> PreflightCompilationPreview:
-    captured = capture_preflight(source, config, runtime_snapshot, options)
-    if isinstance(captured, PreflightCompilationPreview):
-        return captured
-    deadline = options.memory_deadline
-    try:
-        selections = await score_roles(
-            captured.memory_roles,
-            options.project_root,
-            options.memory_cache_writable,
-            deadline,
-        )
-        preview = finalize_preflight(captured, selections)
+    def validate_size(
+        preview: PreflightCompilationPreview, deadline: float | None
+    ) -> None:
+        options = captured.options
         if not preview.has_errors() and frozen_memory_selections(preview):
             memory_execution_plan_size(
                 preview_execution_plan(
@@ -186,13 +186,11 @@ async def _compile_preflight_with_memory(
                 ),
                 deadline=deadline,
             )
-        if deadline is not None:
-            remaining_compilation_time(deadline)
+
+    try:
+        return finalize_preflight(captured, selections, completed, validate_size)
     except ValueError as error:
-        if unconfirmed_process_cleanup(error) is not None:
-            raise
         return failed_capture(captured, str(error))
-    return preview
 
 
 async def search_memory(

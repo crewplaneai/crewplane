@@ -243,6 +243,7 @@ class OnboardingRunner:
         source = load_workflow_source_for_preflight(
             project_state.workflow_path,
             project_root=self.options.project_root,
+            memory_enabled=project_state.config.settings.memory.enabled,
         )
         if not self.confirm_mock_run_evidence(project_state.config, source):
             return None
@@ -427,6 +428,7 @@ class OnboardingRunner:
         source = load_workflow_source_for_preflight(
             self.path(WORKFLOW_RELATIVE_PATH),
             project_root=self.options.project_root,
+            memory_enabled=config.settings.memory.enabled,
         )
         return workflow_runner.compile_workflow_preview(
             config=config,

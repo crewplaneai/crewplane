@@ -10,7 +10,12 @@ from rich.console import Console
 from crewplane.architecture.contracts import JsonObject
 from crewplane.architecture.loader import is_builtin_implementation
 from crewplane.artifacts.expansions import reconstruct_expansions
-from crewplane.artifacts.memory.selections import validate_historical_memory_selection
+from crewplane.artifacts.memory.selections import (
+    RECALL_RUN_PREFIX,
+    RECALL_WORKFLOW_NAME,
+    validate_historical_memory_selection,
+)
+from crewplane.artifacts.memory.work import SOURCE_BYTE_LIMIT
 from crewplane.artifacts.resume.decision import ResumeDecision
 from crewplane.artifacts.resume.validation import (
     ValidatedResumeFrontier,
@@ -39,6 +44,14 @@ from crewplane.runtime.workspace.branch_export import (
 
 from .branch_export_output import print_branch_export_verifications
 from .context import preview_execution_plan
+
+
+@dataclass(frozen=True)
+class SuccessfulRunLookup:
+    """Bound duplicate lookup to successful runs without interrupted hydration."""
+
+    manifest_bytes: int
+    node_state_bytes: int
 
 
 @dataclass(frozen=True)
@@ -95,6 +108,7 @@ def build_resume_plan(
     project_root: Path,
     state_dir: Path,
     force: bool,
+    successful_lookup: SuccessfulRunLookup | None = None,
 ) -> ResumePlan:
     workflow_identity = workflow_identity_for_source(source, project_root)
     if preview.workflow_signature is None or preview.workflow_name is None:
@@ -105,18 +119,33 @@ def build_resume_plan(
             workflow_identity=workflow_identity,
             decision=ResumeDecision(kind="execute_full"),
         )
+    # Parent discovery also visits selector manifests before filtering by context.
+    manifest_limit = (
+        None if preview.workflow_name == RECALL_WORKFLOW_NAME else SOURCE_BYTE_LIMIT
+    )
     records = find_same_context_runs(
         state_dir=state_dir,
         workflow_identity=workflow_identity,
         workflow_name=preview.workflow_name,
         workflow_signature=preview.workflow_signature,
+        manifest_limit=successful_lookup.manifest_bytes
+        if successful_lookup
+        else manifest_limit,
+        limited_prefix="" if successful_lookup else RECALL_RUN_PREFIX,
     )
+    if successful_lookup:
+        records = tuple(
+            record for record in records if record.manifest.status == "succeeded"
+        )
     validation_plan = preview_execution_plan(preview, project_root, state_dir)
     return artifact_valid_history_plan(
         workflow_identity,
         records,
         validation_plan,
         state_dir,
+        node_state_limit=successful_lookup.node_state_bytes
+        if successful_lookup
+        else None,
     )
 
 
@@ -129,6 +158,9 @@ def print_dry_run_resume_advisory(
     force: bool,
     console: Console,
 ) -> None:
+    if preview.pending_memory_roles:
+        console.print("Resume advisory unavailable until recall completes.")
+        return
     if not filesystem_artifacts_backend_enabled(config):
         console.print(
             "Resume advisory: unavailable for non-filesystem artifact backends."
@@ -223,12 +255,15 @@ def artifact_valid_history_plan(
     records: tuple[RunHistoryRecord, ...],
     validation_plan: PreflightExecutionPlan,
     state_dir: Path,
+    node_state_limit: int | None = None,
 ) -> ResumePlan:
     for record in records:
         if record.manifest.status != "succeeded":
             continue
         validate_historical_memory_selection(validation_plan, record.run_dir)
-        frontier = validate_resume_frontier(record, validation_plan)
+        frontier = validate_resume_frontier(
+            record, validation_plan, node_state_limit=node_state_limit
+        )
         effective = frontier.effective_plan or validation_plan
         if len(frontier.resumed_node_ids) == len(effective.nodes) and len(
             effective.expansions

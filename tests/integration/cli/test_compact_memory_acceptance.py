@@ -76,7 +76,8 @@ def test_design_lessons_remain_useful_after_audit_deletion_and_index_rebuild(
     assert len(text) < 1200 and len(terminal) < 1500
     assert "Review round" not in terminal and "Review round" not in text
     assert "Source hash" not in summary and "Evidence:" not in text
-    assert "Review round 0" in outcome.proposals[0].evidence[0].excerpt
+    assert "Review round 0" in packet.evidence[0].excerpt
+    assert "Review round 0" not in outcome.model_dump_json()
     assert "agent-reported" in " ".join(outcome.proposals[0].qualifications).lower()
     assert parent.outcome == "succeeded"
     shutil.rmtree(parent.results_dir)

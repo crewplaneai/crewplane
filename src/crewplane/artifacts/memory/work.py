@@ -8,34 +8,32 @@ from typing import Literal, TypedDict
 
 from crewplane.architecture.contracts import JsonObject
 from crewplane.architecture.contracts.artifacts import (
-    RESULT_EXCERPT_CHARS,
     QuoteSpans,
     VerifiedNodeArtifact,
+    review_raw_output_path,
 )
 from crewplane.architecture.contracts.checks import CheckCapture, CheckObservation
 from crewplane.architecture.safe_file_reads import read_contained_bytes
 from crewplane.artifacts.failure_artifacts import is_synthetic_invocation_failure
 from crewplane.artifacts.results.findings import (
-    FINDINGS_BLOCK_PATTERN,
     FindingsExtractionError,
     extract_findings_content,
 )
 from crewplane.artifacts.results.review_loop_status import ReviewLoopStatusEntry
 from crewplane.core.execution_state import MemoryOutput, NodeState
-from crewplane.core.memory.markdown import (
-    SectionBudgetExceeded,
-    excerpt_reference_definitions,
-)
 from crewplane.core.memory.models import EvidenceReceipt, digest_payload
 from crewplane.core.preflight.compiled_records import PreflightExecutionNode
 from crewplane.core.review_contract import REQUIRED_EMPTY_SENTINEL, REVIEW_SECTIONS
 
 from .outcomes import InvocationEvidence, ReviewEvidence
-from .outputs import output_provider
-from .receipts import PACKET_LIMIT_BYTES
+from .outputs import invocation_path, output_provider
 
 SOURCE_BYTE_LIMIT = 16 * 1024 * 1024
 _OMISSION_EXAMPLE_LIMIT = 3
+
+
+class IncompleteEvidence(ValueError):
+    """An accepted invocation cannot be supplied in full."""
 
 
 class _InvocationFields(TypedDict):
@@ -48,6 +46,53 @@ class _InvocationFields(TypedDict):
     captured_at: str
     run_id: str
     node_id: str
+
+
+def required_producers(
+    stages_dir: Path,
+    node: PreflightExecutionNode,
+    invocations: InvocationEvidence,
+    selected: tuple[ReviewLoopStatusEntry, ...],
+) -> set[tuple[str, int | None, int, Path]]:
+    """Identify current answers independently of retained node descriptors."""
+    providers = {p.task_id: p for p in node.provider_records}
+    required = {
+        (
+            entry.task_id,
+            entry.producer_audit or entry.audit_round_num,
+            entry.producer_round
+            if entry.producer_round is not None
+            else entry.round_num,
+            entry.producer_file,
+        )
+        for entry in selected
+    }
+    for event in invocations.events:
+        if (
+            event["node_id"] != node.id
+            or event["event_type"] != "invocation_finished"
+            or event.get("output_extraction_status") not in (None, "success")
+        ):
+            continue
+        provider = providers.get(str(event["task_id"]))
+        if provider is None or (provider.provider, provider.role) != (
+            event["provider"],
+            event["role"],
+        ):
+            continue
+        audit, number = event.get("audit_round_num"), event["round_num"]
+        assert audit is None or isinstance(audit, int)
+        assert isinstance(number, int)
+        try:
+            path = stages_dir / invocation_path(node, provider, audit, number)
+        except ValueError:
+            continue
+        if event.get("output_file") not in (None, str(path)):
+            continue
+        if provider.role == "reviewer" and str(path) in invocations.empty_reviews:
+            continue
+        required.add((provider.task_id, audit, number, path))
+    return required
 
 
 @dataclass(frozen=True)
@@ -66,24 +111,33 @@ class NodeWork:
     ) -> list[EvidenceReceipt]:
         """Return receipts in audit, round, role and provider order.
 
-        Append history gaps and grouped evidence failures to omissions. Each
-        report precedes its optional findings and checks. Independent checks
-        survive a disputed or invalid report, and failed findings attribution
-        leaves the verified report intact.
+        Invalid producer identities and optional observations are isolated.
+        A missing or changed accepted answer prevents extraction.
         """
-        history = self._ordered_history(omissions)
+        history = self._ordered_history()
         counts = Counter(item.relative_path for item in history)
+        required_sources = self._require_descriptors(history, counts)
+        selected_sources = {entry.producer_file for entry in self.review.selected or ()}
         reviewers = {
             p.task_id for p in self.node.provider_records if p.role == "reviewer"
         }
         receipts: list[EvidenceReceipt] = []
         missing: dict[str, list[str]] = {}
         for item in history:
-            receipts.extend(
-                self._collect_invocation(
-                    item, counts, bool(reviewers), findings, missing
-                )
+            collected = self._collect_invocation(
+                item, counts, bool(reviewers), findings, missing
             )
+            source = self.stages_dir / item.relative_path
+            if source in required_sources and not any(
+                receipt.kind == "agent_output"
+                and (source not in selected_sources or receipt.selected)
+                for receipt in collected
+            ):
+                raise IncompleteEvidence(
+                    f"Incomplete invocation history for {self.node.id}: "
+                    f"unverified producer {_invocation_label(item)}."
+                )
+            receipts.extend(collected)
         _record_missing_reviews(reviewers, receipts, missing)
         for reason, labels in missing.items():
             examples = ", ".join(labels[:_OMISSION_EXAMPLE_LIMIT])
@@ -92,12 +146,11 @@ class NodeWork:
             omissions.append(f"{self.state.node_id}: {examples}{more}: {reason}.")
         return receipts
 
-    def _ordered_history(self, omissions: list[str]) -> list[MemoryOutput]:
+    def _ordered_history(self) -> list[MemoryOutput]:
         state = self.state
         if state.memory_outputs is None or state.omitted_memory_outputs:
-            count = state.omitted_memory_outputs or "all"
-            omissions.append(
-                f"{state.node_id}: {count} invocation descriptors omitted or rejected from node history."
+            raise IncompleteEvidence(
+                f"Incomplete invocation history for {state.node_id}."
             )
         order = {p.task_id: i for i, p in enumerate(self.node.provider_records)}
         return sorted(
@@ -109,6 +162,30 @@ class NodeWork:
                 order.get(item.task_id, -1),
             ),
         )
+
+    def _require_descriptors(
+        self, history: list[MemoryOutput], counts: Counter[str]
+    ) -> set[Path]:
+        retained = {
+            (
+                item.task_id,
+                item.audit_round_num,
+                item.round_num,
+                self.stages_dir / item.relative_path,
+            )
+            for item in history
+            if counts[item.relative_path] == 1
+        }
+        # Checkpoint selections can refer to work published by a previous run.
+        selected = () if self.state.resume_origin else self.review.selected or ()
+        required = required_producers(
+            self.stages_dir, self.node, self.invocations, selected
+        )
+        if required - retained:
+            raise IncompleteEvidence(
+                f"Incomplete invocation history for {self.node.id}."
+            )
+        return {path for _, _, _, path in required}
 
     def _collect_invocation(
         self,
@@ -124,15 +201,14 @@ class NodeWork:
             event = self._terminal(item, counts)
             selected = self._selection(item, review_requested)
             disputed = selected is not None and selected != item.selected
+            checks = _accepted_checks(event) if event else None
             observations = self._check_receipts(
-                item, event, None if disputed else selected, missing
+                item, event, checks, None if disputed else selected, missing
             )
             if disputed:
                 reason = f"{item.role} output unavailable due to selection mismatch"
                 missing.setdefault(reason, []).append(label)
                 return observations
-            text = self._verified_output(item)
-            receipt = self._agent_receipt(item, event, selected, text)
         except (ValueError, OSError) as exc:
             prefix = "selected " if item.selected else ""
             reason = f"{prefix}{item.role} output unavailable or invalid ({type(exc).__name__})"
@@ -140,12 +216,24 @@ class NodeWork:
             return observations
 
         try:
-            supplement = _findings_receipt(receipt, text, findings)
-        except (ValueError, FindingsExtractionError):
-            missing.setdefault("findings attribution unavailable", []).append(label)
-            supplement = None
-        if supplement:
-            return [receipt, supplement, *observations]
+            receipt = self._agent_receipt(item, event, selected)
+        except (ValueError, OSError) as exc:
+            raise IncompleteEvidence(
+                f"Incomplete answer for {self.node.id} {label}: {exc}"
+            ) from exc
+        if receipt is None:
+            return observations
+        if findings is not None and selected and item.role == "executor":
+            try:
+                content = extract_findings_content(
+                    receipt.excerpt, Path(receipt.source_locator)
+                )
+                if content.encode() not in findings.payload:
+                    raise ValueError("Findings do not match the selected executor.")
+            except (ValueError, FindingsExtractionError):
+                missing.setdefault("findings attribution unavailable", []).append(label)
+        if checks and checks.incomplete:
+            receipt = receipt.model_copy(update={"check_capture_incomplete": True})
         return [receipt, *observations]
 
     def _terminal(self, item: MemoryOutput, counts: Counter[str]) -> JsonObject | None:
@@ -202,20 +290,15 @@ class NodeWork:
             and entry.size_bytes == item.size_bytes
         )
 
-    def _verified_output(self, item: MemoryOutput) -> str:
-        if item.size_bytes > SOURCE_BYTE_LIMIT:
+    def _verified_output(self, path: str, size: int, digest: str) -> str:
+        if size > SOURCE_BYTE_LIMIT:
             raise ValueError("Oversized invocation.")
-        data = read_contained_bytes(
-            self.stages_dir, item.relative_path, item.size_bytes
-        )
-        if (
-            len(data) != item.size_bytes
-            or hashlib.sha256(data).hexdigest() != item.sha256
-        ):
+        data = read_contained_bytes(self.stages_dir, path, size)
+        if len(data) != size or hashlib.sha256(data).hexdigest() != digest:
             raise ValueError("Invocation bytes changed.")
         text = data.decode("utf-8")
-        if not text.strip() or is_synthetic_invocation_failure(text):
-            raise ValueError("No agent output.")
+        if not text.strip():
+            raise ValueError("Empty invocation.")
         return text
 
     def _agent_receipt(
@@ -223,16 +306,24 @@ class NodeWork:
         item: MemoryOutput,
         event: JsonObject | None,
         selected: bool | None,
-        text: str,
-    ) -> EvidenceReceipt:
-        excerpt = text[:RESULT_EXCERPT_CHARS]
-        limits = []
-        if len(text) > len(excerpt):
-            limits.append(
-                f"Excerpt includes only the first {RESULT_EXCERPT_CHARS} characters; original source SHA256 covers the complete retained artifact."
-            )
+    ) -> EvidenceReceipt | None:
+        path = Path(item.relative_path)
+        text = self._verified_output(item.relative_path, item.size_bytes, item.sha256)
+        if is_synthetic_invocation_failure(text):
+            return None
+        normalized = None
+        spans = None
+        digest = item.sha256
+        if item.role == "reviewer":
+            if item.raw_size_bytes is None or item.raw_sha256 is None:
+                raise ValueError("Missing original reviewer publication.")
+            normalized = text
+            path = review_raw_output_path(path)
+            digest = item.raw_sha256
+            text = self._verified_output(path.as_posix(), item.raw_size_bytes, digest)
+            spans = _review_spans(normalized, text)
         attempt = _attempt_count(event)
-        receipt = EvidenceReceipt(
+        return EvidenceReceipt(
             evidence_id=self._invocation_id(
                 item,
                 item.audit_round_num,
@@ -244,27 +335,27 @@ class NodeWork:
             ),
             kind="agent_output",
             attempt=attempt,
-            source_locator=(self.stages_dir / item.relative_path).as_posix(),
-            source_sha256=item.sha256,
-            excerpt=excerpt,
-            quote_spans=_review_spans(text) if item.role == "reviewer" else None,
-            excerpt_sha256=_excerpt_sha256(excerpt),
-            qualifications=tuple(limits),
+            source_locator=(self.stages_dir / path).as_posix(),
+            source_sha256=digest,
+            normalized_locator=(self.stages_dir / item.relative_path).as_posix()
+            if normalized
+            else None,
+            normalized_sha256=item.sha256 if normalized else None,
+            excerpt=text,
+            quote_spans=spans,
+            excerpt_sha256=digest,
             **self._invocation_fields(item, event, selected),
         )
-        return _with_references(receipt, text)
 
     def _check_receipts(
         self,
         item: MemoryOutput,
         event: JsonObject | None,
+        checks: CheckCapture | None,
         selected: bool | None,
         missing: dict[str, list[str]],
     ) -> list[EvidenceReceipt]:
-        if not event:
-            return []
-        checks = _accepted_checks(event)
-        if not checks:
+        if not event or not checks:
             return []
         if checks.incomplete or any(c.incomplete for c in checks.observations):
             missing.setdefault("check capture incomplete", []).append(
@@ -371,80 +462,27 @@ def _accepted_checks(event: JsonObject) -> CheckCapture | None:
         return CheckCapture(incomplete=True)
 
 
-def _with_references(receipt: EvidenceReceipt, text: str) -> EvidenceReceipt:
-    try:
-        definitions = excerpt_reference_definitions(
-            text, receipt.excerpt, PACKET_LIMIT_BYTES
-        )
-    except SectionBudgetExceeded:
-        warning = "Reference definitions exceed processing limits. Consult the retained source for reference links."
-        return receipt.model_copy(
-            update={"qualifications": (*receipt.qualifications, warning)}
-        )
-    return receipt.model_copy(update={"quote_reference_definitions": definitions})
-
-
-def _findings_receipt(
-    origin: EvidenceReceipt, text: str, findings: VerifiedNodeArtifact | None
-) -> EvidenceReceipt | None:
-    if (
-        findings is None
-        or not origin.selected
-        or origin.role != "executor"
-        or len(text) == len(origin.excerpt)
-    ):
-        return None
-    content = extract_findings_content(text, Path(origin.source_locator))
-    if FINDINGS_BLOCK_PATTERN.search(origin.excerpt):
-        return None
-    if content.encode() not in findings.payload:
-        raise ValueError("Findings do not match the selected executor.")
-    receipt = _build_findings_supplement(origin, findings, content)
-    return _with_references(receipt, text)
-
-
-def _build_findings_supplement(
-    origin: EvidenceReceipt, findings: VerifiedNodeArtifact, content: str
-) -> EvidenceReceipt:
-    excerpt = content[:RESULT_EXCERPT_CHARS]
-    limits = [
-        f"Findings from {origin.evidence_id}. This is the same invocation and provides no independent corroboration."
-    ]
-    if len(content) > len(excerpt):
-        limits.append(f"Findings truncated after {RESULT_EXCERPT_CHARS} characters.")
-    return origin.model_copy(
-        update={
-            "evidence_id": _evidence_id(
-                origin.evidence_id, "findings", findings.sha256
-            ),
-            # Keep links and replacement authority bound to the original report.
-            "provenance": (
-                f"Verified against {findings.path.as_posix()} SHA256 {findings.sha256}.",
-            ),
-            "excerpt": excerpt,
-            "excerpt_sha256": _excerpt_sha256(excerpt),
-            "quote_reference_definitions": "",
-            "qualifications": tuple(limits),
-        }
-    )
-
-
-def _review_spans(text: str) -> QuoteSpans:
-    """Only section bodies of normalized reviews may authorize changes."""
-    spans = []
+def _review_spans(text: str, original: str) -> QuoteSpans:
+    """Map each normalized section to one unambiguous verbatim passage."""
+    spans: list[tuple[int, int]] = []
     start = 0
     markers = [f"## {name}\n" for _, name in REVIEW_SECTIONS] + ["---\nVERDICT: "]
     for marker, following in zip(markers, markers[1:], strict=False):
-        if start >= RESULT_EXCERPT_CHARS:
-            break
         if not text.startswith(marker, start):
             return ()
         start += len(marker)
         boundary = text.find("\n\n" + following, start)
         if boundary == -1:
             return ()
-        end = min(boundary, RESULT_EXCERPT_CHARS)
-        if start < end and text[start:end].strip() not in ("", REQUIRED_EMPTY_SENTINEL):
-            spans.append((start, end))
+        body = text[start:boundary]
+        # Plain-language blockers are normalized into a synthetic minor issue.
+        if body == original.strip():
+            return ()
+        if body.strip() not in ("", REQUIRED_EMPTY_SENTINEL):
+            offset = original.find(body)
+            if offset >= 0 and offset == original.rfind(body):
+                if spans and offset < spans[-1][1]:
+                    return ()
+                spans.append((offset, offset + len(body)))
         start = boundary + 2
     return tuple(spans)

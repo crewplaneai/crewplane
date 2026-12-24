@@ -14,7 +14,9 @@ from crewplane.core.memory.models import PARTIAL_VERIFICATION, EvidenceReceipt
 from crewplane.version import SCHEMA_VERSION
 
 compatible_lesson = partial(
-    LessonProposal, comparison=LessonComparison(decision="compatible")
+    LessonProposal,
+    basis="adopted_decision",
+    comparison=LessonComparison(decision="compatible"),
 )
 
 

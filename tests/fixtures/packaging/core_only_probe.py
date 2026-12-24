@@ -48,8 +48,12 @@ def exercise_preflight(root: Path) -> str:
             "version": SCHEMA_VERSION,
             "agents": {"alpha": {"cli_cmd": ["mock"]}},
             "settings": {
-                "memory": {"learn": False},
-                "integrations": {"invoker": {"implementation": "mock"}},
+                "integrations": {
+                    "invoker": {
+                        "implementation": "mock",
+                        "options": {"observation_delay_seconds": 0},
+                    }
+                },
             },
         }
     )
@@ -109,13 +113,31 @@ def exercise_preflight(root: Path) -> str:
         assert len(preview.memory_selections) == 1
         selection = preview.memory_selections[0]
         assert selection.numerical_identity is None
+        assert selection.rendered == ""
         if scenario == "eligible_missing_assets":
             assert (
-                selection.retrieval_mode == "lexical"
-                and "Keep bounds." in selection.rendered
+                preview.pending_memory_roles == 1 and preview.workflow_signature is None
             )
-        else:
-            assert selection.rendered == ""
+            from crewplane.cli.run.execution import execute_workflow_run
+
+            child_source = PreflightWorkflowSource.from_workflow(
+                workflow,
+                root_workflow_path=root / "check.task.md",
+                project_memory_enabled=True,
+            )
+            completed = asyncio.run(
+                execute_workflow_run(
+                    config,
+                    child_source,
+                    False,
+                    True,
+                    Console(quiet=True),
+                    project_root=root,
+                )
+            )
+            assert completed.plan.memory_recall_completed
+            assert completed.plan.memory_selections[0].retrieval_mode == "model"
+            assert completed.plan.memory_selections[0].selected == ()
     from typer.testing import CliRunner
 
     from crewplane.cli.app import app
@@ -189,6 +211,17 @@ def main() -> None:
 
     from crewplane.artifacts.memory.asset_profile import resolve_release_profile
 
+    for purpose in ("extraction", "recall"):
+        assert (
+            files("crewplane")
+            .joinpath(f"resources/workflows/memory-{purpose}.task.md")
+            .is_file()
+        )
+        assert (
+            not files("crewplane")
+            .joinpath(f"example_templates/workflows/memory-{purpose}.task.md")
+            .is_file()
+        )
     resource = files("crewplane").joinpath(
         "resources", "memory", "release-profile.json"
     )
