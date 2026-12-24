@@ -71,6 +71,17 @@ def test_offline_bundle_rejects_unsafe_inventory(tmp_path: Path, damage):
         acquire_bundle(profile, profile.runtimes[0], destination, source)
 
 
+def test_offline_inventory_rejects_a_hardlinked_manifest_before_copying(tmp_path):
+    source, destination = tmp_path / "source", tmp_path / "generation"
+    profile = write_release_bundle(source)
+    (tmp_path / "other.json").hardlink_to(source / "manifest.json")
+
+    with pytest.raises(ValueError, match=r"hardlink: .*manifest\.json"):
+        acquire_bundle(profile, profile.runtimes[0], destination, source)
+
+    assert not destination.exists()
+
+
 @pytest.mark.parametrize("already_expired", [False, True])
 def test_offline_inventory_stops_walking_at_deadline(
     tmp_path, monkeypatch, already_expired

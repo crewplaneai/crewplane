@@ -15,8 +15,10 @@ from tests.helpers.platforms import requires_project_memory
 pytestmark = requires_project_memory
 
 
-@pytest.mark.race
-def test_amended_agent_authority_blocks_only_its_replacement(tmp_path, monkeypatch):
+@pytest.mark.parametrize("amended", [False, pytest.param(True, marks=pytest.mark.race)])
+def test_late_approval_is_rechecked_before_its_replacement(
+    tmp_path, monkeypatch, amended
+):
     from pathlib import Path
 
     from crewplane.core.memory.lesson_comparison import LessonComparison
@@ -28,7 +30,7 @@ def test_amended_agent_authority_blocks_only_its_replacement(tmp_path, monkeypat
     new = "Require two reviewers."
     decision = replacement_decision(old, new)
     config, parent, packet, fixtures, console = setup_parent(
-        tmp_path, evidence_link=decision
+        tmp_path, evidence_link=("Review detail. " * 400) + decision
     )
     root = tmp_path / ".crewplane/memory/MEMORY.md"
     save_topic(tmp_path, "original", None, old)
@@ -60,11 +62,17 @@ def test_amended_agent_authority_blocks_only_its_replacement(tmp_path, monkeypat
         path.write_bytes(path.read_bytes() + b"\nAmended after extraction.")
         return result
 
-    monkeypatch.setattr(learning, "execute_extraction", amend_source)
+    assert source.excerpt.index(decision) > 4096
+    if amended:
+        monkeypatch.setattr(learning, "execute_extraction", amend_source)
     outcome = asyncio.run(learning.learn_from_run(config, parent, console))
     assert outcome == read_outcome(parent.results_dir)
-    assert [p.disposition for p in outcome.proposals] == ["unsaved", "saved"]
-    assert old in root.read_text() and new not in root.read_text()
+    assert [p.disposition for p in outcome.proposals] == [
+        "unsaved" if amended else "saved",
+        "saved",
+    ]
+    assert (old in root.read_text()) is amended
+    assert (new in root.read_text()) is not amended
     assert addition.body in root.read_text()
 
 

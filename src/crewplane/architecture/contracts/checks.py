@@ -1,14 +1,33 @@
 """Provider-neutral, bounded observations from one accepted invocation attempt."""
 
+import hashlib
+import re
 from typing import Annotated, Literal, Self
 
-from pydantic import BaseModel, ConfigDict, Field, model_validator
+from pydantic import (
+    BaseModel,
+    ConfigDict,
+    Field,
+    model_validator,
+)
 
 MAX_CHECKS = 8
 MAX_TARGETS = 8
 MAX_CHECK_BYTES = 10 * 1024
 TestTarget = Annotated[str, Field(pattern=r"^test_[A-Za-z0-9_]+$", max_length=96)]
+SelectorDigest = Annotated[str, Field(pattern=r"^[0-9a-f]{64}$")]
 Count = Annotated[int, Field(strict=True, ge=0, le=999_999_999)]
+
+
+def normalized_selector(selector: str) -> str:
+    """Ignore redundant separators and dots without resolving parent paths."""
+    *directories, name = re.split(r"/+", selector)
+    return "/".join([part for part in directories if part != "."] + [name])
+
+
+def target_digest(selector: str) -> str:
+    """Bind a focused test without retaining its path or class names."""
+    return hashlib.sha256(normalized_selector(selector).encode()).hexdigest()
 
 
 class CheckObservation(BaseModel):
@@ -16,6 +35,7 @@ class CheckObservation(BaseModel):
 
     kind: Literal["test"] = "test"
     targets: tuple[TestTarget, ...] = Field(default=(), max_length=MAX_TARGETS)
+    target_sha256: SelectorDigest | None = None
     result: Literal["passed", "failed", "skipped"]
     passed: Count
     failed: Count
@@ -27,6 +47,8 @@ class CheckObservation(BaseModel):
 
     @model_validator(mode="after")
     def validate_counts(self) -> Self:
+        if self.target_sha256 and len(self.targets) != 1:
+            raise ValueError("A focused check requires exactly one target.")
         if not (self.passed or self.failed or self.skipped or self.errors):
             raise ValueError("No tests ran.")
         expected = (

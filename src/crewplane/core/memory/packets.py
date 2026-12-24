@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import json
 from typing import Literal
 
 from pydantic import Field, field_validator, model_validator
@@ -19,6 +20,7 @@ from .models import (
 class NodeEvidenceContext(FrozenModel):
     node_id: Nonempty
     task_scope: tuple[str, ...]
+    recalled_revisions: tuple[tuple[Nonempty, Digest], ...] = ()
     failed_invocations: int | None = Field(strict=True, ge=0)
     qualifications: tuple[str, ...]
     provenance: tuple[str, ...]
@@ -71,6 +73,23 @@ class PacketContents(FrozenModel):
 
 class EvidencePacket(PacketContents):
     packet_digest: Digest
+
+    def answers(self) -> dict[str, EvidenceReceipt]:
+        return {
+            item.evidence_id: item
+            for item in self.evidence
+            if item.kind == "agent_output"
+        }
+
+    def answer_input(self) -> str:
+        return json.dumps(
+            [
+                {"evidence_id": key, "answer": item.excerpt}
+                for key, item in self.answers().items()
+            ],
+            ensure_ascii=False,
+            separators=(",", ":"),
+        )
 
     @model_validator(mode="after")
     def validate_identity(self) -> EvidencePacket:

@@ -112,7 +112,7 @@ def replacement(
                 authority_evidence_id=item.evidence_id,
                 authority_quote=item.quote,
             ),
-            "evidence": (item,),
+            "evidence": (item.binding(),),
         }
     )
     return bind_permissions(
@@ -2172,7 +2172,7 @@ def test_organization_moves_a_distinct_qualified_lesson_from_another_file(
                     authority_evidence_id=decision.evidence_id,
                     authority_quote=decision.quote,
                 ),
-                "evidence": (decision,),
+                "evidence": (decision.binding(),),
             }
         )
         outcome = bind_permissions(
@@ -2571,9 +2571,10 @@ def test_cancelled_filing_preflight_retires_only_observed_losses(
 
     async def scenario():
         loop = asyncio.get_running_loop()
-        check = organizer._check_append
+        check = organizer.permission_scope
 
         def cancel_after_observation(*args):
+            monkeypatch.setattr(organizer, "permission_scope", check)
             if state == "restored":
                 topic.write_bytes(original)
             cancel_filing_from_worker(loop, task)
@@ -2596,7 +2597,7 @@ def test_cancelled_filing_preflight_retires_only_observed_losses(
             monkeypatch.setattr(
                 organizer_cancellation, "writer_lock", cancel_waiting_for_lock
             )
-        monkeypatch.setattr(organizer, "_check_append", cancel_after_observation)
+        monkeypatch.setattr(organizer, "permission_scope", cancel_after_observation)
         task = asyncio.create_task(organizer.organize_lessons(tmp_path, results, saved))
         with pytest.raises(asyncio.CancelledError):
             await asyncio.wait_for(task, 10)
@@ -2675,9 +2676,10 @@ def test_cancelled_filing_preflight_preserves_failures(
 
     async def scenario():
         loop = asyncio.get_running_loop()
-        check = organizer._check_append
+        check = organizer.permission_scope
 
         def cancel_after_observation(*args):
+            monkeypatch.setattr(organizer, "permission_scope", check)
             if state == "restored":
                 topic.write_bytes(original)
             cancel_filing_from_worker(loop, task)
@@ -2685,7 +2687,7 @@ def test_cancelled_filing_preflight_preserves_failures(
                 raise worker_error
             return check(*args)
 
-        monkeypatch.setattr(organizer, "_check_append", cancel_after_observation)
+        monkeypatch.setattr(organizer, "permission_scope", cancel_after_observation)
         task = asyncio.create_task(organizer.organize_lessons(tmp_path, results, saved))
         with pytest.raises(asyncio.CancelledError) as cancelled:
             await asyncio.wait_for(task, 10)
@@ -3368,7 +3370,9 @@ def test_refreshed_alias_blocks_competing_replacements_before_permission_filter(
     manual_batch = replacement(
         baseline,
         batch,
-        item=update.evidence[0],
+        item=evidence_receipt(update.comparison.authority_quote).model_copy(
+            update={"source_locator": update.evidence[0].source_locator}
+        ),
         target_body="manually",
         markdown=update.markdown.replace("checks.md", "CHECKS.md"),
     )
@@ -5240,7 +5244,7 @@ def test_mixed_publication_tracks_confirmed_locations_and_ownership(
                     authority_evidence_id=decision.evidence_id,
                     authority_quote=decision.excerpt,
                 ),
-                "evidence": (decision,),
+                "evidence": (decision.binding(),),
             }
         )
         addition = outcome.proposals[0].model_copy(
@@ -5395,7 +5399,7 @@ def test_mixed_publication_tracks_confirmed_locations_and_ownership(
                 "proposal_id": followup.proposals[0].proposal_id,
                 "title": addition.title,
                 "markdown": revised,
-                "evidence": (proof,),
+                "evidence": (proof.binding(),),
                 "target": SectionRevision.capture(target),
                 "comparison": update.comparison.model_copy(
                     update={
@@ -6356,6 +6360,7 @@ def test_normalized_noop_update_finalizes_as_already_present(tmp_path, with_addi
             nodes=(),
         ).seal()
         candidate = LessonProposal(
+            basis="adopted_decision",
             title="A proposed new title",
             body=body,
             evidence_ids=(item.evidence_id,),

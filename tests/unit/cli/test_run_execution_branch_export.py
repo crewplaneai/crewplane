@@ -17,7 +17,6 @@ from crewplane.artifacts.run_history import RunHistoryRecord
 from crewplane.cli.run import execution as execution_module
 from crewplane.cli.run import execution_helpers as execution_helpers_module
 from crewplane.cli.run import execution_resume as execution_resume_module
-from crewplane.cli.run import preflight as preflight_module
 from crewplane.cli.run.context import WorkflowRunContext
 from crewplane.cli.run.observability import WorkflowWarningRecorder
 from crewplane.cli.run.resume import ResumePlan
@@ -239,7 +238,7 @@ def test_duplicate_skip_prints_branch_export_fulfillment(
         )
         return (record_path,)
 
-    monkeypatch.setattr(preflight_module, "compile_preview_async", fake_compile_preview)
+    monkeypatch.setattr(execution_module, "compile_preview_async", fake_compile_preview)
     monkeypatch.setattr(
         execution_resume_module,
         "build_resume_plan",
@@ -365,7 +364,7 @@ def test_resume_reconciles_branch_export_history_before_output_allocation(
         assert payload["status"] == "fulfilled"
         raise OutputAllocationReached
 
-    monkeypatch.setattr(preflight_module, "compile_preview_async", fake_compile_preview)
+    monkeypatch.setattr(execution_module, "compile_preview_async", fake_compile_preview)
     monkeypatch.setattr(
         execution_resume_module,
         "build_resume_plan",

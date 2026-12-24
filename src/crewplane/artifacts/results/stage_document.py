@@ -3,7 +3,7 @@ from __future__ import annotations
 from datetime import datetime
 from pathlib import Path
 
-from crewplane.architecture.contracts.artifacts import RESULT_EXCERPT_CHARS, QuoteSpans
+from crewplane.architecture.contracts.artifacts import QuoteSpans
 from crewplane.artifacts.atomic import atomic_write_text
 
 from ..generated_files.catalog import (
@@ -35,11 +35,7 @@ def render_report_sections(
         start = offset + len(title) + len(separator)
         spans.append((start, offset + len(footer)))
         parts.append(footer)
-    return "".join(parts), tuple(
-        (start, min(end, RESULT_EXCERPT_CHARS))
-        for start, end in spans
-        if start < RESULT_EXCERPT_CHARS and start < end
-    )
+    return "".join(parts), tuple((start, end) for start, end in spans if start < end)
 
 
 def write_stage_result_file(

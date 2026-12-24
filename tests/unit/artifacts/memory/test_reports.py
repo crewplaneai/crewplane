@@ -5,7 +5,7 @@ import pytest
 
 from crewplane.artifacts.memory import reports
 from crewplane.artifacts.naming import run_summary_relative_path
-from tests.helpers.platforms import requires_posix
+from tests.helpers.platforms import requires_posix, symlink_or_skip
 
 
 @pytest.mark.parametrize(
@@ -23,9 +23,7 @@ def test_missing_summary_in_existing_directory_requires_execution(tmp_path, rela
     assert summary.read_bytes() == b"run\n"
 
 
-def test_only_default_execution_summary_can_reach_publication_without_a_directory(
-    tmp_path,
-):
+def test_only_default_execution_summary_can_create_its_directory(tmp_path):
     default = tmp_path / run_summary_relative_path()
     custom = tmp_path / "adapter" / "summary.md"
 
@@ -35,16 +33,29 @@ def test_only_default_execution_summary_can_reach_publication_without_a_director
         reports.merge_summary(custom, execution="run\n", stages=tmp_path)
     assert not default.parent.exists()
     assert not custom.parent.exists()
+
+    assert reports.merge_summary(default, execution="run\n", stages=tmp_path) == default
+    assert default.read_bytes() == b"run\n"
+
+
+def test_default_execution_summary_rejects_a_linked_directory(tmp_path):
+    stages = tmp_path / "run"
+    stages.mkdir()
+    summary = stages / run_summary_relative_path()
+    target = tmp_path / "other"
+    target.mkdir()
     if os.name == "nt":
-        with pytest.raises(FileNotFoundError):
-            reports.merge_summary(default, execution="run\n", stages=tmp_path)
-        assert not default.parent.exists()
+        from tests.helpers.windows_junctions import set_junction
+
+        summary.parent.mkdir()
+        set_junction(summary.parent, target)
     else:
-        assert (
-            reports.merge_summary(default, execution="run\n", stages=tmp_path)
-            == default
-        )
-        assert default.read_bytes() == b"run\n"
+        symlink_or_skip(summary.parent, target, target_is_directory=True)
+
+    with pytest.raises(ValueError):
+        reports.merge_summary(summary, execution="run\n", stages=stages)
+
+    assert not list(target.iterdir())
 
 
 @requires_posix

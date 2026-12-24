@@ -117,6 +117,8 @@ class MemoryOutput(BaseModel):
     size_bytes: int = Field(gt=0)
     sha256: str = Field(pattern=r"^[0-9a-f]{64}$")
     selected: bool
+    raw_size_bytes: int | None = Field(default=None, gt=0)
+    raw_sha256: str | None = Field(default=None, pattern=r"^[0-9a-f]{64}$")
 
     @field_validator("relative_path")
     @classmethod

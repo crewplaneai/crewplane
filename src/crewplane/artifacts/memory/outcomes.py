@@ -45,6 +45,7 @@ class InvocationEvidence:
     events: tuple[JsonObject, ...]
     source_sha256: str | None
     limitation: str | None
+    empty_reviews: frozenset[str] = frozenset()
 
 
 def read_invocations(stages_dir: Path, run_id: str) -> InvocationEvidence:
@@ -60,15 +61,31 @@ def read_invocations(stages_dir: Path, run_id: str) -> InvocationEvidence:
             stages_dir, "logs/events.ndjson", EVENT_LIMIT_BYTES
         )
         records: list[JsonObject] = []
+        empty_reviews: set[str] = set()
         for line in payload.decode("utf-8").splitlines():
             record = json.loads(line)
             _validate_event_record(record, run_id)
+            if (
+                record["event_type"] == "runtime_log"
+                and record.get("operation") == "reviewer_invocation_failure"
+            ):
+                attributes = record.get("attributes")
+                path = record.get("output_file")
+                if (
+                    isinstance(attributes, dict)
+                    and attributes.get("failure_kind") == "missing_review_content"
+                    and isinstance(path, str)
+                ):
+                    empty_reviews.add(path)
             if not record["event_type"].startswith("invocation_"):
                 continue
             _validate_invocation_identity(record)
             records.append(record)
         return InvocationEvidence(
-            tuple(records), hashlib.sha256(payload).hexdigest(), None
+            tuple(records),
+            hashlib.sha256(payload).hexdigest(),
+            None,
+            frozenset(empty_reviews),
         )
     except (OSError, ValueError, RecursionError) as exc:
         return InvocationEvidence(

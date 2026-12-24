@@ -66,3 +66,13 @@ def read_memory_settings(root: Path) -> MemorySettings:
         return MemorySettings.model_validate(settings.get("memory", {}))
     except ValidationError as error:
         raise ValueError(model_error_message(error, MemorySettings)) from None
+
+
+def require_memory_enabled(root: Path) -> MemorySettings:
+    settings = read_memory_settings(root)
+    if not settings.enabled:
+        raise ValueError(
+            "Project memory is disabled. Set settings.memory.enabled to true "
+            "in .crewplane/config.yml."
+        )
+    return settings

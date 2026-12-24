@@ -4,6 +4,7 @@ import asyncio
 from collections.abc import Callable
 from contextvars import ContextVar
 from datetime import datetime
+from functools import partial
 from pathlib import Path
 
 import typer
@@ -44,6 +45,7 @@ from crewplane.core.preflight.foreach.compilation import inventory_workflow
 from crewplane.core.preflight.secrets import FingerprintKeyPolicy
 from crewplane.core.preflight.source import PreflightWorkflowSource
 
+from .blocking_work import run_blocking_work
 from .context import (
     WorkflowRunContext,
     build_workflow_run_context,
@@ -134,6 +136,10 @@ def raise_for_preflight_preview_errors(
     console: Console,
 ) -> None:
     print_preflight_diagnostics(preview.diagnostics, console)
+    if preview.pending_memory_roles:
+        console.print(
+            f"Project memory recall pending for {preview.pending_memory_roles} task roles."
+        )
     if not preview.has_errors():
         return
     console.print("[red]Preflight compilation failed:[/]")
@@ -254,6 +260,32 @@ async def compile_preview_async(
     workspace_real_execution: bool = False,
     runtime_variables: dict[str, str] | None = None,
 ) -> PreflightCompilationPreview:
+    options = await run_blocking_work(
+        partial(
+            _compile_options,
+            context,
+            snapshot_result,
+            fingerprint_key_policy,
+            additional_validation_errors,
+            invoker_diagnostics,
+            workspace_real_execution,
+            runtime_variables,
+        )
+    )
+    return await compile_memory_preflight(
+        context.source, context.config, snapshot_result.snapshot, options
+    )
+
+
+def _compile_options(
+    context: WorkflowRunContext,
+    snapshot_result: RuntimeConfigSnapshotBuildResult,
+    fingerprint_key_policy: FingerprintKeyPolicy,
+    additional_validation_errors: tuple[str, ...],
+    invoker_diagnostics: InvokerDiagnostics,
+    workspace_real_execution: bool,
+    runtime_variables: dict[str, str] | None,
+) -> PreflightCompileOptions:
     workspace_check = collect_workspace_source_policy(
         config=context.config,
         workflow=inventory_workflow(context.source),
@@ -271,31 +303,26 @@ async def compile_preview_async(
         context.state_dir,
         snapshot_result.artifact_options,
     )
-    return await compile_memory_preflight(
-        source=context.source,
-        config=context.config,
-        runtime_snapshot=snapshot_result.snapshot,
-        options=PreflightCompileOptions(
-            environment=TEMPLATE_ENVIRONMENT.get(),
-            project_root=context.project_root,
-            state_dir=context.state_dir,
-            allowed_template_paths=tuple(
-                Path(path)
-                for path in snapshot_result.snapshot.file_access.allowed_template_paths
-            ),
-            terminal_history_reader=terminal_history_reader,
-            fingerprint_key_policy=fingerprint_key_policy,
-            memory_cache_writable=workspace_real_execution,
-            additional_validation_errors=(
-                invoker_diagnostics.errors + additional_validation_errors
-            ),
-            additional_diagnostics=(
-                workspace_preflight_diagnostics(workspace_check)
-                + invoker_preflight_warning_diagnostics(invoker_diagnostics.warnings)
-            ),
-            workspace_source_snapshot=workspace_check.source_snapshot,
-            runtime_variables=dict(runtime_variables or {}),
+    return PreflightCompileOptions(
+        environment=TEMPLATE_ENVIRONMENT.get(),
+        project_root=context.project_root,
+        state_dir=context.state_dir,
+        allowed_template_paths=tuple(
+            Path(path)
+            for path in snapshot_result.snapshot.file_access.allowed_template_paths
         ),
+        terminal_history_reader=terminal_history_reader,
+        fingerprint_key_policy=fingerprint_key_policy,
+        memory_cache_writable=workspace_real_execution,
+        additional_validation_errors=(
+            invoker_diagnostics.errors + additional_validation_errors
+        ),
+        additional_diagnostics=(
+            workspace_preflight_diagnostics(workspace_check)
+            + invoker_preflight_warning_diagnostics(invoker_diagnostics.warnings)
+        ),
+        workspace_source_snapshot=workspace_check.source_snapshot,
+        runtime_variables=dict(runtime_variables or {}),
     )
 
 

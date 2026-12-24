@@ -38,7 +38,7 @@ from tests.helpers.platforms import requires_project_memory
 def test_saved_packet_missing_current_fields_is_not_default_filled(
     tmp_path: Path, field
 ):
-    _config, parent, _packet, _fixtures, _console = setup_parent(tmp_path)
+    _config, parent, packet, _fixtures, _console = setup_parent(tmp_path)
     path = parent.stages_dir / "manifests/memory/evidence.json"
     payload = json.loads(path.read_bytes())
     if field in {"task_id", "role", "round_num", "attempt", "selected", "provenance"}:
@@ -47,7 +47,7 @@ def test_saved_packet_missing_current_fields_is_not_default_filled(
         payload.pop(field)
     atomic_write_json(path, payload)
     with pytest.raises(ValueError):
-        read_packet(parent.stages_dir)
+        read_packet(parent.stages_dir, packet)
 
 
 @pytest.mark.parametrize(

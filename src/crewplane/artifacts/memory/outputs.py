@@ -7,6 +7,7 @@ from crewplane.architecture.contracts.artifacts import (
     build_task_round_filename,
     parse_audit_round,
     parse_task_round,
+    review_raw_output_path,
 )
 from crewplane.artifacts.atomic import json_bytes
 from crewplane.core.execution_state import MemoryOutput, NodeState
@@ -29,17 +30,31 @@ def output_provider(node: PreflightExecutionNode, item: MemoryOutput) -> Provide
     provider = next(
         (p for p in node.provider_records if p.task_id == item.task_id), None
     )
-    stage = node.artifact_contract.stage_path
-    if not stage or provider is None or provider.role != item.role:
+    if provider is None or provider.role != item.role:
         raise ValueError("unknown invocation producer")
+    expected = invocation_path(node, provider, item.audit_round_num, item.round_num)
+    if expected.as_posix() != item.relative_path:
+        raise ValueError("invocation locator attribution mismatch")
+    return provider
+
+
+def invocation_path(
+    node: PreflightExecutionNode,
+    provider: ProviderRecord,
+    audit: int | None,
+    number: int,
+) -> Path:
+    stage = node.artifact_contract.stage_path
+    if not stage:
+        raise ValueError("missing invocation stage")
     policy = node.execution_policy
     audits = audit_rounds_or_default(policy.audit_rounds)
     directory = Path(stage)
     if audits > 1:
-        if item.audit_round_num is None or item.audit_round_num > audits:
+        if audit is None or audit > audits:
             raise ValueError("invalid audit")
-        directory /= build_review_audit_directory_name(item.audit_round_num)
-    elif item.audit_round_num is not None:
+        directory /= build_review_audit_directory_name(audit)
+    elif audit is not None:
         raise ValueError("unexpected audit")
     reviewing = any(p.role == "reviewer" for p in node.provider_records)
     last = (
@@ -47,15 +62,12 @@ def output_provider(node: PreflightExecutionNode, item: MemoryOutput) -> Provide
         if reviewing
         else policy.single_provider_total_rounds
     )
-    if item.round_num > last or (
-        item.round_num == 0
-        and (item.role != "reviewer" or policy.review_starts_with != "reviewer")
+    if number > last or (
+        number == 0
+        and (provider.role != "reviewer" or policy.review_starts_with != "reviewer")
     ):
         raise ValueError("invalid invocation round")
-    expected = directory / build_task_round_filename(provider.task_id, item.round_num)
-    if expected.as_posix() != item.relative_path:
-        raise ValueError("invocation locator attribution mismatch")
-    return provider
+    return directory / build_task_round_filename(provider.task_id, number)
 
 
 def retain_memory_outputs(
@@ -81,7 +93,13 @@ def retain_memory_outputs(
         )
     tasks = {p.task_id: p for p in node.provider_records}
     history = []
-    for path, (size, digest) in publications.items():
+    originals = {
+        review_raw_output_path(path) for path in publications if path.suffix == ".md"
+    }
+    invocations = publications.keys() - originals
+    for path in invocations:
+        size, digest = publications[path]
+        raw = publications.get(review_raw_output_path(path))
         task_id, number = parse_task_round(path.stem)
         if task_id not in tasks or not path.is_relative_to(stages_dir):
             continue
@@ -99,6 +117,8 @@ def retain_memory_outputs(
                 size_bytes=size,
                 sha256=digest,
                 selected=path in selected_paths,
+                raw_size_bytes=raw[0] if raw else None,
+                raw_sha256=raw[1] if raw else None,
             )
             output_provider(node, item)
         except ValueError:
@@ -114,7 +134,7 @@ def retain_memory_outputs(
         )
     )
     state.memory_outputs = history
-    state.omitted_memory_outputs = len(publications) - len(history) or None
+    state.omitted_memory_outputs = len(invocations) - len(history) or None
     bound_memory_outputs(state)
 
 

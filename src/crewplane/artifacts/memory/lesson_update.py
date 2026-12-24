@@ -12,8 +12,8 @@ from crewplane.core.memory.markdown import markdown_lines, reference_bindings
 from crewplane.core.memory.project import MEMORY_ROOT
 from crewplane.core.memory.sections import section_markdown
 
-from .reports import REPORT_LIMIT
 from .snapshot import markdown_encoding
+from .work import SOURCE_BYTE_LIMIT
 
 if TYPE_CHECKING:
     from crewplane.core.memory.learning import LearningOutcome, Proposal
@@ -69,23 +69,32 @@ def verify_evidence(snapshot: SourceSnapshot, proposal: Proposal) -> None:
     """Verify the evidence ID and contiguous quote for this target.
 
     Re-read the cited file under the project root and check its digest and
-    retained excerpt. Return None on success. Raise ValueError for invalid
+    eligible byte-bound passage. Return None on success. Raise ValueError for invalid
     or changed evidence or a missing target, and propagate read errors (OSError).
     """
     if proposal.target is None:
         raise ValueError("Replacement requires a target.")
-    authority = proposal.comparison.replacement_evidence(
+    authority = proposal.comparison.authority(
         proposal.target.section_id, proposal.evidence
     )
-    source = Path(authority.source_locator)
-    if source.is_absolute():
-        source = source.relative_to(snapshot.project_root)
-    data = read_contained_bytes(snapshot.project_root, source.as_posix(), REPORT_LIMIT)
-    if (
-        hashlib.sha256(data).hexdigest() != authority.source_sha256
-        or authority.excerpt not in data.decode()
+    for locator, digest in (
+        (authority.source_locator, authority.source_sha256),
+        (authority.normalized_locator, authority.normalized_sha256),
     ):
-        raise ValueError("Replacement authority source changed.")
+        if locator is None:
+            continue
+        source = Path(locator)
+        if source.is_absolute():
+            source = source.relative_to(snapshot.project_root)
+        data = read_contained_bytes(
+            snapshot.project_root, source.as_posix(), SOURCE_BYTE_LIMIT
+        )
+        if hashlib.sha256(data).hexdigest() != digest:
+            raise ValueError("Replacement authority source changed.")
+        if locator == authority.source_locator and not authority.contains_passage(
+            data.decode(), proposal.comparison.authority_quote
+        ):
+            raise ValueError("Replacement approval is outside its eligible passage.")
 
 
 def replace_sections(

@@ -34,6 +34,83 @@ from tests.integration.cli.workflow_runner_support import runner_workflow
 pytestmark = requires_project_memory
 
 
+def run_with_recall(root: Path):
+    from rich.console import Console
+
+    from tests.helpers.memory import compatible_lesson, initialize_memory
+    from tests.helpers.project_memory import memory_workflow
+    from tests.integration.cli.workflow_runner_support import mock_runner_config
+
+    initialize_memory(root, compatible_lesson(title="Backups", body="Keep two copies."))
+    source = PreflightWorkflowSource.from_workflow(
+        memory_workflow("Verify backups."),
+        root_workflow_path=root / "workflow.task.md",
+        project_memory_enabled=True,
+    )
+    return execute_workflow_run(
+        mock_runner_config(), source, False, True, Console(), project_root=root
+    )
+
+
+@pytest.mark.parametrize("duplicate", [False, True])
+def test_recall_requires_own_lock_release_before_parent_execution(
+    tmp_path, monkeypatch, duplicate
+):
+    from crewplane.cli.memory.recall import RecallCleanupError
+
+    if duplicate:
+        assert asyncio.run(run_with_recall(tmp_path)).can_learn
+    release_lock = SameContextLock.release
+    handles = []
+
+    def refuse(lock, terminal_complete=True, cleanup_unconfirmed=False):
+        assert terminal_complete and not cleanup_unconfirmed
+        handles.append(lock)
+        return False
+
+    monkeypatch.setattr(SameContextLock, "release", refuse)
+    try:
+        with pytest.raises(RecallCleanupError, match="release"):
+            asyncio.run(run_with_recall(tmp_path))
+        assert len(handles) == 1
+    finally:
+        for handle in handles:
+            assert release_lock(handle)
+
+
+@pytest.mark.parametrize("phase", ["selector", "completion", "process"])
+def test_recall_propagates_cancellation_and_unconfirmed_cleanup(
+    tmp_path, monkeypatch, phase
+):
+    from unittest.mock import AsyncMock
+
+    from crewplane.cli.memory import recall
+
+    error = asyncio.CancelledError()
+    expected = asyncio.CancelledError
+    if phase == "completion":
+
+        def cancel(stages):
+            del stages
+            raise error
+
+        monkeypatch.setattr(recall, "read_completion", cancel)
+    else:
+        if phase == "process":
+            error = ProcessDrainError(
+                ProcessDrainEvidence(123, 123, True, False), "not drained"
+            )
+            expected = recall.RecallCleanupError
+        monkeypatch.setattr(
+            recall, "execute_workflow_run", AsyncMock(side_effect=error)
+        )
+    with pytest.raises(expected):
+        asyncio.run(run_with_recall(tmp_path))
+    assert not list(
+        tmp_path.glob(".crewplane/execution-stages/*/preflight/memory-selection.json")
+    )
+
+
 @requires_lock_recovery
 @pytest.mark.race
 def test_learning_handoff_uses_own_release_even_after_peer_reacquires_path(

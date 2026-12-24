@@ -369,6 +369,10 @@ class RuntimeConfigSnapshot(BaseModel):
 
     def redacted_payload(self) -> JsonObject:
         payload = cast(JsonObject, self.model_dump(mode="json", exclude_none=True))
+        execution = cast(JsonObject, payload["execution"])
+        execution["token_budget"] = _model_payload_preserving_non_default_nulls(
+            self.execution.token_budget
+        )
         payload["agents"] = runtime_agent_snapshot_payloads(self.agents)
         payload["invoker"] = self.invoker.redacted_payload()
         payload["artifacts"] = self.artifacts.redacted_payload()

@@ -9,12 +9,11 @@ from unittest.mock import patch
 import pytest
 from rich.console import Console
 
-from crewplane.artifacts.atomic import atomic_write_json, json_bytes
+from crewplane.artifacts.atomic import atomic_write_json
 from crewplane.artifacts.expansions import reconstruct_expansions
 from crewplane.artifacts.memory.evidence import (
     NoEligibleEvidence,
     capture_evidence,
-    pack_evidence,
 )
 from crewplane.artifacts.memory.outcomes import (
     node_invocation_outcome,
@@ -22,7 +21,8 @@ from crewplane.artifacts.memory.outcomes import (
     read_process_evidence,
     read_review,
 )
-from crewplane.artifacts.memory.receipts import PACKET_LIMIT_BYTES, read_packet
+from crewplane.artifacts.memory.receipts import read_packet
+from crewplane.artifacts.memory.work import IncompleteEvidence
 from crewplane.artifacts.naming import node_state_relative_path
 from crewplane.cli.run.execution import execute_workflow_run
 from crewplane.core.config import MemorySettings
@@ -34,7 +34,6 @@ from crewplane.core.memory.models import (
     EvidenceReceipt,
     digest_payload,
 )
-from crewplane.core.memory.packets import EvidencePacket
 from crewplane.core.preflight import PreflightWorkflowSource
 from crewplane.core.preflight.source import load_workflow_source_for_preflight
 from crewplane.core.review_contract import render_no_findings_review_contract
@@ -86,7 +85,7 @@ def review_history(
         if number:
             (root / f"executor-round-{number}.md").write_bytes(
                 (
-                    "Corrected emphasized prerequisites."
+                    "Corrected emphasized prerequisites. Ran test_policy."
                     if number == 1
                     else f"Further corrections. Change {number}. " + "文" * 5000
                 ).encode()
@@ -175,6 +174,56 @@ def test_empty_peer_review_is_reported_alongside_verified_approval(tmp_path):
 
 
 @requires_project_memory
+@pytest.mark.parametrize("ending", ["\n", "\r\n"])
+def test_original_review_preserves_qualifications_and_late_authority(
+    tmp_path, ending, monkeypatch
+):
+    from crewplane.adapters.invokers.mock_invoker.outputs import OutputResolution
+
+    def exact_fixture(cls, path):
+        return cls(path.read_bytes().decode(), "fixture", path)
+
+    monkeypatch.setattr(OutputResolution, "from_fixture", classmethod(exact_fixture))
+    approval = "Adopt the new checklist for invoices. ✓"
+    text = (
+        f"Checked one case.\n{'x' * 5000}\n## Major Issues\n1. {approval}\n\n"
+        "## Minor Issues\nNone\n\n## Nitpicks\nNone\n\n---\n"
+        "VERDICT: CHANGES_REQUESTED\nI did not rerun the tests.\n"
+    ).replace("\n", ending)
+    parent = review_history(tmp_path, review_text=text)
+    packet = capture_evidence(parent.plan, parent.stages_dir, parent.results_dir)
+    receipt = packet.evidence[0]
+    assert receipt.excerpt == text
+    assert receipt.source_sha256 == hashlib.sha256(text.encode()).hexdigest()
+    assert receipt.contains_quote(approval)
+    assert not receipt.contains_quote("Major Issues")
+    assert not receipt.contains_quote("CHANGES_REQUESTED")
+    assert not receipt.contains_quote("Checked one case.")
+    Path(receipt.source_locator).write_bytes(b"edited")
+    with pytest.raises(ValueError, match="Incomplete"):
+        capture_evidence(parent.plan, parent.stages_dir, parent.results_dir)
+
+
+@requires_project_memory
+@pytest.mark.parametrize("kind", ["plain", "ambiguous"])
+def test_synthetic_or_ambiguous_review_body_cannot_authorize_changes(tmp_path, kind):
+    body = "1. Blocking issue. Adopt two backups."
+    review = (
+        body
+        if kind == "plain"
+        else (
+            f"{body}\n## Major Issues\n{body}\n\n## Minor Issues\nNone\n\n"
+            "## Nitpicks\nNone\n\n---\nVERDICT: CHANGES_REQUESTED\n"
+        )
+    )
+    parent = review_history(tmp_path, review_text=review)
+    packet = capture_evidence(parent.plan, parent.stages_dir, parent.results_dir)
+    answer = packet.evidence[0]
+    assert body in answer.excerpt
+    assert not answer.contains_quote("Adopt two backups.")
+
+
+@requires_project_memory
 def test_review_history_keeps_initial_finding_correction_and_rebuttal(tmp_path: Path):
     parent = review_history(tmp_path)
     packet = capture_evidence(parent.plan, parent.stages_dir, parent.results_dir)
@@ -188,8 +237,41 @@ def test_review_history_keeps_initial_finding_correction_and_rebuttal(tmp_path: 
     ]
     assert "Emphasis bypasses" in packet.evidence[0].excerpt
     assert "Corrected emphasized" in packet.evidence[1].excerpt
-    assert len(packet.evidence[3].excerpt) == 4096
+    assert packet.evidence[3].excerpt.endswith("文" * 5000)
     assert "Unresolved finding 2" in packet.evidence[4].excerpt
+
+
+@requires_project_memory
+def test_all_rounds_reach_the_extraction_child_in_full(tmp_path):
+    from crewplane.cli.memory.learning import learn_from_run
+
+    parent = review_history(tmp_path, rounds=6)
+    packet = capture_evidence(parent.plan, parent.stages_dir, parent.results_dir)
+    expected = [
+        {
+            "evidence_id": item.evidence_id,
+            "answer": Path(item.source_locator).read_bytes().decode(),
+        }
+        for item in packet.answers().values()
+    ]
+    assert len(expected) == 13
+    assert sum(len(entry["answer"].encode()) for entry in expected) > 64 * 1024
+    fixtures = tmp_path / "fixtures"
+    config = mock_runner_config({"output_mode": "file", "output_dir": str(fixtures)})
+    config.settings.memory = MemorySettings(extractor="alpha")
+    outcome = asyncio.run(learn_from_run(config, parent, Console()))
+    assert outcome.extraction_status == "succeeded"
+    (plan,) = (tmp_path / ".crewplane/execution-stages").glob(
+        "project-memory-extraction--*/preflight/execution-plan.json"
+    )
+    child = json.loads(plan.read_bytes())
+    fragments = child["render_plans"][0]["streams"][0]["fragments"]
+    (evidence,) = [
+        item["value_stored"]
+        for item in fragments
+        if item.get("key") == "memory_evidence"
+    ]
+    assert json.loads(evidence) == expected
 
 
 @requires_project_memory
@@ -215,6 +297,126 @@ def test_unstructured_review_preserves_references_without_authorizing_edits(
         lesson, {receipt.evidence_id: receipt}, tmp_path / ".crewplane/memory/MEMORY.md"
     )
     assert "[GUIDE]: <https://example.com/billing>" in rendered.markdown
+
+
+@requires_project_memory
+@pytest.mark.parametrize(
+    ("scenario", "review_round", "blocked"),
+    [
+        ("target-overflow", 1, True),
+        ("filtered-skip", 1, True),
+        ("attached-failure", 1, True),
+        ("attached-skip", 1, True),
+        ("unfiltered-skip", 1, True),
+        ("skip-overflow", 1, True),
+        ("skip-overflow", 0, False),
+        ("filtered-skip", 0, False),
+        ("unrelated", 1, False),
+        ("evicted-failure", 1, True),
+        ("evicted-failure", 0, False),
+        ("evicted-pass", 1, True),
+        ("evicted-skip", 1, True),
+        ("evicted-skip", 0, False),
+        ("aggregate", 1, True),
+    ],
+)
+def test_reviewer_uncertainty_blocks_executor_pass_in_the_same_round(
+    tmp_path, scenario, review_round, blocked
+):
+    from crewplane.adapters.invokers.cli_invoker.providers.codex_checks import (
+        capture_checks,
+    )
+    from crewplane.architecture.contracts import CommandResult
+    from crewplane.core.memory.candidates import unsupported_reason
+
+    parent = review_history(tmp_path)
+    path = parent.stages_dir / "logs/events.ndjson"
+    events = [json.loads(line) for line in path.read_bytes().splitlines()]
+    target = "tests/test_backups.py::test_policy"
+    selectors = [f"tests/test_jobs.py::test_{i}" for i in range(8)]
+
+    def event(selection, failures=0, success_summary="1 passed in 1s"):
+        return json.dumps(
+            {
+                "type": "item.completed",
+                "item": dict(
+                    type="command_execution",
+                    command=f"pytest {selection}",
+                    aggregated_output=f"{failures} failed in 1s"
+                    if failures
+                    else success_summary,
+                    exit_code=int(bool(failures)),
+                    status="failed" if failures else "completed",
+                ),
+            }
+        )
+
+    skipped = event(target, success_summary="1 skipped in 1s")
+    if scenario == "attached-failure":
+        review = event("-kTEST_POLICY", 1)
+    elif scenario == "attached-skip":
+        review = event("-kTEST_POLICY", success_summary="1 skipped in 1s")
+    elif scenario == "filtered-skip":
+        review = event(f"{target} -k policy", success_summary="1 skipped in 1s")
+    elif scenario == "unfiltered-skip":
+        review = event(f"/repo/{target}", success_summary="1 skipped in 1s")
+    elif scenario == "skip-overflow":
+        review = event(
+            f"{' '.join(selectors)} {target} -k policy",
+            success_summary="1 skipped, 8 deselected in 1s",
+        )
+    elif scenario == "unrelated":
+        review = event(selectors[0], 1)
+    elif scenario.startswith("evicted"):
+        second = {
+            "evicted-failure": event(target, 1),
+            "evicted-skip": skipped,
+            "evicted-pass": event(selectors[0]),
+        }[scenario]
+        review = "\n".join(
+            [
+                event("tests/test_jobs.py::test_other", 1),
+                second,
+                *(event(selector) for selector in selectors[1:]),
+            ]
+        )
+    else:
+        if scenario == "target-overflow":
+            selectors.append(target)
+        review = event(" ".join(selectors), len(selectors))
+    for row in events:
+        if row["event_type"] != "invocation_finished":
+            continue
+        reviewer = row["role"] == "reviewer"
+        if row["round_num"] != (review_round if reviewer else 1):
+            continue
+        stream = review if reviewer else event(target)
+        row["checks"] = capture_checks(CommandResult(0, stream, "")).model_dump()
+    path.write_bytes(b"".join(json.dumps(row).encode() + b"\n" for row in events))
+    packet = capture_evidence(parent.plan, parent.stages_dir, parent.results_dir)
+    checks = [e for e in packet.evidence if e.kind == "captured_check"]
+    assert sum(e.role == "executor" for e in checks) == 1
+    reviewers = [json.loads(e.excerpt) for e in checks if e.role == "reviewer"]
+    evicted = scenario.startswith("evicted")
+    assert len(reviewers) == (8 if evicted else 1)
+    assert all("test_policy" not in check["targets"] for check in reviewers)
+    assert all("tests/" not in e.excerpt for e in checks)
+    if scenario != "unrelated" and not evicted:
+        assert reviewers[0]["incomplete"] and reviewers[0]["target_sha256"] is None
+    assert any(e.check_capture_incomplete for e in packet.answers().values()) == evicted
+    answer = next(
+        key for key, item in packet.answers().items() if "test_policy" in item.excerpt
+    )
+    fix = compatible_lesson(
+        title="Policy",
+        body="Validate prerequisites.",
+        basis="demonstrated_fix",
+        evidence_ids=(answer,),
+        required_checks=({"answer_id": answer, "target": "test_policy"},),
+    )
+    assert unsupported_reason(fix, packet.answers(), packet) == (
+        "verification_required_for_test_policy" if blocked else ""
+    )
 
 
 @requires_project_memory
@@ -285,7 +487,7 @@ def test_five_outputs_retain_failed_check_and_recheck_in_order(tmp_path):
     assert "VERDICT:" not in packet.evidence[-1].quote
     assert "Major Issues" not in packet.evidence[0].quote
     assert "Emphasis bypasses" in packet.evidence[0].quote
-    assert read_packet(parent.stages_dir) == packet
+    assert read_packet(parent.stages_dir, packet) == packet
     clear_packet(parent)
     report = Path(packet.evidence[1].source_locator)
     original = report.read_bytes()
@@ -294,13 +496,8 @@ def test_five_outputs_retain_failed_check_and_recheck_in_order(tmp_path):
             report.unlink()
         else:
             report.write_bytes(content)
-        damaged = capture_evidence(parent.plan, parent.stages_dir, parent.results_dir)
-        assert "executor output unavailable" in " ".join(damaged.omissions)
-        assert all(e.source_locator != str(report) for e in damaged.evidence)
-        assert [
-            e.evidence_id for e in damaged.evidence if e.kind == "captured_check"
-        ] == [first.evidence_id, last.evidence_id]
-        clear_packet(parent)
+        with pytest.raises(ValueError, match="Incomplete answer"):
+            capture_evidence(parent.plan, parent.stages_dir, parent.results_dir)
     report.write_bytes(original)
 
     state_path = parent.stages_dir / node_state_relative_path("build.node")
@@ -312,14 +509,8 @@ def test_five_outputs_retain_failed_check_and_recheck_in_order(tmp_path):
     )
     descriptor["selected"] = True
     atomic_write_json(state_path, state)
-    disputed = capture_evidence(parent.plan, parent.stages_dir, parent.results_dir)
-    assert "selection" in " ".join(disputed.omissions)
-    assert all(e.source_locator != str(report) for e in disputed.evidence)
-    checks = [e for e in disputed.evidence if e.kind == "captured_check"]
-    assert [e.evidence_id for e in checks] == [first.evidence_id, last.evidence_id]
-    assert all(e.selected is None for e in checks)
-    assert read_packet(parent.stages_dir) == disputed
-    clear_packet(parent)
+    with pytest.raises(IncompleteEvidence, match="Incomplete invocation history"):
+        capture_evidence(parent.plan, parent.stages_dir, parent.results_dir)
     descriptor["selected"] = False
     atomic_write_json(state_path, state)
 
@@ -332,7 +523,8 @@ def test_five_outputs_retain_failed_check_and_recheck_in_order(tmp_path):
 
 
 @requires_project_memory
-def test_empty_review_selection_rejects_stale_flags_but_keeps_checks(tmp_path):
+def test_empty_review_selection_cannot_drop_successful_answers(tmp_path):
+
     parent = review_history(tmp_path)
     path = parent.stages_dir / "logs/events.ndjson"
     events = [json.loads(line) for line in path.read_bytes().splitlines()]
@@ -368,19 +560,9 @@ def test_empty_review_selection_rejects_stale_flags_but_keeps_checks(tmp_path):
     payload.update(canonical_executor_outputs=[], reviewer_outputs=[])
     atomic_write_json(status, payload)
 
-    packet = capture_evidence(parent.plan, parent.stages_dir, parent.results_dir)
-
-    assert [e.evidence_id for e in packet.evidence if e.kind == "agent_output"] == [
-        e.evidence_id
-        for e in original.evidence
-        if e.kind == "agent_output" and not e.selected
-    ]
-    (retained,) = (e for e in packet.evidence if e.kind == "captured_check")
-    assert retained.evidence_id == check.evidence_id
-    assert retained.selected is None
-    assert "selection mismatch" in " ".join(packet.omissions)
-    assert "verified final review unavailable" in " ".join(packet.omissions)
-    assert read_packet(parent.stages_dir) == packet
+    with pytest.raises(IncompleteEvidence, match="Incomplete invocation history"):
+        capture_evidence(parent.plan, parent.stages_dir, parent.results_dir)
+    assert not (parent.stages_dir / "manifests/memory/evidence.json").exists()
 
 
 @pytest.mark.parametrize(
@@ -433,6 +615,15 @@ def test_invalid_review_sources_keep_independent_work_and_uncertainty(tmp_path, 
     else:
         item["selected"] = True
     atomic_write_json(state_path, state)
+    if damage in {"wrong-role", "selected"}:
+        with pytest.raises(IncompleteEvidence, match="Incomplete invocation history"):
+            capture_evidence(parent.plan, parent.stages_dir, parent.results_dir)
+        # Without a successful event the disputed descriptor is not independently required.
+        (parent.stages_dir / "logs/events.ndjson").unlink()
+    elif damage != "status":
+        with pytest.raises(ValueError, match="Incomplete"):
+            capture_evidence(parent.plan, parent.stages_dir, parent.results_dir)
+        return
     packet = capture_evidence(parent.plan, parent.stages_dir, parent.results_dir)
     assert "Emphasis bypasses" in packet.evidence[0].quote
     assert packet.omissions
@@ -444,40 +635,6 @@ def test_invalid_review_sources_keep_independent_work_and_uncertainty(tmp_path, 
         assert len(packet.evidence) == 4
         assert packet.evidence[-1].selected
         assert all(e.source_locator != str(source) for e in packet.evidence)
-
-
-@requires_project_memory
-def test_oversubscribed_history_prioritizes_final_review(tmp_path):
-    parent = review_history(tmp_path, rounds=5)
-    packet = capture_evidence(parent.plan, parent.stages_dir, parent.results_dir)
-    assert packet.omissions
-    assert any(e.role == "reviewer" and e.selected for e in packet.evidence)
-    assert [e.round_num for e in packet.evidence] == sorted(
-        e.round_num for e in packet.evidence
-    )
-    assert len(json_bytes(packet.model_dump(mode="json"))) <= 65536
-
-
-@requires_project_memory
-def test_latest_review_with_unknown_selection_precedes_correction(tmp_path):
-    parent = review_history(tmp_path)
-    captured = capture_evidence(parent.plan, parent.stages_dir, parent.results_dir)
-    correction, review = captured.evidence[-2:]
-    review = review.model_copy(update={"selected": None})
-    args = (parent.plan, "succeeded", captured.captured_at)
-    # Leave room for either receipt alone, including the larger correction.
-    required = pack_evidence(*args, (), (correction,), ())
-    free = PACKET_LIMIT_BYTES - len(json_bytes(required.model_dump(mode="json")))
-
-    packet = pack_evidence(
-        *args, ("x" * (free - 256),), (correction, review), ("Earlier omission.",)
-    )
-
-    assert packet.evidence == (review,)
-    assert packet.omissions == (
-        "Earlier omission.",
-        "build.node: selected executor agent_output: 1 omitted by packet byte bound.",
-    )
 
 
 @requires_project_memory
@@ -505,10 +662,7 @@ def test_selected_audit_seed_prioritizes_original_producer(tmp_path, rounds, pro
     executors = [e for e in packet.evidence if e.role == "executor"]
     assert all(e.audit_round_num == 1 for e in executors)
     assert [e.round_num for e in executors if e.selected] == [producer]
-    if rounds == 2:
-        assert [e.round_num for e in executors] == [1, 2]
-    else:
-        assert packet.omissions
+    assert [e.round_num for e in executors] == list(range(1, rounds + 1))
     assert any(
         e.role == "reviewer" and e.audit_round_num == 2 and e.selected
         for e in packet.evidence
@@ -553,136 +707,28 @@ def sequential_history(
 
 
 @requires_project_memory
-def test_oversubscribed_sequential_history_keeps_final_correction(tmp_path):
-    reports = [char * 4096 for char in "甲乙丙"]
+def test_complete_sequential_history_exceeds_old_packet_limit(tmp_path):
+    reports = [char * 24000 for char in "甲乙丙"]
     parent = sequential_history(tmp_path, reports)
     packet = capture_evidence(parent.plan, parent.stages_dir, parent.results_dir)
-    assert packet.omissions
+    assert [item.excerpt for item in packet.evidence] == reports
     assert packet.evidence[-1].selected
-    assert packet.evidence[-1].excerpt == reports[-1]
-    assert len(json_bytes(packet.model_dump(mode="json"))) <= PACKET_LIMIT_BYTES
-
-
-@requires_project_memory
-@pytest.mark.parametrize("history", ["review", "approved-seed", "sequential"])
-def test_final_correction_precedes_unrelated_selected_outputs(tmp_path, history):
-    if history == "sequential":
-        parent = sequential_history(tmp_path, ["Initial attempt.", "文" * 4096])
-    elif history == "approved-seed":
-        parent = review_history(tmp_path, audits=2, approve_seed=True)
-    else:
-        parent = review_history(tmp_path)
-    captured = capture_evidence(parent.plan, parent.stages_dir, parent.results_dir)
-    research = evidence_receipt("甲" * 4096, parent.plan.run_id, "research")
-    analysis = evidence_receipt("乙" * 4096, parent.plan.run_id, "analysis").model_copy(
-        update={"evidence_id": "e-analysis"}
-    )
-
-    packet = pack_evidence(
-        parent.plan,
-        "succeeded",
-        captured.captured_at,
-        captured.qualifications,
-        (research, analysis, *captured.evidence),
-        (),
-        captured.nodes,
-    )
-
-    selected = [item for item in captured.evidence if item.selected]
-    assert [item for item in packet.evidence if item.selected] == [research, *selected]
-    assert any("analysis" in omission for omission in packet.omissions)
-    assert len(json_bytes(packet.model_dump(mode="json"))) <= PACKET_LIMIT_BYTES
-
-
-@requires_project_memory
-def test_earlier_reviews_precede_unrelated_selected_output(tmp_path):
-    parent = review_history(tmp_path)
-    captured = capture_evidence(parent.plan, parent.stages_dir, parent.results_dir)
-    related = tuple(
-        item for item in captured.evidence if item.selected or item.role == "reviewer"
-    )
-    args = (parent.plan, "succeeded", captured.captured_at)
-    required = pack_evidence(*args, (), related, ())
-    free = PACKET_LIMIT_BYTES - len(json_bytes(required.model_dump(mode="json")))
-    unrelated = evidence_receipt("Research notes.", parent.plan.run_id, "research")
-
-    packet = pack_evidence(
-        *args, ("x" * (free - 256),), (unrelated, *captured.evidence), ()
-    )
-
-    assert packet.evidence == related
-    assert "Emphasis bypasses" in packet.evidence[0].excerpt
-    assert any("research" in omission for omission in packet.omissions)
-
-
-@requires_project_memory
-@pytest.mark.parametrize(
-    ("role", "round_num"), [("executor", 1), ("executor", 2), ("reviewer", 1)]
-)
-def test_review_checks_precede_unrelated_selected_output(tmp_path, role, round_num):
-    if role == "reviewer":
-        parent = review_history(
-            tmp_path,
-            review_starts_with="executor",
-            review_text=render_no_findings_review_contract(),
-        )
-    else:
-        parent = review_history(tmp_path)
-    path = parent.stages_dir / "logs/events.ndjson"
-    events = [json.loads(line) for line in path.read_bytes().splitlines()]
-    invocation = next(
-        row
-        for row in events
-        if row["event_type"] == "invocation_finished"
-        and row["role"] == role
-        and row["round_num"] == round_num
-    )
-    invocation["checks"] = {
-        "observations": [
-            dict(ordinal=1, result="passed", passed=1, failed=0, skipped=0),
-            dict(ordinal=2, result="failed", passed=0, failed=1, skipped=0),
-        ]
-    }
-    path.write_bytes(b"".join(json.dumps(row).encode() + b"\n" for row in events))
-    captured = capture_evidence(parent.plan, parent.stages_dir, parent.results_dir)
-    related = captured.evidence
-    checks = [json.loads(e.excerpt) for e in related if e.kind == "captured_check"]
-    assert [check["result"] for check in checks] == ["passed", "failed"]
-
-    # Leave space for the review history and an omission, but no extra report.
-    args = (parent.plan, "succeeded", captured.captured_at)
-    required = pack_evidence(*args, (), related, ())
-    free = PACKET_LIMIT_BYTES - len(json_bytes(required.model_dump(mode="json")))
-    unrelated = evidence_receipt("Research notes.", parent.plan.run_id, "research")
-    packet = pack_evidence(*args, ("x" * (free - 256),), (unrelated, *related), ())
-
-    assert packet.evidence == related
-    assert any("research" in omission for omission in packet.omissions)
+    assert read_packet(parent.stages_dir, packet) == packet
 
 
 @requires_project_memory
 @pytest.mark.parametrize("earlier_quote", [False, True])
-def test_truncated_executor_keeps_verified_findings_with_origin(
-    tmp_path, earlier_quote
-):
+def test_complete_executor_keeps_verified_findings_once(tmp_path, earlier_quote):
     finding = "Reject missing prerequisites."
     prefix = f'Earlier proposal: "{finding}"\n' if earlier_quote else ""
     report = prefix + "x" * 4096 + f"\n<!-- findings -->{finding}<!-- /findings -->"
     parent = sequential_history(tmp_path, [report], findings=True)
     packet = capture_evidence(parent.plan, parent.stages_dir, parent.results_dir)
-    original, supplement = packet.evidence
-    assert original.excerpt == report[:4096]
-    assert supplement.excerpt == finding
-    assert supplement.task_id == original.task_id
-    assert supplement.round_num == original.round_num
-    assert supplement.attempt == original.attempt
-    assert original.evidence_id in " ".join(supplement.qualifications)
-    assert read_packet(parent.stages_dir) == packet
+    (original,) = packet.evidence
+    assert original.excerpt == report
+    assert read_packet(parent.stages_dir, packet) == packet
     clear_packet(parent)
-    assert supplement.source_locator == original.source_locator
-    assert supplement.source_sha256 == original.source_sha256
     findings = parent.results_dir / parent.plan.nodes[0].artifact_contract.findings_path
-    assert str(findings) in " ".join(supplement.provenance)
     state = json.loads(
         (parent.stages_dir / node_state_relative_path("build.node")).read_bytes()
     )
@@ -700,9 +746,6 @@ def test_truncated_executor_keeps_verified_findings_with_origin(
         item["sha256"],
     )
     assert original.evidence_id == "e-" + digest_payload(report_key)[:24]
-    findings_digest = hashlib.sha256(findings.read_bytes()).hexdigest()
-    supplement_key = (original.evidence_id, "findings", findings_digest)
-    assert supplement.evidence_id == "e-" + digest_payload(supplement_key)[:24]
     findings.write_bytes(b"altered")
     limited = capture_evidence(parent.plan, parent.stages_dir, parent.results_dir)
     assert [item.evidence_id for item in limited.evidence] == [original.evidence_id]
@@ -710,7 +753,170 @@ def test_truncated_executor_keeps_verified_findings_with_origin(
 
 
 @requires_project_memory
-def test_missing_findings_precede_history_omissions(tmp_path):
+@pytest.mark.parametrize(
+    ("source", "damage"),
+    [
+        (source, damage)
+        for source in ("events", "selection", "both")
+        for damage in ("missing", "duplicate")
+    ]
+    + [
+        (source, damage)
+        for source in ("selection", "both")
+        for damage in ("digest", "flag")
+    ],
+)
+def test_required_reviewer_descriptor_prevents_partial_extraction(
+    tmp_path, source, damage
+):
+    from crewplane.cli.memory.learning import learn_from_run
+
+    parent = review_history(tmp_path)
+    path = parent.stages_dir / node_state_relative_path("build.node")
+    state = json.loads(path.read_bytes())
+    outputs = state["memory_outputs"]
+    reviewer = next(
+        item for item in outputs if item["role"] == "reviewer" and item["selected"]
+    )
+    if damage == "missing":
+        outputs.remove(reviewer)
+    elif damage == "digest":
+        reviewer["sha256"] = "0" * 64
+    elif damage == "flag":
+        reviewer["selected"] = False
+    else:
+        outputs.append(reviewer)
+    assert outputs and not state.get("omitted_memory_outputs")
+    atomic_write_json(path, state)
+    if source == "selection":
+        (parent.stages_dir / "logs/events.ndjson").unlink()
+    if source == "events":
+        stage = (parent.stages_dir / reviewer["relative_path"]).parent
+        (stage / "review-state/review-loop-status.json").unlink()
+
+    with pytest.raises(IncompleteEvidence, match="Incomplete invocation history"):
+        capture_evidence(parent.plan, parent.stages_dir, parent.results_dir)
+    config = mock_runner_config()
+    config.settings.memory = MemorySettings(extractor="alpha")
+    with patch("crewplane.cli.memory.learning.execute_extraction") as dispatch:
+        outcome = asyncio.run(learn_from_run(config, parent, Console()))
+    dispatch.assert_not_called()
+    assert outcome.extraction_status == "failed"
+
+
+@requires_project_memory
+@pytest.mark.parametrize(
+    "damage",
+    [
+        "oversized",
+        "memory_outputs",
+        "omitted_memory_outputs",
+        "both",
+        "missing",
+        "missing-without-log",
+        "workflow_name",
+        "workflow_identity",
+        "invalid",
+        "result",
+    ],
+)
+def test_invalid_node_history_prevents_partial_extraction(tmp_path, damage):
+    from crewplane.artifacts.memory.outcomes import STRUCTURED_LIMIT_BYTES
+    from crewplane.artifacts.memory.outputs import bound_memory_outputs
+    from crewplane.cli.memory.learning import learn_from_run
+    from crewplane.core.execution_state import ArtifactDescriptor, NodeState
+
+    initialize_memory(tmp_path)
+    workflow = runner_workflow()
+    node = workflow.nodes[0]
+    node.memory = True
+    workflow.nodes.append(node.model_copy(update={"id": "second"}))
+    config = mock_runner_config()
+    config.settings.memory = MemorySettings(extractor="alpha")
+    source = PreflightWorkflowSource.from_workflow(
+        workflow,
+        root_workflow_path=tmp_path / "workflow.task.md",
+        project_memory_enabled=True,
+    )
+    parent = asyncio.run(
+        execute_workflow_run(
+            config, source, False, True, Console(), project_root=tmp_path
+        )
+    )
+    packet = capture_evidence(parent.plan, parent.stages_dir, parent.results_dir)
+    assert {answer.node_id for answer in packet.answers().values()} == {
+        node.id,
+        "second",
+    }
+    clear_packet(parent)
+    path = parent.stages_dir / node_state_relative_path("second")
+    if damage == "missing-without-log":
+        (parent.stages_dir / "logs/events.ndjson").unlink()
+    if damage in {"missing", "missing-without-log"}:
+        path.unlink()
+        error = "second"
+    elif damage == "invalid":
+        path.write_bytes(b"{")
+        error = "second"
+    elif damage == "result":
+        state = NodeState.model_validate_json(path.read_bytes())
+        output = next(item for item in state.artifacts if item.kind == "output")
+        (parent.results_dir / output.relative_path).unlink()
+        error = "second"
+    elif damage == "oversized":
+        state = NodeState.model_validate_json(path.read_bytes())
+        state.generated_files = [
+            ArtifactDescriptor(
+                kind="generated_file",
+                relative_path=f"reports/{number}/{'x' * 180}.txt",
+                sha256="0" * 64,
+                size_bytes=1,
+            )
+            for number in range(200)
+        ]
+        bound_memory_outputs(state)
+        assert state.memory_outputs is None and state.omitted_memory_outputs is None
+        atomic_write_json(path, state.model_dump(mode="json", exclude_none=True))
+        assert path.stat().st_size > STRUCTURED_LIMIT_BYTES
+        error = "second.*node state"
+    else:
+        data = json.loads(path.read_bytes())
+        if damage == "both":
+            data.update(memory_outputs=[{}], omitted_memory_outputs={})
+        elif damage in {"workflow_name", "workflow_identity"}:
+            data[damage] = "other"
+        else:
+            data[damage] = {}
+        atomic_write_json(path, data)
+        error = "Incomplete invocation history for second"
+
+    with pytest.raises(IncompleteEvidence, match=error):
+        capture_evidence(parent.plan, parent.stages_dir, parent.results_dir)
+    with patch("crewplane.cli.memory.learning.execute_extraction") as dispatch:
+        outcome = asyncio.run(learn_from_run(config, parent, Console()))
+    dispatch.assert_not_called()
+    assert outcome.extraction_status == "failed"
+
+
+@requires_project_memory
+def test_oversized_consolidated_result_prevents_partial_extraction(
+    tmp_path, monkeypatch
+):
+    from crewplane.artifacts.memory import evidence
+
+    parent = review_history(tmp_path)
+    path = parent.stages_dir / node_state_relative_path("build.node")
+    state = json.loads(path.read_bytes())
+    limit = max(item["size_bytes"] for item in state["memory_outputs"])
+    output = next(item for item in state["artifacts"] if item["kind"] == "output")
+    assert output["size_bytes"] > limit
+    monkeypatch.setattr(evidence, "SOURCE_BYTE_LIMIT", limit)
+    with pytest.raises(IncompleteEvidence, match="consolidated output"):
+        capture_evidence(parent.plan, parent.stages_dir, parent.results_dir)
+
+
+@requires_project_memory
+def test_omitted_history_prevents_incomplete_learning(tmp_path):
     report = "Checked.<!-- findings -->done<!-- /findings -->"
     parent = sequential_history(tmp_path, [report], findings=True)
     node = parent.plan.nodes[0]
@@ -719,13 +925,8 @@ def test_missing_findings_precede_history_omissions(tmp_path):
     state = json.loads(path.read_bytes())
     state["omitted_memory_outputs"] = 1
     atomic_write_json(path, state)
-
-    packet = capture_evidence(parent.plan, parent.stages_dir, parent.results_dir)
-
-    assert packet.evidence[0].excerpt == report
-    findings, history = packet.omissions
-    assert "findings unavailable" in findings
-    assert "1 invocation descriptors omitted" in history
+    with pytest.raises(ValueError, match="Incomplete invocation history"):
+        capture_evidence(parent.plan, parent.stages_dir, parent.results_dir)
 
 
 @requires_project_memory
@@ -746,13 +947,15 @@ def test_visible_findings_still_require_one_block_in_full_report(tmp_path, dupli
     packet = capture_evidence(parent.plan, parent.stages_dir, parent.results_dir)
 
     (retained,) = packet.evidence
-    assert retained.selected and retained.excerpt == report[:4096]
+    assert retained.selected and retained.excerpt == (
+        changed.decode() if duplicate else report
+    )
     unavailable = "findings attribution unavailable" in " ".join(packet.omissions)
     assert unavailable == duplicate
 
 
 @requires_project_memory
-def test_unmatched_findings_keep_report_after_grouped_history_omissions(tmp_path):
+def test_unmatched_findings_keep_verified_reports(tmp_path):
     report = "x" * 4096 + "<!-- findings -->done<!-- /findings -->"
     parent = sequential_history(tmp_path, [report] * 5, findings=True)
     path = parent.stages_dir / node_state_relative_path("build.node")
@@ -760,8 +963,6 @@ def test_unmatched_findings_keep_report_after_grouped_history_omissions(tmp_path
     *earlier, final = sorted(
         state["memory_outputs"], key=lambda item: item["round_num"]
     )
-    for item in earlier:
-        item["sha256"] = "0" * 64
     changed = report.replace("done", "lost").encode()
     (parent.stages_dir / final["relative_path"]).write_bytes(changed)
     final["sha256"] = hashlib.sha256(changed).hexdigest()
@@ -769,39 +970,10 @@ def test_unmatched_findings_keep_report_after_grouped_history_omissions(tmp_path
 
     packet = capture_evidence(parent.plan, parent.stages_dir, parent.results_dir)
 
-    (retained,) = packet.evidence
+    assert len(packet.evidence) == 5
+    retained = packet.evidence[-1]
     assert retained.selected and retained.source_sha256 == final["sha256"]
-    task = final["task_id"]
-    assert packet.omissions == (
-        f"build.node: {task} audit None round 1, {task} audit None round 2, "
-        f"{task} audit None round 3 and 1 more: executor output unavailable or invalid (ValueError).",
-        f"build.node: {task} audit None round 5: findings attribution unavailable.",
-    )
-
-
-@requires_project_memory
-def test_primary_reports_precede_findings_supplements_across_nodes(tmp_path):
-    report = "x" * 4096 + "<!-- findings -->" + "y" * 4096 + "<!-- /findings -->"
-    parent = sequential_history(tmp_path, [report], findings=True)
-    captured = capture_evidence(parent.plan, parent.stages_dir, parent.results_dir)
-    first, supplement = captured.evidence
-    second = first.model_copy(
-        update={
-            "node_id": "deploy",
-            "task_id": "deploy.executor",
-            "source_locator": "deploy.md",
-            "evidence_id": "e-deploy",
-        }
-    )
-    args = (parent.plan, "succeeded", captured.captured_at)
-    primary = pack_evidence(*args, (), (first, second), ())
-    free = PACKET_LIMIT_BYTES - len(json_bytes(primary.model_dump(mode="json")))
-    packet = pack_evidence(
-        *args, ("x" * (free - 1024),), (first, supplement, second), ()
-    )
-    assert packet.evidence == (first, second)
-    assert len(packet.omissions) == 1
-    assert len(json_bytes(packet.model_dump(mode="json"))) <= PACKET_LIMIT_BYTES
+    assert "findings attribution unavailable" in " ".join(packet.omissions)
 
 
 @requires_project_memory
@@ -935,19 +1107,41 @@ def test_receipt_rejects_quote_ranges_outside_or_overlapping_the_excerpt(spans):
 
 
 @requires_project_memory
+def test_oversized_saved_packet_rejected_before_decoding(tmp_path):
+    from crewplane.architecture.safe_file_reads import FileReadLimitExceeded
+
+    _, parent, _, _, _ = setup_parent(tmp_path)
+    path = parent.stages_dir / "manifests/memory/evidence.json"
+    padded = path.read_bytes() + b" " * (1024 * 1024)
+    path.write_bytes(padded)
+    with pytest.raises(FileReadLimitExceeded):
+        capture_evidence(parent.plan, parent.stages_dir, parent.results_dir)
+    assert path.read_bytes() == padded
+
+
+@requires_project_memory
 def test_verified_sources_tamper_rejection_and_saved_packet_reuse(tmp_path: Path):
     _config, parent, packet, _fixtures, _console = setup_parent(tmp_path)
     source = Path(packet.evidence[0].source_locator)
     source.write_bytes(b"tampered")
-    assert (
-        capture_evidence(parent.plan, parent.stages_dir, parent.results_dir) == packet
-    )
+    with pytest.raises(ValueError, match="Incomplete"):
+        capture_evidence(parent.plan, parent.stages_dir, parent.results_dir)
     clear_packet(parent)
-    with pytest.raises(NoEligibleEvidence, match="No new usable"):
+    with pytest.raises(ValueError, match="Incomplete"):
         capture_evidence(parent.plan, parent.stages_dir, parent.results_dir)
 
 
-@pytest.mark.parametrize("corruption", ["expansion", "run-key", "findings"])
+@pytest.mark.parametrize(
+    "corruption",
+    [
+        "expansion",
+        "run-key",
+        "run-key-and-history",
+        "findings",
+        "unrelated-state",
+        "group",
+    ],
+)
 @requires_project_memory
 def test_generated_evidence_isolates_invalid_retained_sources(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, corruption: str
@@ -955,7 +1149,7 @@ def test_generated_evidence_isolates_invalid_retained_sources(
     root = tmp_path / "project"
     workflow = copy_foreach_fixture(root)
     parent, body = workflow_document(workflow)
-    parent["memory"] = False
+    parent["memory"] = corruption == "group"
     write_workflow_document(workflow, parent, body)
     child = root / "analyze.md"
     payload, body = workflow_document(child)
@@ -978,7 +1172,6 @@ def test_generated_evidence_isolates_invalid_retained_sources(
     config = mock_runner_config(
         {"output_mode": "file", "output_dir": str(fixtures), "strict_file_mode": True}
     )
-    config.settings.memory = MemorySettings(learn=False)
     config.settings.max_concurrent_nodes = 1
     parent = asyncio.run(
         execute_workflow_run(
@@ -993,12 +1186,22 @@ def test_generated_evidence_isolates_invalid_retained_sources(
     assert parent.can_learn
     assert parent.plan is not None
     assert parent.stages_dir is not None and parent.results_dir is not None
+    if corruption == "unrelated-state":
+        manifest_path = parent.stages_dir / "manifests/run.json"
+        manifest = json.loads(manifest_path.read_bytes())
+        manifest.update(status="failed", failure_message="Group interrupted.")
+        atomic_write_json(manifest_path, manifest)
     packet = capture_evidence(parent.plan, parent.stages_dir, parent.results_dir)
-    assert [receipt.node_id for receipt in packet.evidence] == [
-        node_ids[0],
-        node_ids[1],
-    ]
     clear_packet(parent)
+    if corruption == "group":
+        from crewplane.core.preflight.foreach.expansion import expansion_directory
+
+        assert any(item.node_id == "planner" for item in packet.answers().values())
+        (parent.stages_dir / expansion_directory("chunks") / "expansion.json").unlink()
+        with pytest.raises(IncompleteEvidence, match="chunks"):
+            capture_evidence(parent.plan, parent.stages_dir, parent.results_dir)
+        return
+    assert [receipt.node_id for receipt in packet.evidence] == list(node_ids)
     expanded = reconstruct_expansions(parent.plan, parent.stages_dir)
     node = next(node for node in expanded.plan.nodes if node.id == node_ids[0])
     assert node.expansion is not None
@@ -1006,12 +1209,26 @@ def test_generated_evidence_isolates_invalid_retained_sources(
     state = json.loads(state_path.read_bytes())
     assert state["expansion"] == node.expansion.model_dump(mode="json")
     expected_qualifications = packet.qualifications
-    if corruption in {"expansion", "run-key"}:
+    if corruption != "findings":
         if corruption == "expansion":
             state["expansion"]["digest"] = "0" * 64
         else:
             state["run_key_name"] = "other"
+            if corruption == "run-key-and-history":
+                state["memory_outputs"] = {}
         atomic_write_json(state_path, state)
+        if corruption != "unrelated-state":
+            with pytest.raises(ValueError, match="Incomplete invocation history"):
+                capture_evidence(parent.plan, parent.stages_dir, parent.results_dir)
+            return
+        events = parent.stages_dir / "logs/events.ndjson"
+        events.write_bytes(
+            b"".join(
+                line
+                for line in events.read_bytes().splitlines(keepends=True)
+                if json.loads(line).get("node_id") != node.id
+            )
+        )
         expected_receipts = packet.evidence[1:]
         expected_qualifications = tuple(
             value
@@ -1036,7 +1253,41 @@ def test_generated_evidence_isolates_invalid_retained_sources(
     assert len(packet.omissions) == 1
     assert node_ids[0] in packet.omissions[0]
     assert expected_error in packet.omissions[0]
-    assert read_packet(parent.stages_dir) == packet
+    assert read_packet(parent.stages_dir, packet) == packet
+
+
+@requires_project_memory
+def test_capture_binds_output_to_the_same_node_state_as_its_run_identity(
+    tmp_path, monkeypatch
+):
+    from crewplane.artifacts.memory import evidence
+
+    _, parent, _, _, _ = setup_parent(tmp_path)
+    clear_packet(parent)
+    node = parent.plan.nodes[0]
+    path = parent.stages_dir / node_state_relative_path(node.id)
+    read = evidence.read_contained_bytes
+
+    def replace_after_read(root, relative, limit):
+        data = read(root, relative, limit)
+        if root / relative == path:
+            state = json.loads(data)
+            state["run_id"] = "different-run"
+            output = next(
+                item for item in state["artifacts"] if item["kind"] == "output"
+            )
+            replacement = b"Another run's result"
+            (parent.results_dir / output["relative_path"]).write_bytes(replacement)
+            output.update(
+                size_bytes=len(replacement),
+                sha256=hashlib.sha256(replacement).hexdigest(),
+            )
+            atomic_write_json(path, state)
+        return data
+
+    monkeypatch.setattr(evidence, "read_contained_bytes", replace_after_read)
+    with pytest.raises(IncompleteEvidence, match="Unverified consolidated output"):
+        capture_evidence(parent.plan, parent.stages_dir, parent.results_dir)
 
 
 @requires_project_memory
@@ -1078,6 +1329,7 @@ def test_saved_packet_rejects_mismatched_plan_without_overwriting(
         ("run_id", "other"),
         ("run_key_name", "other"),
         ("workflow_signature", "0" * 64),
+        ("workflow_name", "other"),
         ("status", "cancelled"),
     ],
 )
@@ -1124,7 +1376,7 @@ def test_receipt_preserves_unicode_excerpt_bounds_and_workspace_provenance(
 
     assert len(packet.evidence) == 1
     receipt = packet.evidence[0]
-    assert receipt.excerpt == "é" * 4096
+    assert receipt.excerpt == "é" * length
     assert (
         receipt.excerpt_sha256 == hashlib.sha256(receipt.excerpt.encode()).hexdigest()
     )
@@ -1133,17 +1385,12 @@ def test_receipt_preserves_unicode_excerpt_bounds_and_workspace_provenance(
     assert receipt.evidence_id != original.evidence[0].evidence_id
     assert receipt.observed_at == original.evidence[0].observed_at
     assert receipt.captured_at == packet.captured_at
-    expected_limits = original.evidence[0].qualifications
-    if length > 4096:
-        expected_limits += (
-            "Excerpt includes only the first 4096 characters; original source SHA256 covers the complete retained artifact.",
-        )
-    assert receipt.qualifications == expected_limits
+    assert receipt.qualifications == original.evidence[0].qualifications
     assert packet.nodes[0].provenance == (
         *original.nodes[0].provenance,
         'Retained workspace provenance: {"a": "first", "z": "last"}',
     )
-    assert read_packet(parent.stages_dir) == packet
+    assert read_packet(parent.stages_dir, packet) == packet
 
 
 @requires_project_memory
@@ -1151,7 +1398,7 @@ def test_receipt_preserves_unicode_excerpt_bounds_and_workspace_provenance(
     "tail",
     [
         "\n" * MAX_MARKDOWN_LINES + "[proof]: checks.md",
-        '[proof]: checks.md "' + "x" * PACKET_LIMIT_BYTES + '"',
+        '[proof]: checks.md "' + "x" * (64 * 1024) + '"',
     ],
     ids=["source-over-markdown-limit", "definition-over-packet-limit"],
 )
@@ -1165,10 +1412,7 @@ def test_over_budget_reference_lookup_retains_the_verified_excerpt(tmp_path, tai
         receipt.source_sha256
         == hashlib.sha256(Path(receipt.source_locator).read_bytes()).hexdigest()
     )
-    assert not receipt.quote_reference_definitions
-    assert any(
-        "reference links" in qualification for qualification in receipt.qualifications
-    )
+    assert tail in receipt.excerpt
 
 
 @requires_project_memory
@@ -1240,65 +1484,6 @@ def test_checkpoint_reuse_distinguishes_mixed_new_work(
         )
         with pytest.raises(NoEligibleEvidence, match="entirely reused"):
             capture_evidence(parent.plan, parent.stages_dir, parent.results_dir)
-
-
-@requires_project_memory
-def test_complete_unit_packing_and_mandatory_context_overflow(tmp_path: Path):
-    _config, parent, _packet, _fixtures, _console = setup_parent(tmp_path)
-    evidence = tuple(
-        evidence_receipt("x" * 4096, parent.plan.run_id).model_copy(
-            update={"evidence_id": f"e-{index}"}
-        )
-        for index in range(20)
-    )
-    packet = pack_evidence(
-        parent.plan,
-        "succeeded",
-        "2026-01-01T00:00:00Z",
-        ("Not verification.",),
-        evidence,
-        (),
-    )
-    assert 0 < len(packet.evidence) < len(evidence)
-    assert all(len(item.excerpt) == 4096 for item in packet.evidence)
-    assert packet.omissions
-    assert len(json_bytes(packet.model_dump(mode="json"))) <= PACKET_LIMIT_BYTES
-    with pytest.raises(ValueError, match="parent_outcome"):
-        pack_evidence(parent.plan, "cancelled", packet.captured_at, (), evidence, ())
-    with pytest.raises(NoEligibleEvidence, match="Mandatory outcome"):
-        pack_evidence(
-            parent.plan,
-            "failed",
-            "2026-01-01T00:00:00Z",
-            ("x" * PACKET_LIMIT_BYTES,),
-            evidence,
-            (),
-        )
-    metadata = evidence[0].model_copy(update={"kind": "provider_process"})
-    with pytest.raises(NoEligibleEvidence, match="work evidence"):
-        pack_evidence(parent.plan, "succeeded", packet.captured_at, (), (metadata,), ())
-    changed = packet.model_dump(mode="json")
-    changed["parent_outcome"] = "failed"
-    with pytest.raises(ValueError, match="identity"):
-        EvidencePacket.model_validate(changed)
-
-
-@requires_project_memory
-def test_packing_reconsiders_smaller_evidence_after_omission_cost(tmp_path):
-    _, parent, _, _, _ = setup_parent(tmp_path)
-    large = evidence_receipt("x" * 4096, parent.plan.run_id)
-    small = evidence_receipt("correction", parent.plan.run_id).model_copy(
-        update={"evidence_id": "e-small"}
-    )
-    args = (parent.plan, "succeeded", large.captured_at)
-    single = pack_evidence(*args, ("x",), (large,), ())
-    free = PACKET_LIMIT_BYTES - len(json_bytes(single.model_dump(mode="json")))
-    packet = pack_evidence(*args, ("x" * (free + 1),), (large, small), ())
-    assert packet.evidence == (small,)
-    assert packet.omissions == (
-        "node: selected executor agent_output: 1 omitted by packet byte bound.",
-    )
-    assert len(json_bytes(packet.model_dump(mode="json"))) <= PACKET_LIMIT_BYTES
 
 
 @pytest.mark.parametrize(

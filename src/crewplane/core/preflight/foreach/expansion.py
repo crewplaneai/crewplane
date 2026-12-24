@@ -29,6 +29,7 @@ from ..compiled_records import (
     WorkspaceFileLocator,
 )
 from ..dependency_edges import dependency_signature
+from ..memory import append_memory_context
 from ..models import CompiledForeach, PreflightExecutionPlan
 from ..serialization import canonical_json_bytes
 from ..signatures import signature_for_payload
@@ -92,6 +93,12 @@ def _validate_expansion(
     plan: PreflightExecutionPlan, template: CompiledForeach, items: list[JsonObject]
 ) -> None:
     validate_collection(items, template.max_items, template.group_id)
+    if (
+        template.memory_selections
+        and isinstance(template.items, list)
+        and canonical_json_bytes(items) != canonical_json_bytes(template.items)
+    ):
+        raise ValueError("Literal expansion items differ from compiled collection")
     if template.group_id in plan.expansions:
         raise ValueError(f"Foreach '{template.group_id}' is already expanded")
     restored = sum(
@@ -226,6 +233,8 @@ def instance_memory_selections(
             update={"node_id": generated_id(template, selection.node_id, ordinal)}
         )
         for selection in template.memory_selections
+        if selection.item_index
+        == (ordinal if isinstance(template.items, list) else None)
     ]
 
 
@@ -235,10 +244,17 @@ def _append_instance(
     instance = _instance_mapping(template, ordinal)
     _append_nodes(batch, instance)
     _append_artifact_edges(batch, instance)
-    batch.render_plans.extend(
-        _remap_render(render, instance) for render in template.render_plans
-    )
-    batch.memory_selections.extend(instance_memory_selections(template, ordinal))
+    selections = instance_memory_selections(template, ordinal)
+    by_node: dict[str, dict[str, MemorySelection]] = {}
+    if isinstance(template.items, list):
+        for selection in selections:
+            by_node.setdefault(selection.node_id, {})[selection.role] = selection
+    for render in template.render_plans:
+        owned = _remap_render(render, instance)
+        batch.render_plans.append(
+            append_memory_context(owned, by_node.get(owned.node_id or "", {}))
+        )
+    batch.memory_selections.extend(selections)
     batch.workspace_file_locators.extend(
         _remap_workspace_locator(locator, instance)
         for locator in template.workspace_file_locators

@@ -4,7 +4,7 @@ from dataclasses import dataclass
 from typing import Literal
 
 from .lexical import admission_text, lexically_relevant
-from .query import MemoryQuery, tokens
+from .query import MemoryQuery, QueryContribution, tokens
 from .scoring import NumericalIdentity
 from .sections import MarkdownSection, PreparedMemory
 from .selection import CandidateRank, MemorySelection, render_sections
@@ -19,10 +19,12 @@ class RoleRetrieval:
     max_records: int = 5
     max_chars: int = 8000
     append_after_fragment_count: int = 0
+    item_index: int | None = None
+    task_inputs: tuple[QueryContribution, ...] = ()
 
     @property
     def eligible(self) -> bool:
-        return bool(self.corpus.sections and self.query.terms)
+        return bool(self.corpus.sections and (self.task_inputs or self.query.terms))
 
 
 def fuse_candidates(
@@ -86,7 +88,7 @@ def select_sections(
     role: RoleRetrieval,
     ranks: tuple[CandidateRank, ...] = (),
     admitted: tuple[str, ...] = (),
-    mode: Literal["none", "lexical", "hybrid", "hybrid_reranked"] = "none",
+    mode: Literal["none", "model", "lexical", "hybrid", "hybrid_reranked"] = "none",
     identity: NumericalIdentity | None = None,
     diagnostic: str = "",
 ) -> MemorySelection:
@@ -114,6 +116,7 @@ def select_sections(
             selected_advice.add(advice)
     return MemorySelection(
         node_id=role.node_id,
+        item_index=role.item_index,
         role=role.role,
         query=role.query,
         max_records=role.max_records,

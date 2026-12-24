@@ -108,6 +108,7 @@ def handle_duplicate_skip(
     successful_run = resume_plan.decision.successful_run
     if successful_run is not None:
         fulfill_historical_branch_exports(context, preview, successful_run)
+    if successful_run is not None and context.source.uses_memory:
         from crewplane.cli.memory.history import historical_report
 
         try:

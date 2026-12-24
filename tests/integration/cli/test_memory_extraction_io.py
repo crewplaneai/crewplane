@@ -1,5 +1,6 @@
 import asyncio
 import errno
+import json
 import os
 import subprocess
 import sys
@@ -39,6 +40,202 @@ from tests.helpers.platforms import requires_project_memory
 from tests.integration.cli.repeat_force_run_support import filesystem_snapshot
 
 pytestmark = requires_project_memory
+
+
+def test_complete_answer_reaches_executor_once_and_stays_out_of_learning_report(
+    tmp_path, monkeypatch
+):
+    from crewplane.adapters.invokers.mock_invoker.invoker import MockAgentInvoker
+    from tests.helpers.memory import compatible_lesson, lesson_document
+
+    ending = "\nApproved the policy after review. ✓\n\n[policy]: docs/policy.md\n"
+    config, parent, packet, fixtures, console = setup_parent(
+        tmp_path, evidence_link='complete-answer "漢字" \\ ' * 4800 + ending
+    )
+    (answer,) = packet.answers().values()
+    assert answer.excerpt.endswith(ending)
+    document = lesson_document(
+        *(
+            compatible_lesson(
+                title=title, body=body, evidence_ids=(answer.evidence_id,)
+            )
+            for title, body in [
+                ("Policy", "Keep local permission state."),
+                ("Storage", "Retain the source file."),
+                ("Links", "Check anchor destinations."),
+            ]
+        )
+    )
+    (fixtures / "extract.md").write_bytes(
+        (
+            "```crewplane-memory-candidates\n" + document.model_dump_json() + "\n```"
+        ).encode()
+    )
+    prompts = []
+    invoke = MockAgentInvoker.invoke
+
+    async def capture(self, config, model, prompt, *args, **kwargs):
+        prompts.append(prompt)
+        await invoke(self, config, model, prompt, *args, **kwargs)
+
+    monkeypatch.setattr(MockAgentInvoker, "invoke", capture)
+    outcome = asyncio.run(learn_from_run(config, parent, console))
+    assert outcome.extraction_status == "succeeded"
+    (prompt,) = prompts
+    projected = packet.answer_input()
+    assert prompt.count(projected) == 1
+    assert len(projected.encode()) > 65536
+    assert json.loads(projected) == [
+        {"evidence_id": answer.evidence_id, "answer": answer.excerpt}
+    ]
+    assert "Investigate protected reads." not in prompt
+    assert answer.source_locator not in prompt and answer.source_sha256 not in prompt
+    assert "Parent workflow outcome" not in prompt
+    assert len(outcome.proposals) == 3
+    report = (parent.results_dir / "memory-learning.json").read_bytes()
+    assert b"complete-answer" not in report and len(report) < len(projected.encode())
+
+
+@pytest.mark.parametrize(
+    "key", ["memory_evidence", "memory_context", "literal", "order"]
+)
+def test_changed_extraction_variables_prevent_publication(tmp_path, monkeypatch, key):
+    from crewplane.cli.memory import extraction
+
+    config, parent, packet, fixtures, console = setup_parent(tmp_path)
+    write_extraction(fixtures, packet)
+    summary = parent.summary_path.read_bytes()
+    memory = initialize_directory(tmp_path)
+    before = memory.read_bytes()
+    execute = extraction.execute_workflow_run
+    changed = []
+
+    async def tamper(*args, **kwargs):
+        child = await execute(*args, **kwargs)
+        path = child.stages_dir / "preflight/execution-plan.json"
+        data = json.loads(path.read_bytes())
+        for render in data["render_plans"]:
+            for stream in render["streams"]:
+                if stream["target_role"] != "executor":
+                    continue
+                fragments = stream["fragments"]
+                if key == "literal":
+                    next(item for item in fragments if item.get("text", "").strip())[
+                        "text"
+                    ] = "Changed instructions."
+                    changed.append(stream["target_role"])
+                if key == "order":
+                    first, second = [
+                        item for item in fragments if item["kind"] == "static_var"
+                    ]
+                    for field in ("key", "value_stored"):
+                        first[field], second[field] = second[field], first[field]
+                    changed.append(stream["target_role"])
+                for fragment in fragments:
+                    if fragment.get("key") == key:
+                        changed.append(stream["target_role"])
+                        fragment["value_stored"] = "changed"
+        path.write_bytes(json.dumps(data).encode())
+        return child
+
+    monkeypatch.setattr(extraction, "execute_workflow_run", tamper)
+    outcome = asyncio.run(learn_from_run(config, parent, console))
+    assert changed == ["executor"]
+    assert outcome.extraction_status == "failed"
+    assert reports.read_outcome(parent.results_dir) is None
+    assert parent.summary_path.read_bytes() == summary
+    assert memory.read_bytes() == before
+
+
+def test_extraction_publishes_with_warnings_disabled(tmp_path):
+    config, parent, packet, fixtures, console = setup_parent(tmp_path)
+    config.settings.token_budget.warn_threshold_chars = None
+    write_extraction(fixtures, packet)
+    outcome = asyncio.run(learn_from_run(config, parent, console))
+    assert outcome.extraction_status == "succeeded"
+    memory = initialize_directory(tmp_path)
+    assert b"Keep protected project reads." in memory.read_bytes()
+
+
+@pytest.mark.parametrize(
+    ("artifact", "field"),
+    [
+        (artifact, field)
+        for artifact in ("manifest", "node", "both")
+        for field in ("workflow_name", "workflow_identity")
+    ]
+    + [
+        ("provider", field)
+        for field in ("agent_config_key", "model", "requested_reasoning")
+    ]
+    + [
+        ("agent", "cli_cmd"),
+        ("invoker", "implementation"),
+        ("invoker", "option_scopes"),
+        ("record", "manifest-agent"),
+        ("record", "manifest-invoker"),
+        ("record", "manifest-signature"),
+        ("record", "oversized-plan"),
+        ("record", "paired-signature"),
+        ("record", "nested-signature"),
+        ("record", "all-signatures"),
+        ("record", "paired-file-access"),
+        ("record", "execution-policy"),
+        ("record", "workspace-policy"),
+        ("record", "node-workspace"),
+        ("record", "manifest-workspace"),
+        ("record", "workspace-source"),
+        ("record", "plan-project-root"),
+        ("record", "plan-node-source_root"),
+        ("record", "plan-node-source_file"),
+        ("record", "plan-node-module_id"),
+        ("record", "plan-static-resources"),
+        ("record", "plan-value-fingerprints"),
+        ("record", "manifest-references"),
+        ("record", "composed-provider"),
+        ("record", "composed-prompt"),
+        ("record", "composed-memory"),
+        ("record", "catalog-memory_evidence"),
+        ("record", "catalog-memory_context"),
+        ("redirected-output", None),
+    ],
+)
+def test_fresh_extraction_rejects_changed_identity(
+    tmp_path, monkeypatch, artifact, field
+):
+    from crewplane.cli.memory import extraction
+    from tests.helpers.memory_runtime import (
+        change_child_identity,
+        redirect_child_output,
+    )
+
+    config, parent, packet, fixtures, console = setup_parent(tmp_path)
+    write_extraction(fixtures, packet)
+    memory = initialize_directory(tmp_path)
+    before = memory.read_bytes()
+    if artifact == "redirected-output":
+        redirect_child_output(monkeypatch, extraction)
+    else:
+        change_child_identity(monkeypatch, extraction, artifact, field)
+    outcome = asyncio.run(learn_from_run(config, parent, console))
+    assert outcome.extraction_status == "failed"
+    assert reports.read_outcome(parent.results_dir) is None
+    assert memory.read_bytes() == before
+
+
+def test_saved_packet_cannot_replace_a_missing_answer(tmp_path, monkeypatch):
+    from crewplane.cli.memory import extraction
+
+    config, parent, packet, _, console = setup_parent(tmp_path)
+    Path(packet.evidence[0].source_locator).unlink()
+    execute = Mock()
+    monkeypatch.setattr(extraction, "execute_workflow_run", execute)
+    summary = parent.summary_path.read_bytes()
+    outcome = asyncio.run(learn_from_run(config, parent, console))
+    assert outcome.extraction_status == "failed"
+    assert reports.read_outcome(parent.results_dir) is None
+    assert parent.summary_path.read_bytes() == summary
+    execute.assert_not_called()
 
 
 class ReportStream(StringIO):
@@ -785,10 +982,10 @@ def test_repeat_extraction_after_rebasing_a_verified_evidence_excerpt(
     # Supporting evidence stays in the receipt, not canonical reusable advice.
     assert "proof" not in published
     assert "`[sample](literal.md)`" not in published
-    assert quote.strip() in saved.evidence[0].quote
+    assert saved.evidence == (packet.evidence[0].binding(),)
+    assert quote.strip() in packet.evidence[0].quote
     if trailing_definition:
-        assert "[result]:" not in saved.evidence[0].excerpt
-        assert "unrelated.md" not in saved.evidence[0].quote_reference_definitions
+        assert "[result]:" in packet.evidence[0].excerpt
         assert "unrelated.md" not in published
     sections = section_markdown(
         destination.relative_to(target.parent).as_posix(), destination.read_bytes()

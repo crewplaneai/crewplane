@@ -108,7 +108,9 @@ class PreflightCompilationPreview(BaseModel):
     plan_schema_version: str = SCHEMA_VERSION
     workflow_name: str | None = None
     workflow_signature: str | None = None
+    pending_memory_roles: int = Field(default=0, ge=0)
     execution_order: list[str] = Field(default_factory=list)
+    memory_recall_completed: bool = Field(default=True, strict=True)
     default_memory_extractor: str | None = None
     foreach_templates: list[CompiledForeach] = Field(default_factory=list)
     nodes: list[PreflightExecutionNode] = Field(default_factory=list)
@@ -159,6 +161,7 @@ class PreflightExecutionPlan(BaseModel):
     workflow_signature: str
     execution_order: list[str]
     expansions: dict[str, ExpansionState] = Field(default_factory=dict)
+    memory_recall_completed: bool = Field(default=True, strict=True)
     default_memory_extractor: str | None = None
     foreach_templates: list[CompiledForeach] = Field(default_factory=list)
     nodes: list[PreflightExecutionNode]
@@ -201,6 +204,10 @@ class PreflightExecutionPlan(BaseModel):
         manifest_root: str,
         created_at: datetime,
     ) -> PreflightExecutionPlan:
+        if preview.pending_memory_roles:
+            raise ValueError(
+                "Cannot execute a preview with pending project memory recall."
+            )
         if preview.workflow_name is None or preview.workflow_signature is None:
             raise ValueError("Successful preview requires workflow identity.")
         if preview.runtime_config_snapshot is None:
@@ -221,6 +228,7 @@ class PreflightExecutionPlan(BaseModel):
             render_plans=list(preview.render_plans),
             memory_selections=list(preview.memory_selections),
             default_memory_extractor=preview.default_memory_extractor,
+            memory_recall_completed=preview.memory_recall_completed,
             static_resources=list(preview.static_resources),
             workspace_file_locators=list(preview.workspace_file_locators),
             token_catalog=list(preview.token_catalog),

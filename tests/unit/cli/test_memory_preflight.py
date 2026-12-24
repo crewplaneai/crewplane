@@ -16,7 +16,9 @@ from crewplane.cli.run.context import build_workflow_run_context
 from crewplane.cli.run.preflight import compile_preview_async, compile_workflow_preview
 from crewplane.core.memory import policy
 from crewplane.core.memory.lexical import LexicalCorpus
+from crewplane.core.memory.query import MemoryQuery, QueryContribution, build_query
 from crewplane.core.memory.retrieval import RoleRetrieval
+from crewplane.core.memory.sections import PreparedMemory
 from crewplane.core.memory.selection import MemorySelection
 from crewplane.core.preflight.models import PreflightExecutionPlan
 from crewplane.core.preflight.source import (
@@ -46,7 +48,6 @@ def test_lexical_compilation_stops_before_the_next_role_at_deadline(
     path.write_bytes(b"- Protected reads: Keep reads inside the project root.\n")
     snapshot = preflight.prepare_project(tmp_path, True)
     assert snapshot.engine == engine
-    monkeypatch.setattr(preflight, "prepare_project", Mock(return_value=snapshot))
 
     clock = _memory_compilation_clock(monkeypatch)
     target, name = (
@@ -63,7 +64,7 @@ def test_lexical_compilation_stops_before_the_next_role_at_deadline(
         return result
 
     monkeypatch.setattr(target, name, finish_query)
-    _assert_memory_compilation_falls_back_at_deadline(tmp_path)
+    _assert_local_scoring_stops_at_deadline(tmp_path, snapshot)
 
     assert queries_started == 1
 
@@ -75,7 +76,6 @@ def test_empty_memory_compilation_stops_before_preparing_the_next_selection(
     initialize_directory(tmp_path)
     snapshot = preflight.prepare_project(tmp_path, True)
     assert not snapshot.sections
-    monkeypatch.setattr(preflight, "prepare_project", Mock(return_value=snapshot))
     clock = _memory_compilation_clock(monkeypatch)
     select_sections = preflight.select_sections
     selections_started = 0
@@ -89,7 +89,7 @@ def test_empty_memory_compilation_stops_before_preparing_the_next_selection(
         return selection
 
     monkeypatch.setattr(preflight, "select_sections", finish_selection)
-    _assert_memory_compilation_falls_back_at_deadline(tmp_path)
+    _assert_local_scoring_stops_at_deadline(tmp_path, snapshot)
 
     assert selections_started == 1
 
@@ -101,7 +101,6 @@ def test_memory_compilation_stops_before_hashing_the_next_role_query(
     path = initialize_directory(tmp_path)
     path.write_bytes(b"- Protected reads: Keep reads inside the project root.\n")
     snapshot = preflight.prepare_project(tmp_path, True)
-    monkeypatch.setattr(preflight, "prepare_project", Mock(return_value=snapshot))
     clock = _memory_compilation_clock(monkeypatch)
     digest_payload = preflight.digest_payload
     query_keys_started = 0
@@ -115,7 +114,7 @@ def test_memory_compilation_stops_before_hashing_the_next_role_query(
         return key
 
     monkeypatch.setattr(preflight, "digest_payload", finish_query_key)
-    _assert_memory_compilation_falls_back_at_deadline(tmp_path)
+    _assert_local_scoring_stops_at_deadline(tmp_path, snapshot)
 
     assert query_keys_started == 1
 
@@ -128,33 +127,32 @@ def _memory_compilation_clock(monkeypatch: pytest.MonkeyPatch) -> Mock:
     return clock
 
 
-def _assert_memory_compilation_falls_back_at_deadline(root: Path) -> None:
-    source = PreflightWorkflowSource.from_workflow(
-        memory_workflow("Keep the protected reads.", "Check cache invalidation."),
-        project_memory_enabled=True,
+def _assert_local_scoring_stops_at_deadline(
+    root: Path, snapshot: PreparedMemory
+) -> None:
+    def query(text: str) -> MemoryQuery:
+        return build_query(
+            (QueryContribution(kind="literal", source="task", text=text),)
+        )
+
+    roles = (
+        RoleRetrieval(snapshot, "work", "executor", query("Keep the protected reads.")),
+        RoleRetrieval(snapshot, "work", "reviewer", query("Check cache invalidation.")),
     )
-    preview = compile_workflow_preview(
-        memory_config(), source, Console(), True, "read_only", root
-    )
-
-    assert not preview.has_errors(), preview.diagnostics
-    assert preview.workflow_signature is not None
-    executor, reviewer = preview.memory_selections
-    assert executor.memory_status == reviewer.memory_status == "unavailable"
-    assert executor.rendered == reviewer.rendered == ""
-    messages = [diagnostic.message for diagnostic in preview.diagnostics]
-    assert any(
-        "Whole memory compilation deadline exceeded." in message for message in messages
-    ), messages
+    with pytest.raises(TimeoutError, match="Whole memory compilation deadline"):
+        asyncio.run(
+            preflight.score_roles(roles, root, False, preflight.SCORING_TIMEOUT_SECONDS)
+        )
 
 
+@pytest.mark.parametrize("project_enabled", [True, False])
 def test_disabled_compilation_never_opens_a_store(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, project_enabled: bool
 ) -> None:
     task = memory_workflow("do work")
-    task.memory = False
+    task.memory = not project_enabled
     config = memory_config()
-    config.settings.memory = config.settings.memory.model_copy(update={"learn": True})
+    config.settings.memory.enabled = project_enabled
     snapshot = Mock(side_effect=AssertionError("must not inspect memory"))
     monkeypatch.setattr(preflight, "prepare_project", snapshot)
     preview = compile_workflow_preview(
@@ -207,9 +205,7 @@ def test_preflight_records_default_executor_even_with_an_override(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, extractor: str | None
 ) -> None:
     config = memory_config()
-    config.settings.memory = config.settings.memory.model_copy(
-        update={"learn": True, "extractor": extractor}
-    )
+    config.settings.memory.extractor = extractor
     snapshot = Mock(return_value=markdown_memory())
     monkeypatch.setattr(preflight, "prepare_project", snapshot)
     preview = compile_workflow_preview(

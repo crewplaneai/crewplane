@@ -41,14 +41,13 @@ def test_edits_and_removals_change_new_plans_and_preserve_frozen_text(tmp_path):
     assert not removed.memory_selections[0].rendered
 
 
-def test_learning_policy_and_cache_diagnostics_do_not_change_parent_identity(tmp_path):
+def test_extractor_timeout_and_cache_diagnostics_do_not_change_identity(tmp_path):
     memory = markdown_memory(
         compatible_lesson(title="Protected reads", body="Use verified bytes.")
     )
     workflow = memory_workflow("protected reads")
     config = memory_config()
     initial = compile_memory_workflow(tmp_path, workflow, memory, config)
-    config.settings.memory.learn = True
     config.settings.memory.extractor = "beta"
     config.settings.memory.extraction_timeout_seconds = 333
     second = compile_memory_workflow(
@@ -62,6 +61,7 @@ def test_learning_policy_and_cache_diagnostics_do_not_change_parent_identity(tmp
     "damage",
     [
         "missing",
+        "incomplete",
         "duplicate",
         "owner",
         "role",
@@ -94,6 +94,8 @@ def test_plan_rejects_tampered_frozen_selection_contract(
     fragment = payload["render_plans"][0]["streams"][0]["fragments"][-1]
     if damage == "missing":
         payload["memory_selections"] = []
+    elif damage == "incomplete":
+        payload["memory_recall_completed"] = False
     elif damage == "duplicate":
         payload["memory_selections"].append(selection)
     elif damage == "owner":
@@ -195,9 +197,14 @@ def test_equivalent_effective_memory_defaults_have_the_same_identity(
     first = compile_memory_workflow(tmp_path, inherited, snapshot)
     second = compile_memory_workflow(tmp_path, explicit, snapshot)
     assert first.workflow_signature == second.workflow_signature
+    config = memory_config()
+    config.settings.memory.enabled = False
+    disabled_project = compile_memory_workflow(tmp_path, explicit, None, config)
+    assert disabled_project.workflow_signature != first.workflow_signature
     inherited.memory = False
     explicit.nodes[0].memory = False
     first_disabled = compile_memory_workflow(tmp_path, inherited, None)
     second_disabled = compile_memory_workflow(tmp_path, explicit, None)
     assert first_disabled.workflow_signature == second_disabled.workflow_signature
+    assert first_disabled.workflow_signature == disabled_project.workflow_signature
     assert first_disabled.memory_selections == second_disabled.memory_selections == []

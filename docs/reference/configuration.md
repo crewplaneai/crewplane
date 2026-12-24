@@ -223,7 +223,7 @@ Pricing values are per million tokens.
 | `settings.max_expanded_nodes` | Strict positive integer limiting generated nodes across all `foreach` groups in one run. Defaults to `10000`. Counts composed child nodes, including item inputs; completed groups do not release budget. |
 | `settings.file_access` | Permissions for including files with `{{file:...}}`. |
 | `settings.token_budget` | Global token budget warning/failure thresholds. |
-| `settings.memory` | Recall limits and optional post-run learning policy. |
+| `settings.memory` | Project memory switch, provider and recall limits. |
 | `settings.workspace` | Workspace isolation settings. |
 | `settings.integrations` | Adapter implementation and option settings. |
 
@@ -241,11 +241,11 @@ Markdown.
 
 | Field | Type and default | Description |
 | --- | --- | --- |
-| `learn` | Boolean, `true` | Extract and automatically save compatible lessons after eligible opted-in runs. `false` selects recall-only operation. |
-| `extractor` | Optional nonempty agent ID, unset | Optional override naming a configured agent. By default Crewplane selects the first executor of the first participating provider node in composed declaration order, including children at their `foreach` group's position. |
+| `enabled` | Boolean, `true` | Enable recall and learning together. `false` disables both across all workflows, including explicit node and workflow opt-ins. Existing lessons are preserved. |
+| `extractor` | Optional nonempty agent ID, unset | Configured agent for both recall and learning. By default Crewplane selects the first executor of the first participating provider node in composed declaration order, including children at their `foreach` group's position. |
 | `max_records` | Strict positive integer, `5` | Maximum complete Markdown bullets recalled per scheduled node role, capped at five even when this value is higher. |
 | `max_chars` | Strict positive integer, `8000` | Maximum rendered recall characters per role, including framing, provenance, qualifications, and separators. |
-| `extraction_timeout_seconds` | Positive finite number, `120` | Total extraction model/retry/quota-wait deadline. Required cleanup may finish later. |
+| `extraction_timeout_seconds` | Positive finite number, `120` | Separate deadline for each memory workflow including retries and quota waits. Recall also uses the time remaining in the 300-second memory compilation budget. Required cleanup may finish later. |
 
 Boolean strings, numeric strings, booleans used as numbers, zero/negative limits,
 nonfinite timeouts, and unknown fields are invalid. See

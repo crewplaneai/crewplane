@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+from collections.abc import Callable
 from dataclasses import replace
 
 from crewplane.core.config import Config
@@ -8,6 +9,7 @@ from crewplane.core.memory.policy import (
     remaining_compilation_time,
     within_compilation_deadline,
 )
+from crewplane.core.memory.recall import empty_selections
 from crewplane.core.memory.retrieval import select_lexical_sections, select_sections
 from crewplane.core.memory.selection import MemorySelection
 from crewplane.core.workflow.collections import collection_reference
@@ -101,6 +103,7 @@ def capture_preflight(
     options: PreflightCompileOptions,
 ) -> CapturedCompilation | PreflightCompilationPreview:
     """Capture templates and static inputs once, without an executable plan."""
+    source = source.with_memory_setting(config.settings.memory.enabled)
     try:
         inventory = compilation_source(source, config)
     except ValueError as exc:
@@ -214,6 +217,7 @@ def _capture_preflight_inventory(
         ()
         if has_errors(state)
         else capture_memory_roles(
+            original,
             workflow.nodes,
             render_plans,
             config.settings.memory,
@@ -221,7 +225,35 @@ def _capture_preflight_inventory(
             state,
         )
     )
-    return CapturedCompilation(
+    nodes, dependency_graph = _compile_execution_nodes(
+        workflow,
+        config,
+        runtime_snapshot,
+        effective_options,
+        state,
+        render_plans,
+    )
+    try:
+        validate_artifact_contract_uniqueness(nodes)
+    except ValueError as exc:
+        append_diagnostic(
+            state,
+            PreflightDiagnosticCode.PREFLIGHT_VALIDATION,
+            PreflightDiagnosticPhase.VALIDATION,
+            str(exc),
+        )
+    if has_errors(state):
+        return _build_preview(
+            source,
+            runtime_snapshot,
+            effective_options,
+            state,
+            execution_order,
+            nodes,
+            render_plans,
+            dependency_graph,
+        )
+    captured = CapturedCompilation(
         original,
         source,
         config,
@@ -231,7 +263,42 @@ def _capture_preflight_inventory(
         execution_order,
         render_plans,
         roles,
+        nodes,
+        dependency_graph,
+        default_learning_executor(original, nodes),
     )
+    if original.foreach_templates:
+        try:
+            from .foreach.compilation import validate_literal_expansions
+
+            validate_literal_expansions(structural_preview(captured), effective_options)
+        except ValueError as exc:
+            return failed_capture(captured, str(exc))
+    return captured
+
+
+def structural_preview(
+    captured: CapturedCompilation, pending_memory_roles: int = 0
+) -> PreflightCompilationPreview:
+    """Describe structure without assigning a final workflow signature."""
+    preview = _build_preview(
+        captured.inventory,
+        captured.runtime_snapshot,
+        captured.options,
+        captured.state,
+        captured.execution_order,
+        captured.nodes,
+        captured.render_plans,
+        captured.dependency_graph,
+    )
+    preview.memory_selections = [
+        select_sections(role) for role in captured.memory_roles
+    ]
+    preview.default_memory_extractor = captured.default_memory_extractor
+    if pending_memory_roles:
+        preview.pending_memory_roles = pending_memory_roles
+        preview.memory_recall_completed = False
+    return finish_foreach_preview(captured.source, preview)
 
 
 def failed_capture(
@@ -253,20 +320,68 @@ def failed_capture(
 
 
 def finalize_preflight(
-    captured: CapturedCompilation, selections: tuple[MemorySelection, ...]
+    captured: CapturedCompilation,
+    selections: tuple[MemorySelection, ...],
+    recall_completed: bool = True,
+    validate_preview: Callable[[PreflightCompilationPreview, float | None], None]
+    | None = None,
 ) -> PreflightCompilationPreview:
-    """Finalize literal context, execution nodes and identity after required scoring."""
-    captured.validate_selections(selections)
-    source, config, runtime_snapshot = (
-        captured.inventory,
-        captured.config,
-        captured.runtime_snapshot,
+    """Commit only a validated preview, discarding timed-out recall work."""
+    if not captured.memory_roles and captured.options.memory_deadline is not None:
+        captured = replace(
+            captured, options=replace(captured.options, memory_deadline=None)
+        )
+    deadline = captured.options.memory_deadline
+
+    def validated_preview(
+        capture: CapturedCompilation,
+        selected: tuple[MemorySelection, ...],
+        completed: bool,
+    ) -> PreflightCompilationPreview:
+        preview = _freeze_preview(capture, selected, completed)
+        if validate_preview is not None:
+            validate_preview(preview, capture.options.memory_deadline)
+        return preview
+
+    if recall_completed or deadline is None:
+        try:
+            return validated_preview(captured, selections, recall_completed)
+        except TimeoutError:
+            if deadline is None:
+                raise
+            if not captured.options.memory_cache_writable:
+                pending = sum(role.eligible for role in captured.memory_roles)
+                if pending:
+                    return structural_preview(captured, pending)
+            selections = empty_selections(captured.memory_roles)
+
+    append_diagnostic(
+        captured.state,
+        PreflightDiagnosticCode.PREFLIGHT_VALIDATION,
+        PreflightDiagnosticPhase.VALIDATION,
+        "Project memory recall failed. Continuing without recalled lessons.",
+        severity="warning",
     )
+    fallback = replace(
+        captured, options=replace(captured.options, memory_deadline=None)
+    )
+    return validated_preview(fallback, selections, False)
+
+
+def _freeze_preview(
+    captured: CapturedCompilation,
+    selections: tuple[MemorySelection, ...],
+    recall_completed: bool,
+) -> PreflightCompilationPreview:
+    captured.validate_selections(selections)
+    source, runtime_snapshot = captured.inventory, captured.runtime_snapshot
     effective_options, state = captured.options, captured.state
     execution_order = captured.execution_order
-    state.memory_selections = list(selections)
+    state = replace(state, memory_selections=list(selections))
     by_node: dict[str, dict[str, MemorySelection]] = {}
     for selection in selections:
+        if selection.item_index is not None:
+            continue
         by_node.setdefault(selection.node_id, {})[selection.role] = selection
     render_plans = [
         append_memory_context(render, by_node.get(render.node_id or "", {}))
@@ -274,35 +389,7 @@ def finalize_preflight(
             captured.render_plans, effective_options.memory_deadline
         )
     ]
-    nodes, dependency_graph = _compile_execution_nodes(
-        source.workflow,
-        config,
-        runtime_snapshot,
-        effective_options,
-        state,
-        render_plans,
-    )
-    try:
-        validate_artifact_contract_uniqueness(nodes)
-    except ValueError as exc:
-        append_diagnostic(
-            state,
-            code=PreflightDiagnosticCode.PREFLIGHT_VALIDATION,
-            phase=PreflightDiagnosticPhase.VALIDATION,
-            message=str(exc),
-        )
-    if has_errors(state):
-        return _build_preview(
-            source,
-            runtime_snapshot,
-            effective_options,
-            state,
-            execution_order,
-            nodes,
-            render_plans,
-            dependency_graph,
-        )
-
+    nodes, dependency_graph = captured.nodes, captured.dependency_graph
     value_fingerprints = persisted_value_fingerprints(state)
     runtime_snapshot = runtime_snapshot.model_copy(
         update={
@@ -323,6 +410,7 @@ def finalize_preflight(
         nodes=nodes,
         value_fingerprints=value_fingerprints,
         memory_selections=state.memory_selections,
+        memory_recall_completed=recall_completed,
     )
     preview = _build_preview(
         source,
@@ -336,23 +424,13 @@ def finalize_preflight(
         compiled_workflow_signature,
     )
 
-    preview.default_memory_extractor = default_learning_executor(captured.source, nodes)
-    if preview.has_errors() or not captured.source.foreach_templates:
-        return preview
-    preview = finish_foreach_preview(captured.source, preview)
-    try:
-        from .foreach.compilation import validate_literal_expansions
-
-        validate_literal_expansions(preview, effective_options)
-    except ValueError as exc:
-        append_diagnostic(
-            state,
-            PreflightDiagnosticCode.PREFLIGHT_VALIDATION,
-            PreflightDiagnosticPhase.VALIDATION,
-            str(exc),
-        )
-        preview.diagnostics = state.diagnostics
-    return preview
+    preview.default_memory_extractor = captured.default_memory_extractor
+    preview.memory_recall_completed = recall_completed
+    return (
+        finish_foreach_preview(captured.source, preview)
+        if captured.source.foreach_templates
+        else preview
+    )
 
 
 def _capture_template_plans(

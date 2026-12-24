@@ -86,32 +86,6 @@ def reference_bindings(
                 yield token.map[0] + line_offset, label, ref["href"], ref["title"]
 
 
-def excerpt_reference_definitions(source: str, quote: str, max_bytes: int) -> str:
-    """Keep the source definitions used by a partial evidence quote."""
-    if quote == source or "[" not in quote or "]:" not in source:
-        return ""
-    env: dict[str, object] = {}
-    parse_markdown(source, env, blocks_only=True)
-    definitions = reference_definitions(env)
-    bindings = {
-        label: (href, title)
-        for _, label, href, title in reference_bindings(quote, inherited=definitions)
-        if label in definitions
-    }
-    size = sum(
-        len(label.encode()) + len("[]: \n") + reference_target_size(href, title)
-        for label, (href, title) in bindings.items()
-    )
-    if size > max_bytes:
-        raise SectionBudgetExceeded(
-            "Quote references exceed the evidence packet limit."
-        )
-    return "".join(
-        f"[{label}]: {reference_target(href, title)}\n"
-        for label, (href, title) in bindings.items()
-    )
-
-
 def reference_target(destination: str, title: str) -> str:
     """Escape a destination and optional title for a CommonMark definition."""
     href = destination.replace("&", "&amp;")

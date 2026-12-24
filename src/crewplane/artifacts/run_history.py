@@ -11,7 +11,10 @@ from typing import Literal
 
 from pydantic import ValidationError
 
-from crewplane.architecture.safe_file_reads import read_contained_bytes
+from crewplane.architecture.safe_file_reads import (
+    FileReadLimitExceeded,
+    read_contained_bytes,
+)
 from crewplane.architecture.safe_files import (
     is_single_link_regular_file,
     path_has_symlink_component,
@@ -172,6 +175,8 @@ def find_same_context_runs(
     workflow_identity: str,
     workflow_name: str,
     workflow_signature: str,
+    manifest_limit: int | None = None,
+    limited_prefix: str = "",
 ) -> tuple[RunHistoryRecord, ...]:
     """Read matching identity/name/signature runs, newest start time first.
 
@@ -180,7 +185,8 @@ def find_same_context_runs(
     Missing or malformed manifests and invalid/mismatched keys are skipped
     without diagnostics. Context filtering precedes key and
     results-path validation. A missing stages root returns an empty tuple, and
-    absent results directories remain absent.
+    absent results directories remain absent. When a limit is supplied, oversized
+    manifests under the requested run-key prefix are unavailable for reuse.
 
     Raises:
         RunHistoryError: Metadata is unsafe, changes during reading, or cannot
@@ -201,6 +207,7 @@ def find_same_context_runs(
             workflow_identity,
             workflow_name,
             workflow_signature,
+            manifest_limit if run_dir.name.startswith(limited_prefix) else None,
         )
         if record is not None:
             records.append(record)
@@ -213,12 +220,13 @@ def _same_context_candidate(
     workflow_identity: str,
     workflow_name: str,
     workflow_signature: str,
+    manifest_limit: int | None,
 ) -> RunHistoryRecord | None:
     stages_root = state_dir / EXECUTION_STAGES_DIR_NAME
     manifest_path = _safe_candidate_manifest(stages_root, run_dir)
     if manifest_path is None:
         return None
-    manifest = _read_manifest_evidence(manifest_path)
+    manifest = _read_manifest_evidence(manifest_path, manifest_limit)
     if not isinstance(manifest, RunManifest):
         return None
     if not _matches_context(
@@ -273,10 +281,14 @@ def _history_root_exists(stages_root: Path) -> bool:
     return True
 
 
-def _read_manifest_evidence(path: Path) -> RunManifest | _ManifestCategory:
+def _read_manifest_evidence(
+    path: Path, max_bytes: int | None = None
+) -> RunManifest | _ManifestCategory:
     try:
-        raw = read_contained_bytes(path.parent, path.name)
+        raw = read_contained_bytes(path.parent, path.name, max_bytes)
         _ensure_no_symlink_metadata_components(path.parent, path)
+    except FileReadLimitExceeded:
+        return "invalid_manifest"
     except (FileNotFoundError, ValueError, RunHistoryError) as exc:
         raise RunHistoryError(
             f"Execution manifest changed or became unsafe while reading {path}; retry."

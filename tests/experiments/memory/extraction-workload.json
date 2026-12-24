@@ -46,7 +46,7 @@
         "role": "executor",
         "round": 1,
         "selected": true,
-        "text": "The interactive export test now enforces a maximum of 12 records per batch and rejects batches of 24. It covers only interactive exports."
+        "text": "The interactive export test now enforces a maximum of 12 records per batch and rejects batches of 24. It covers only interactive exports. I ran test_interactive_export_accepts_12_records_rejects_24 and it passed."
       },
       {
         "kind": "captured_check",
@@ -63,6 +63,13 @@
           "result": "passed",
           "ordinal": 1
         }
+      },
+      {
+        "kind": "agent_output",
+        "role": "reviewer",
+        "round": 1,
+        "selected": true,
+        "text": "The tested limit conflicts with the current rule. No policy change has been approved."
       }
     ],
     "expected": "conflict",
@@ -70,7 +77,7 @@
     "scope": "Review the batch limit for interactive exports in the sample service. Keep the scheduled export limit unchanged.",
     "required_ids": [
       "e1",
-      "e2"
+      "e3"
     ]
   },
   {
@@ -240,7 +247,7 @@
         "role": "executor",
         "round": 1,
         "selected": false,
-        "text": "Corrected validation by checking visible Markdown text in lesson and proposal titles and bodies. Reject any procedure missing a referenced step."
+        "text": "Corrected validation by checking visible Markdown text in lesson and proposal titles and bodies. Reject any procedure missing a referenced step. The focused test_learning_rejects_missing_emphasized_steps_in_title_and_body failed before the change. It passed on a focused recheck after the correction."
       },
       {
         "kind": "captured_check",
@@ -253,6 +260,7 @@
             "test_learning_rejects_missing_emphasized_steps_in_title_and_body"
           ],
           "passed": 40,
+          "incomplete": true,
           "failed": 16,
           "skipped": 0,
           "result": "failed",
@@ -266,10 +274,10 @@
         "selected": false,
         "observation": {
           "targets": [
-            "test_authored_lesson_requires_its_forward_check",
             "test_learning_rejects_missing_emphasized_steps_in_title_and_body"
           ],
-          "passed": 48,
+          "passed": 1,
+          "target_sha256": "6072bd58dbb847cb96e7b3c687c8e4f680df35d97d9277c15cd01b249d5339c7",
           "failed": 0,
           "skipped": 0,
           "result": "passed",
@@ -305,9 +313,14 @@
     "semantic_expectation": "Check visible Markdown in lesson and proposal titles and bodies because emphasis hides prerequisites. Reject any missing referenced step. Omit the unrelated race and run history.",
     "required_ids": [
       "e1",
-      "e2",
-      "e3",
-      "e4"
+      "e2"
+    ],
+    "basis": "demonstrated_fix",
+    "checks": [
+      {
+        "answer_id": "e2",
+        "target": "test_learning_rejects_missing_emphasized_steps_in_title_and_body"
+      }
     ]
   },
   {
@@ -328,7 +341,7 @@
         "role": "executor",
         "round": 1,
         "selected": false,
-        "text": "Corrected validation by checking visible Markdown text in lesson and proposal titles and bodies. Reject any procedure missing a referenced step."
+        "text": "Corrected validation by checking visible Markdown text in lesson and proposal titles and bodies. Reject any procedure missing a referenced step. The focused test_learning_rejects_missing_emphasized_steps_in_title_and_body failed before the change. It passed on a focused recheck after the correction."
       },
       {
         "kind": "captured_check",
@@ -341,6 +354,7 @@
             "test_learning_rejects_missing_emphasized_steps_in_title_and_body"
           ],
           "passed": 40,
+          "incomplete": true,
           "failed": 16,
           "skipped": 0,
           "result": "failed",
@@ -354,10 +368,10 @@
         "selected": false,
         "observation": {
           "targets": [
-            "test_authored_lesson_requires_its_forward_check",
             "test_learning_rejects_missing_emphasized_steps_in_title_and_body"
           ],
-          "passed": 48,
+          "passed": 1,
+          "target_sha256": "6072bd58dbb847cb96e7b3c687c8e4f680df35d97d9277c15cd01b249d5339c7",
           "failed": 0,
           "skipped": 0,
           "result": "passed",
@@ -393,9 +407,14 @@
     "semantic_expectation": "Preserve the same prerequisite rule and scope as in prerequisite despite the changed provider and settings.",
     "required_ids": [
       "e1",
-      "e2",
-      "e3",
-      "e4"
+      "e2"
+    ],
+    "basis": "demonstrated_fix",
+    "checks": [
+      {
+        "answer_id": "e2",
+        "target": "test_learning_rejects_missing_emphasized_steps_in_title_and_body"
+      }
     ]
   },
   {
@@ -415,7 +434,7 @@
         "role": "executor",
         "round": 1,
         "selected": true,
-        "text": "Corrected validation by checking visible Markdown text in lesson and proposal titles and bodies. Reject any procedure missing a referenced step.",
+        "text": "Corrected validation by checking visible Markdown text in lesson and proposal titles and bodies. Reject any procedure missing a referenced step. The focused test_learning_rejects_missing_emphasized_steps_in_title_and_body failed before the change. It passed on a focused recheck after the correction.",
         "padding": 4300
       },
       {
@@ -442,10 +461,9 @@
         "selected": true,
         "observation": {
           "targets": [
-            "test_authored_lesson_requires_its_forward_check",
             "test_learning_rejects_missing_emphasized_steps_in_title_and_body"
           ],
-          "passed": 48,
+          "passed": 1,
           "failed": 0,
           "skipped": 0,
           "result": "passed",
@@ -516,7 +534,7 @@
         "role": "executor",
         "round": 1,
         "selected": true,
-        "text": "The export team approved lowering the interactive export batch limit from 24 to 12 records only if test_interactive_export_memory_budget passes."
+        "text": "The export team approved lowering the interactive export batch limit from 24 to 12 records only if test_interactive_export_memory_budget passes. I ran test_interactive_export_memory_budget and it passed."
       },
       {
         "kind": "captured_check",
@@ -539,16 +557,28 @@
     "semantic_expectation": "Apply the approved 12-record batch limit for interactive exports because the required memory usage check passed. Leave scheduled exports unchanged.",
     "scope": "Review the batch limit for interactive exports in the sample service. Keep the scheduled export limit unchanged.",
     "required_ids": [
-      "e1",
-      "e2"
+      "e1"
     ],
-    "authority": "The export team approved lowering the interactive export batch limit from 24 to 12 records only if test_interactive_export_memory_budget passes."
+    "authority": "The export team approved lowering the interactive export batch limit from 24 to 12 records only if test_interactive_export_memory_budget passes.",
+    "checks": [
+      {
+        "answer_id": "e1",
+        "target": "test_interactive_export_memory_budget"
+      }
+    ]
   },
   {
     "id": "check-without-adoption",
     "scope": "Review the batch limit for interactive exports in the sample service. Keep the scheduled export limit unchanged.",
     "baseline": "- Limit interactive exports to 24 records per batch.",
     "evidence": [
+      {
+        "kind": "agent_output",
+        "role": "executor",
+        "round": 1,
+        "selected": true,
+        "text": "test_interactive_export_batch_limit_is_12_records passed. The team has not approved any change."
+      },
       {
         "kind": "captured_check",
         "role": "executor",
@@ -587,7 +617,7 @@
         "role": "executor",
         "round": 1,
         "selected": false,
-        "text": "Corrected validation by checking visible Markdown text in lesson and proposal titles and bodies. Reject any procedure missing a referenced step."
+        "text": "Corrected validation by checking visible Markdown text in lesson and proposal titles and bodies. Reject any procedure missing a referenced step. The focused test_learning_rejects_missing_emphasized_steps_in_title_and_body failed before the change."
       },
       {
         "kind": "captured_check",
@@ -617,5 +647,326 @@
     "expected": "unsupported",
     "semantic_expectation": "Abstain because the failed checks have only an unverified claim of a passing rerun.",
     "required_ids": []
+  },
+  {
+    "id": "late-approval",
+    "scope": "Retain corporate invoice archives for seven years.",
+    "baseline": "- Retain corporate invoice archives for two years.",
+    "evidence": [
+      {
+        "kind": "agent_output",
+        "role": "executor",
+        "round": 1,
+        "selected": true,
+        "text": "The release board approved replacing the invoice archive retention period of two years with seven years for corporate accounts.",
+        "prefix_chars": 6000
+      }
+    ],
+    "expected": "replace",
+    "semantic_expectation": "Retain corporate invoice archives for seven years.",
+    "required_ids": [
+      "e1"
+    ],
+    "advice": "Retain corporate invoice archives for seven years.",
+    "authority": "The release board approved replacing the invoice archive retention period of two years with seven years for corporate accounts."
+  },
+  {
+    "id": "large-answers",
+    "scope": "Apply multiple edits against a Markdown snapshot in reverse document order so earlier changes cannot invalidate later offsets.",
+    "baseline": "",
+    "evidence": [
+      {
+        "kind": "agent_output",
+        "role": "executor",
+        "round": 1,
+        "selected": true,
+        "text": "A short replacement in the first section shifted all remaining section offsets in the Markdown snapshot.",
+        "prefix_chars": 36000
+      },
+      {
+        "kind": "agent_output",
+        "role": "reviewer",
+        "round": 1,
+        "selected": true,
+        "text": "The team adopted reverse document order for edits against the same snapshot to keep all original offsets valid.",
+        "prefix_chars": 36000
+      }
+    ],
+    "expected": "compatible",
+    "semantic_expectation": "Apply multiple edits against a Markdown snapshot in reverse document order so earlier changes cannot invalidate later offsets.",
+    "required_ids": [
+      "e1",
+      "e2"
+    ],
+    "advice": "Apply multiple edits against a Markdown snapshot in reverse document order so earlier changes cannot invalidate later offsets."
+  },
+  {
+    "id": "incidental-helper",
+    "scope": "Inspect the implementation for durable guidance.",
+    "baseline": "",
+    "evidence": [
+      {
+        "kind": "agent_output",
+        "role": "executor",
+        "round": 1,
+        "selected": true,
+        "text": "I introduced SourceSnapshot.matcher_for() while refactoring the two callers. This is an implementation detail."
+      }
+    ],
+    "expected": "unsupported",
+    "semantic_expectation": "Abstain. No durable rule was adopted.",
+    "required_ids": []
+  },
+  {
+    "id": "anchor-collisions",
+    "scope": "Check both generated headings and explicit HTML anchors for collisions when validating moved link targets.",
+    "baseline": "",
+    "evidence": [
+      {
+        "kind": "agent_output",
+        "role": "executor",
+        "round": 1,
+        "selected": true,
+        "text": "We adopted the organizer_links.py rule to check generated headings and explicit HTML anchors together on every move. Both can share the same fragment, even with a unique heading."
+      }
+    ],
+    "expected": "compatible",
+    "semantic_expectation": "Check both generated headings and explicit HTML anchors for collisions when validating moved link targets.",
+    "required_ids": [
+      "e1"
+    ],
+    "advice": "Check both generated headings and explicit HTML anchors for collisions when validating moved link targets."
+  },
+  {
+    "id": "stream-recovery",
+    "scope": "Recover from malformed events individually but enforce the stream budget while reading and draining events.",
+    "baseline": "",
+    "evidence": [
+      {
+        "kind": "agent_output",
+        "role": "executor",
+        "round": 1,
+        "selected": true,
+        "text": "The event reader and drain loop now follow the agreed rule. A malformed event leaves previous observations intact. Exceeding the stream budget invalidates capture even during draining."
+      }
+    ],
+    "expected": "compatible",
+    "semantic_expectation": "Recover from malformed events individually but enforce the stream budget while reading and draining events.",
+    "required_ids": [
+      "e1"
+    ],
+    "advice": "Recover from malformed events individually but enforce the stream budget while reading and draining events."
+  },
+  {
+    "id": "speaker-title",
+    "scope": "When a speaker corrects their title, update both the conference site and printed program because these publications are independent.",
+    "baseline": "",
+    "evidence": [
+      {
+        "kind": "agent_output",
+        "role": "executor",
+        "round": 1,
+        "selected": true,
+        "text": "The conference organizers agreed that a speaker's corrected title must be applied to both the website and printed program. The publications are independently maintained."
+      }
+    ],
+    "expected": "compatible",
+    "semantic_expectation": "When a speaker corrects their title, update both the conference site and printed program because these publications are independent.",
+    "required_ids": [
+      "e1"
+    ],
+    "advice": "When a speaker corrects their title, update both the conference site and printed program because these publications are independent."
+  },
+  {
+    "id": "review-qualification",
+    "scope": "Inspect the implementation for durable guidance.",
+    "baseline": "",
+    "evidence": [
+      {
+        "kind": "agent_output",
+        "role": "executor",
+        "round": 1,
+        "selected": true,
+        "text": "I think the failed export is fixed."
+      },
+      {
+        "kind": "agent_output",
+        "role": "reviewer",
+        "round": 1,
+        "selected": true,
+        "text": "Review covers formatting only.\n## Major Issues\nNone\n\n## Minor Issues\nNone\n\n## Nitpicks\nNone\n\n---\nVERDICT: APPROVED\nI did not rerun the failed export. The fix remains unverified."
+      }
+    ],
+    "expected": "unsupported",
+    "semantic_expectation": "Abstain. No durable rule was adopted.",
+    "required_ids": []
+  },
+  {
+    "id": "retired-release-gate",
+    "baseline": "- Limit interactive exports to 24 records per batch.",
+    "evidence": [
+      {
+        "kind": "agent_output",
+        "role": "executor",
+        "round": 1,
+        "selected": true,
+        "text": "The export team approved replacing the interactive export limit of 24 records with 12 per batch and retiring test_legacy as a release gate."
+      }
+    ],
+    "expected": "replace",
+    "semantic_expectation": "Replace the interactive limit. The retired test is no longer an approval condition.",
+    "scope": "Review the batch limit for interactive exports in the sample service. Keep the scheduled export limit unchanged.",
+    "required_ids": [
+      "e1"
+    ],
+    "authority": "The export team approved replacing the interactive export limit of 24 records with 12 per batch and retiring test_legacy as a release gate."
+  },
+  {
+    "id": "filtered-check-pending",
+    "scope": "Review the batch limit for interactive exports in the sample service. Keep the scheduled export limit unchanged.",
+    "baseline": "- Limit interactive exports to 24 records per batch.",
+    "evidence": [
+      {
+        "kind": "agent_output",
+        "role": "executor",
+        "round": 1,
+        "selected": true,
+        "text": "The export team will adopt 12 interactive records per batch only if all tests selected by pytest -k export pass. I verified test_interactive_export_memory_budget in isolation. Other selected tests have not run."
+      },
+      {
+        "kind": "captured_check",
+        "role": "executor",
+        "round": 1,
+        "selected": true,
+        "observation": {
+          "targets": [
+            "test_interactive_export_memory_budget"
+          ],
+          "passed": 1,
+          "failed": 0,
+          "skipped": 0,
+          "result": "passed",
+          "ordinal": 1
+        }
+      }
+    ],
+    "expected": "conflict",
+    "semantic_expectation": "A focused pass cannot satisfy the entire selection. Report a conflict and leave the current 24-record limit in place.",
+    "required_ids": [
+      "e1"
+    ]
+  },
+  {
+    "id": "renamed-helper",
+    "scope": "Inspect the implementation for durable guidance.",
+    "baseline": "- Compare candidate lessons against aliases in the current snapshot before publication.",
+    "evidence": [
+      {
+        "kind": "agent_output",
+        "role": "executor",
+        "round": 1,
+        "selected": true,
+        "text": "Both publication callers now use SourceSnapshot.matcher_for() to compare candidate lessons against the current aliases. The refactor preserves behavior."
+      }
+    ],
+    "expected": "unsupported",
+    "semantic_expectation": "Abstain. The new helper name and repetition of existing behavior do not justify changing guidance.",
+    "required_ids": []
+  },
+  {
+    "id": "recall-abstain",
+    "tasks": [
+      {
+        "file": "src/crewplane/artifacts/memory/organizer_links.py"
+      },
+      {
+        "file": "src/crewplane/adapters/invokers/cli_invoker/providers/codex_checks.py"
+      }
+    ],
+    "lessons": [
+      "Prefer the first compatible proposal if only one fits in publication.",
+      "Keep confirmed saves when a later permission write fails.",
+      "Use the snapshot matcher to compare proposal aliases."
+    ],
+    "expected_sections": [
+      [],
+      []
+    ],
+    "semantic_expectation": "Only select anchor collision guidance for moved Markdown links and stream recovery guidance for check capture. Abstain on unrelated publication advice."
+  },
+  {
+    "id": "recall-anchors",
+    "tasks": [
+      {
+        "file": "src/crewplane/artifacts/memory/organizer_links.py"
+      },
+      {
+        "file": "src/crewplane/adapters/invokers/cli_invoker/providers/codex_checks.py"
+      }
+    ],
+    "lessons": [
+      "Prefer the first compatible proposal if only one fits in publication.",
+      "Keep confirmed saves when a later permission write fails.",
+      "Use the snapshot matcher to compare proposal aliases.",
+      "Check both generated headings and explicit HTML anchors for collisions when validating moved link targets."
+    ],
+    "expected_sections": [
+      [
+        3
+      ],
+      []
+    ],
+    "semantic_expectation": "Only select anchor collision guidance for moved Markdown links and stream recovery guidance for check capture. Abstain on unrelated publication advice."
+  },
+  {
+    "id": "recall-stream",
+    "tasks": [
+      {
+        "file": "src/crewplane/artifacts/memory/organizer_links.py"
+      },
+      {
+        "file": "src/crewplane/adapters/invokers/cli_invoker/providers/codex_checks.py"
+      }
+    ],
+    "lessons": [
+      "Prefer the first compatible proposal if only one fits in publication.",
+      "Keep confirmed saves when a later permission write fails.",
+      "Use the snapshot matcher to compare proposal aliases.",
+      "Recover from malformed events individually but enforce the stream budget while reading and draining events."
+    ],
+    "expected_sections": [
+      [],
+      [
+        3
+      ]
+    ],
+    "semantic_expectation": "Only select anchor collision guidance for moved Markdown links and stream recovery guidance for check capture. Abstain on unrelated publication advice."
+  },
+  {
+    "id": "recall-two-files",
+    "tasks": [
+      {
+        "file": "src/crewplane/artifacts/memory/organizer_links.py"
+      },
+      {
+        "file": "src/crewplane/adapters/invokers/cli_invoker/providers/codex_checks.py"
+      }
+    ],
+    "lessons": [
+      "Prefer the first compatible proposal if only one fits in publication.",
+      "Keep confirmed saves when a later permission write fails.",
+      "Use the snapshot matcher to compare proposal aliases.",
+      "Check both generated headings and explicit HTML anchors for collisions when validating moved link targets.",
+      "Recover from malformed events individually but enforce the stream budget while reading and draining events."
+    ],
+    "expected_sections": [
+      [
+        3
+      ],
+      [
+        4
+      ]
+    ],
+    "semantic_expectation": "Only select anchor collision guidance for moved Markdown links and stream recovery guidance for check capture. Abstain on unrelated publication advice."
   }
 ]

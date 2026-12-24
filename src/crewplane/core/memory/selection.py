@@ -1,5 +1,7 @@
 """Frozen role selections and the exact rendered Markdown contract."""
 
+import json
+from collections.abc import Iterable
 from typing import Literal, Self
 
 from pydantic import (
@@ -20,6 +22,30 @@ HEADER = (
     "Relative links are rebased to `.crewplane/memory/`.\n"
 )
 FOOTER = "\n--- End project memory ---\n"
+
+
+def lesson_input(key: str, section: MarkdownSection) -> str:
+    """Serialize one complete lesson for the recall or extraction workflow."""
+    return json.dumps(
+        {"section_id": key, "path": section.path, "content": section.content},
+        ensure_ascii=False,
+        separators=(",", ":"),
+    )
+
+
+def complete_lesson_inputs(
+    sections: Iterable[tuple[str, MarkdownSection]], limit: int
+) -> str | None:
+    """Stop building the full collection as soon as shortlisting is needed."""
+    entries: list[str] = []
+    remaining = limit - 2
+    for key, section in sections:
+        entry = lesson_input(key, section)
+        remaining -= len(entry) + bool(entries)
+        if remaining < 0:
+            return None
+        entries.append(entry)
+    return "[" + ",".join(entries) + "]"
 
 
 def render_sections(sections: tuple[MarkdownSection, ...]) -> str:
@@ -57,6 +83,7 @@ class CandidateRank(FrozenModel):
 
 
 class MemorySelection(FrozenModel):
+    item_index: int | None = Field(default=None, ge=0, strict=True)
     node_id: str
     role: Literal["executor", "reviewer"]
     query: MemoryQuery
@@ -64,9 +91,9 @@ class MemorySelection(FrozenModel):
     max_chars: int = Field(gt=0)
     append_after_fragment_count: int = Field(ge=0)
     snapshot_id: Digest
-    policy: Literal["markdown-sections-v1"] = "markdown-sections-v1"
+    policy: Literal["markdown-sections-v2"] = "markdown-sections-v2"
     memory_status: Literal["available", "unavailable"]
-    retrieval_mode: Literal["none", "lexical", "hybrid", "hybrid_reranked"]
+    retrieval_mode: Literal["none", "model", "lexical", "hybrid", "hybrid_reranked"]
     lexical_engine: Literal["memory", "fts5"]
     diagnostic: str = ""
     numerical_identity: NumericalIdentity | None = None
@@ -119,6 +146,14 @@ class MemorySelection(FrozenModel):
                 if item.rerank_omission is not None or item.rerank_cap_excluded
             ),
         ]
+        if self.retrieval_mode == "model":
+            if ranked or self.rejected or len(classified) != len(set(classified)):
+                raise ValueError(
+                    "Model selections require unique dispositions without ranking scores."
+                )
+            if any(not section.checks_complete for section in self.selected):
+                raise ValueError("Model selections require complete lessons.")
+            return self
         if len(ranked) != len(set(ranked)) or sorted(ranked) != sorted(classified):
             raise ValueError(
                 "Frozen section dispositions disagree with the candidate ranking."
@@ -128,6 +163,7 @@ class MemorySelection(FrozenModel):
     def semantic_payload(self) -> dict[str, object]:
         return {
             "node_id": self.node_id,
+            "item_index": self.item_index,
             "role": self.role,
             "query": self.query.semantic_payload(),
             "append_after_fragment_count": self.append_after_fragment_count,

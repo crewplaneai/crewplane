@@ -4,7 +4,14 @@ from typing import Literal, Self
 
 from pydantic import model_validator
 
-from .models import Digest, EvidenceReceipt, FrozenModel, Nonempty, digest_payload
+from .models import (
+    Digest,
+    EvidenceBinding,
+    EvidenceReceipt,
+    FrozenModel,
+    Nonempty,
+    digest_payload,
+)
 from .project import canonical_markdown
 from .sections import MarkdownSection
 
@@ -42,20 +49,28 @@ class LessonComparison(FrozenModel):
             )
         return self
 
-    def replacement_evidence(
-        self, section_id: str, evidence: tuple[EvidenceReceipt, ...]
-    ) -> EvidenceReceipt:
-        """Bind a replacement to one target and one contiguous passage it cites."""
+    def authority[T: EvidenceBinding](
+        self, section_id: str, evidence: tuple[T, ...]
+    ) -> T:
         if self.decision != "replace" or self.section_ids != (section_id,):
             raise ValueError("Replacement decision does not match the target.")
         for item in evidence:
-            if item.evidence_id == self.authority_evidence_id and item.contains_quote(
-                self.authority_quote
+            if (
+                item.evidence_id == self.authority_evidence_id
+                and item.kind == "agent_output"
             ):
                 return item
-        raise ValueError(
-            "Replacement authority does not match retained source evidence."
-        )
+        raise ValueError("Replacement authority must cite an answer.")
+
+    def replacement_evidence(
+        self, section_id: str, evidence: tuple[EvidenceReceipt, ...]
+    ) -> EvidenceReceipt:
+        item = self.authority(section_id, evidence)
+        if not item.contains_quote(self.authority_quote):
+            raise ValueError(
+                "Replacement authority does not match retained source evidence."
+            )
+        return item
 
 
 def revision_digest(section: MarkdownSection) -> str:

@@ -105,6 +105,8 @@ for what happens between runs and when a run fails.
 
 ## Memory
 
+`settings.memory.enabled: false` disables recall and learning for every workflow,
+including imported workflows and `foreach` children. When enabled,
 `memory: true` enables frozen Markdown recall and permits the provider
 node's direct retained output to supply learning evidence. `memory: false` opts
 that node out. Resolution order is explicit node value, explicit defining
@@ -114,14 +116,15 @@ workflow value, inherited enclosing-workflow value, then the presence of the can
 
 Only actual booleans are accepted; strings, numbers, and explicit `null` fail.
 Input nodes and `foreach` controllers cannot declare `memory`, even `false`.
-Set a workflow default for their provider children instead. Generated instances
-reuse the child template's role selection; no runtime item-specific retrieval
-occurs.
+Set a workflow default for their provider children instead. For a literal
+collection, recall uses each item and freezes separate selections per ordinal
+and role, even for identical items. Runtime-generated items inherit the
+template’s role selections. Expansion never reads current memory.
 
 Prepare a participating checkout with `crewplane memory init`. The first executor
-of the first participating provider node is the default learner. Use
-`settings.memory.extractor` to choose another agent or `settings.memory.learn: false`
-for recall only. Downstream nodes may still repeat content from an opted-out node,
+of the first participating provider node is the default provider for recall and learning. Use
+`settings.memory.extractor` to choose another agent.
+Downstream nodes may still repeat content from an opted-out node,
 and opt-out does not disable provider-native memory. See [project memory](../guides/project-memory.md).
 
 ## Imports

@@ -10,6 +10,7 @@ from typer.testing import CliRunner
 
 from crewplane.adapters.invokers.cli_invoker.capabilities import CAPABILITIES
 from crewplane.adapters.invokers.mock_invoker.invoker import MockAgentInvoker
+from crewplane.architecture.contracts.checks import CheckObservation
 from crewplane.artifacts.memory import snapshot
 from crewplane.artifacts.memory.receipts import read_extraction
 from crewplane.artifacts.memory.reports import read_outcome
@@ -199,12 +200,16 @@ def test_verified_extraction_and_distinct_per_run_results(tmp_path, monkeypatch,
         "empty_evidence": "invalid_output",
         "repeated_evidence": "invalid_output",
         "unsupported_unknown_evidence": "invalid_output",
-        "invalid_quote": "invalid_output",
         "timeout": "extractor_timeout",
         "provider_failure": "provider_failure",
         "oversized": "invalid_output",
         "missing_extractor": "missing_extractor",
     }
+    if case == "invalid_quote":
+        assert result.proposals[0].reason == "replacement_requires_contiguous_approval"
+        assert result.proposals[0].disposition == "unsaved"
+        assert root.read_bytes() == b"- Use unprotected project reads.\n"
+        return
     if case in failures:
         assert result.extraction_status == "failed"
         assert result.extraction_reason_code == failures[case]
@@ -242,9 +247,9 @@ def test_verified_extraction_and_distinct_per_run_results(tmp_path, monkeypatch,
             if line.strip():
                 assert line.strip() in proposal["markdown"]
                 assert line.strip() in summary
-        assert packet.evidence[0].excerpt in json.dumps(
-            proposal["evidence"], ensure_ascii=False
-        ).replace("\\n", "\n")
+        assert proposal["evidence"] == [
+            packet.evidence[0].binding().model_dump(mode="json")
+        ]
         assert (proposal["markdown"] in root.read_text()) == (case == "valid")
         if case == "conflict":
             assert proposal["reason"] == "conflicting_current_memory"
@@ -342,6 +347,93 @@ def test_cancellation_during_classification_records_validation(
     assert read_outcome(parent.results_dir) is None
 
 
+@pytest.mark.parametrize("change", ["shift", "edit", "duplicate", "other_path"])
+def test_recalled_revision_priority_requires_a_unique_current_match(
+    tmp_path, change, monkeypatch
+):
+    from crewplane.artifacts.memory.evidence import capture_evidence
+
+    _, parent, _, _, _ = setup_parent(tmp_path)
+    (selection,) = parent.plan.memory_selections
+    original = b"- Freeze invoices.\n"
+    frozen = selection.model_copy(
+        update={"selected": section_markdown("MEMORY.md", original)}
+    )
+    plan = parent.plan.model_copy(update={"memory_selections": [frozen]})
+    (parent.stages_dir / "manifests/memory/evidence.json").unlink()
+    packet = capture_evidence(plan, parent.stages_dir, parent.results_dir)
+
+    path = "other.md" if change == "other_path" else "MEMORY.md"
+    updated = {"edit": b"- Freeze invoices monthly.\n", "duplicate": original * 2}
+    sections = section_markdown(
+        path, b"- Compile diagrams.\n" + updated.get(change, original)
+    )
+    assert sections[1].identity != frozen.selected[0].identity
+    monkeypatch.setattr(learning, "RELEVANT_LESSON_CHAR_LIMIT", 2)
+    context, supplied = learning.baseline_context(sections, packet)
+    expected = [sections[1].identity] if change == "shift" else []
+    assert [item["section_id"] for item in json.loads(context)] == expected
+    assert supplied == set(expected)
+
+
+def test_comparison_prioritizes_current_recalled_revisions_and_uses_only_answers(
+    tmp_path,
+    monkeypatch,
+):
+    from crewplane.core.memory.lesson_comparison import revision_digest
+    from tests.helpers.memory import evidence_receipt
+
+    _, _, packet, _, _ = setup_parent(tmp_path)
+    recalled, hidden, relevant = section_markdown(
+        "MEMORY.md",
+        b"- Freeze invoices.\n- Check inventory deadlines.\n- Preserve protected reads.\n",
+    )
+    node = packet.nodes[0].model_copy(
+        update={
+            "recalled_revisions": (
+                (recalled.path, revision_digest(recalled)),
+                (recalled.path, "f" * 64),
+                (recalled.path, revision_digest(recalled)),
+            ),
+            "task_scope": ("Check inventory deadlines.",),
+        }
+    )
+    observation = CheckObservation(
+        ordinal=1,
+        targets=("test_inventory_deadlines",),
+        passed=1,
+        failed=0,
+        skipped=0,
+        result="passed",
+    )
+    check = evidence_receipt(observation.model_dump_json()).model_copy(
+        update={"kind": "captured_check", "quote_spans": (), "evidence_id": "private"}
+    )
+    packet = packet.model_copy(
+        update={"nodes": (node,), "evidence": (*packet.evidence, check)}
+    )
+    monkeypatch.setattr(learning, "RELEVANT_LESSON_CHAR_LIMIT", 250)
+    context, supplied = learning.baseline_context((relevant, hidden, recalled), packet)
+    assert supplied == {recalled.identity, relevant.identity}
+    assert [item["section_id"] for item in json.loads(context)] == [
+        recalled.identity,
+        relevant.identity,
+    ]
+    assert hidden.content not in context
+
+
+def test_small_comparison_supplies_lessons_without_lexical_overlap(tmp_path):
+    _, _, packet, _, _ = setup_parent(tmp_path)
+    sections = section_markdown(
+        "MEMORY.md", b"- Freeze invoices.\n- Preserve backups.\n"
+    )
+    context, supplied = learning.baseline_context(sections, packet)
+    assert supplied == {section.identity for section in sections}
+    assert [item["content"] for item in json.loads(context)] == [
+        s.content for s in sections
+    ]
+
+
 def test_baseline_context_counts_separator_between_complete_lessons(
     tmp_path, monkeypatch
 ):
@@ -351,18 +443,19 @@ def test_baseline_context_counts_separator_between_complete_lessons(
         for path in ("a.md", "b.md")
     )
     lessons = [
-        f"Section ID: {s.identity}\nPath: {s.path}\n{s.content}" for s in sections
+        {"section_id": s.identity, "path": s.path, "content": s.content}
+        for s in sections
     ]
-    limit = len("\n\n".join(lessons))
-    monkeypatch.setattr(learning, "_RELEVANT_LESSON_CHAR_LIMIT", limit)
+    limit = len(json.dumps(lessons, separators=(",", ":")))
+    monkeypatch.setattr(learning, "RELEVANT_LESSON_CHAR_LIMIT", limit)
     context, supplied = learning.baseline_context(sections, packet)
     assert supplied == {s.identity for s in sections}
-    assert context.endswith("\n\n".join(lessons))
+    assert json.loads(context) == lessons
 
-    monkeypatch.setattr(learning, "_RELEVANT_LESSON_CHAR_LIMIT", limit - 1)
+    monkeypatch.setattr(learning, "RELEVANT_LESSON_CHAR_LIMIT", limit - 1)
     context, supplied = learning.baseline_context(sections, packet)
     assert supplied == {sections[0].identity}
-    assert context.endswith(lessons[0])
+    assert json.loads(context) == lessons[:1]
 
 
 @pytest.mark.parametrize("fail_status", [False, True])
@@ -650,6 +743,7 @@ def test_missing_permission_blocks_only_the_replacement(tmp_path):
     (section,) = section_markdown(root.name, original)
     evidence = next(item for item in packet.evidence if decision in item.quote)
     update = LessonProposal(
+        basis="adopted_decision",
         title="Review policy",
         body=new,
         evidence_ids=(evidence.evidence_id,),
@@ -709,6 +803,7 @@ def test_update_is_bound_to_permission_observed_before_extraction(
     evidence = next(item for item in packet.evidence if decision in item.quote)
     document = lesson_document(
         LessonProposal(
+            basis="adopted_decision",
             title="Reviews",
             body=new,
             evidence_ids=(evidence.evidence_id,),
@@ -947,6 +1042,7 @@ def test_same_title_and_topic_do_not_override_rule_comparison(tmp_path):
     config, parent, packet, fixtures, console = setup_parent(tmp_path)
     lessons = tuple(
         LessonProposal(
+            basis="adopted_decision",
             title="Expiration",
             body=body,
             tags=(topic,),
@@ -1161,6 +1257,7 @@ def test_failed_preparation_rechecks_independent_conflict(
     section = section_markdown(root.name, root.read_bytes())[0]
     evidence = next(item for item in packet.evidence if decision in item.quote)
     update = LessonProposal(
+        basis="adopted_decision",
         title="Review policy",
         body=new,
         evidence_ids=(evidence.evidence_id,),
@@ -1172,6 +1269,7 @@ def test_failed_preparation_rechecks_independent_conflict(
         ),
     )
     conflict = LessonProposal(
+        basis="adopted_decision",
         title="Protected reads",
         body="Keep protected project reads.",
         evidence_ids=(evidence.evidence_id,),
@@ -1274,6 +1372,7 @@ def test_repaired_duplicate_keeps_its_location_and_original_owner(
     evidence_ids = (packet.evidence[0].evidence_id,)
     document = lesson_document(
         LessonProposal(
+            basis="adopted_decision",
             title="Read policy",
             body=f"{verb} [instructions](#read-policy).",
             evidence_ids=evidence_ids,
@@ -1349,6 +1448,7 @@ def test_conflict_report_follows_a_filed_rule_and_a_shifted_root_rule(tmp_path):
     evidence_ids = (packet.evidence[0].evidence_id,)
     document = lesson_document(
         LessonProposal(
+            basis="adopted_decision",
             title="Read policy",
             body="Allow unprotected reads.",
             evidence_ids=evidence_ids,
@@ -1453,10 +1553,22 @@ def test_display_title_formatting_does_not_prevent_duplicate(tmp_path, heading, 
     assert proposal.actual_paths == (str(topic),)
 
 
+def test_disabled_memory_does_not_start_a_learning_attempt(tmp_path):
+    from tests.integration.cli.repeat_force_run_support import filesystem_snapshot
+
+    config, parent, _, _, console = setup_parent(tmp_path)
+    config.settings.memory.enabled = False
+    before = filesystem_snapshot(tmp_path)
+    output = console.file.getvalue()
+
+    assert asyncio.run(learn_from_run(config, parent, console)) is None
+    assert console.file.getvalue() == output
+    assert filesystem_snapshot(tmp_path) == before
+
+
 @pytest.mark.parametrize(
     "condition,code",
     [
-        ("disabled", "learning_disabled"),
         ("no-participation", "no_participating_node"),
         ("no-evidence", "no_eligible_evidence"),
         ("changed-source", "baseline_unavailable"),
@@ -1475,9 +1587,7 @@ def test_skipped_pass_records_reason_without_invoking_extractor(
         side_effect=AssertionError("Skipped extraction invoked a provider")
     )
     monkeypatch.setattr(learning, "execute_extraction", extractor)
-    if condition == "disabled":
-        config.settings.memory.learn = False
-    elif condition == "no-participation":
+    if condition == "no-participation":
         parent = replace(
             parent,
             plan=parent.plan.model_copy(update={"default_memory_extractor": None}),

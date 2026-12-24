@@ -106,12 +106,20 @@ class RuntimePublicationRegistry:
                 self._publication_owners[path] = owner_id
             self._version += 1
 
-    def retain_invocation(self, node_id: str, path: Path) -> None:
+    def retain_invocation(
+        self,
+        node_id: str,
+        path: Path,
+        original: tuple[Path, ContentSignature] | None = None,
+    ) -> None:
         """Only successful invocations can contribute, never seeds or recovery copies."""
         with self._lock:
             signature = self._published_signatures.get(path)
             if signature and signature[0]:
-                self._invocation_outputs.setdefault(node_id, {})[path] = signature
+                outputs = self._invocation_outputs.setdefault(node_id, {})
+                outputs[path] = signature
+                if original is not None:
+                    outputs[original[0]] = original[1]
 
     def take_invocations(self, node_id: str) -> dict[Path, ContentSignature]:
         with self._lock:

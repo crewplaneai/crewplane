@@ -8,7 +8,7 @@ from io import BytesIO
 from pathlib import Path
 
 from crewplane.architecture.safe_file_reads import read_contained_bytes
-from crewplane.artifacts.naming import preflight_plan_relative_path
+from crewplane.artifacts.naming import build_run_key_name, preflight_plan_relative_path
 from crewplane.core.memory.policy import within_compilation_deadline
 from crewplane.core.memory.selection import MemorySelection
 from crewplane.core.preflight.models import (
@@ -23,6 +23,8 @@ from crewplane.core.preflight.serialization import (
 from crewplane.version import SCHEMA_VERSION
 
 MEMORY_PARENT_ARTIFACT_MAX_BYTES = 16 * 1024 * 1024
+RECALL_WORKFLOW_NAME = "Project Memory Recall"
+RECALL_RUN_PREFIX = build_run_key_name(RECALL_WORKFLOW_NAME, "")
 
 
 class MemoryExecutionPlanSizeError(ValueError):
@@ -98,6 +100,7 @@ def memory_selection_receipt(plan: PreflightExecutionPlan) -> dict[str, object]:
     return {
         "schema_version": SCHEMA_VERSION,
         "workflow_signature": plan.workflow_signature,
+        "memory_recall_completed": plan.memory_recall_completed,
         "selections": [
             selection.model_dump(mode="json")
             for selection in frozen_memory_selections(plan)
@@ -113,7 +116,12 @@ def validate_memory_selection_receipt(
     receipt = json.loads(
         read_contained_bytes(run_dir, "preflight/memory-selection.json")
     )
-    if receipt != memory_selection_receipt(plan):
+    if (
+        type(receipt) is not dict
+        or type(receipt.get("memory_recall_completed")) is not bool
+        or pretty_sorted_json_bytes(receipt)
+        != pretty_sorted_json_bytes(memory_selection_receipt(plan))
+    ):
         raise ValueError(
             "Memory selection receipt disagrees with its frozen execution plan."
         )
@@ -127,10 +135,15 @@ def validate_historical_memory_selection(
         return
     historical = read_memory_execution_plan(run_dir)
     validate_memory_selection_receipt(historical, run_dir)
-    if historical.workflow_signature != plan.workflow_signature or [
-        selection.semantic_payload()
-        for selection in frozen_memory_selections(historical)
-    ] != [selection.semantic_payload() for selection in selections]:
+    if (
+        historical.memory_recall_completed != plan.memory_recall_completed
+        or historical.workflow_signature != plan.workflow_signature
+        or [
+            selection.semantic_payload()
+            for selection in frozen_memory_selections(historical)
+        ]
+        != [selection.semantic_payload() for selection in selections]
+    ):
         raise ValueError(
             "Historical memory selections do not match the current execution identity."
         )

@@ -89,7 +89,17 @@ def test_extraction_plan_size_limit_applies_only_to_memory_runs(
 
 @pytest.mark.parametrize(
     "damage",
-    ["missing", "signature", "selection", "extra", "symlink", "plan", "oversized_plan"],
+    [
+        "missing",
+        "signature",
+        "completion",
+        "invalid-type",
+        "selection",
+        "extra",
+        "symlink",
+        "plan",
+        "oversized_plan",
+    ],
 )
 def test_receipt_and_historical_plan_disagreement_is_explicit(
     tmp_path: Path, damage: str
@@ -130,6 +140,10 @@ def test_receipt_and_historical_plan_disagreement_is_explicit(
     else:
         if damage == "signature":
             payload["workflow_signature"] = "different"
+        elif damage == "completion":
+            payload["memory_recall_completed"] = False
+        elif damage == "invalid-type":
+            payload["memory_recall_completed"] = 1
         elif damage == "selection":
             payload["selections"] = []
         else:

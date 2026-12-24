@@ -16,6 +16,10 @@ _MAX_READ_CHUNK_BYTES = 1024 * 1024
 type FileSignature = tuple[int, int, int, int, int, int]
 
 
+class FileReadLimitExceeded(ValueError):
+    """A protected file exceeds the configured byte limit."""
+
+
 def open_regular_file(path: Path) -> AbstractContextManager[int]:
     """Return a context manager that owns and closes a protected read descriptor."""
     return safe_file_operations.safe_file_operations().open_regular_file(path)
@@ -97,7 +101,9 @@ def read_contained_bytes(
             initial.st_size if max_bytes is None else min(max_bytes, initial.st_size)
         )
         if initial.st_size > limit:
-            raise ValueError(f"File exceeds the {limit}-byte read limit: {path}")
+            raise FileReadLimitExceeded(
+                f"File exceeds the {limit}-byte read limit: {path}"
+            )
         payload = _read_bounded_payload(descriptor, limit, deadline, path)
         expected = stable_file_signature(initial)
         if len(payload) != initial.st_size or _source_changed(

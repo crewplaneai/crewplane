@@ -520,8 +520,8 @@ plugin distributions before the core distribution.
 
 ## Project memory validation
 
-A standard installation initializes Markdown and retrieves it offline using
-lexical recall.
+A standard installation initializes Markdown and searches it offline. Workflow
+recall can call the configured memory provider.
 `crewplane memory init --yes` optionally provisions the verified numerical
 runtime outside the checkout for maintainer evaluation. Deterministic tests use
 the dev extra and fixture bundles. For numerical development only, run

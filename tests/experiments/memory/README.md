@@ -2,7 +2,7 @@
 
 ## Markdown release decision
 
-Production recall uses lexical retrieval, which met the eight-query checkout workload gates. The comparison harness exercises bounded hybrid reranking with verified numerical assets. Reranking missed the precision, corrected-version and warm-latency gates. The performance measurements used WSL2, an Intel Core i9-13900KF, Python 3.14.3 and the pinned CPU models. Earlier focused platform cases passed on arm64 macOS and on an arm64 LinuxKit guest with its own Linux kernel.
+Workflow recall uses the packaged selector. Local search uses lexical retrieval, which met the eight-query checkout workload gates. The comparison harness exercises bounded hybrid reranking with verified numerical assets. Reranking missed the precision, corrected-version and warm-latency gates. The performance measurements used WSL2, an Intel Core i9-13900KF, Python 3.14.3 and the pinned CPU models. Earlier focused platform cases passed on arm64 macOS and on an arm64 LinuxKit guest with its own Linux kernel.
 
 Seven current sections supply seven relevant fact–query pairs across eight prompts. The cold corpus contains an outdated v2 batch size and an XML importer procedure. The changed-file phase updates the v2 value from 18 to 12 and removes the importer from the indexed Markdown. A v1-only procedure recommends a conflicting batch size and remains indexed as a distractor. The grader checks the exact delivered assertions, exclusions and qualifications in the changed and warm phases. Two current prompts require abstention. Other prompts exercise identifiers, paths, paraphrases, multiple facts and checkout scope. Learning was disabled. Each condition had a budget of five complete lessons and 8,000 characters. The baseline runs the preserved record-overlap scorer from `876347bedceb` on the same cold and changed facts, qualifications and queries as Markdown retrieval. Warm reuse uses the changed-phase input. [Workload and gates](markdown-comparison.json)
 
@@ -53,25 +53,32 @@ Lexical, hybrid and bounded reranking matched the overlap reference on both pair
 
 ### Extraction and publication
 
-The [19 extraction cases](extraction-workload.json) supply ordered agent
-reports, normalized test observations and execution context. They cover
-additions, equivalent rules, disputes, adopted and rejected changes,
-conditional approvals and explicit abstention. Two cases vary orchestration
-settings around the same prerequisite fix. Both require the same scope and
-correction. A contrary final review or a missing recheck must lead to an
-empty lesson list for that fix.
+The [workload](extraction-workload.json) exercises 29 extraction cases and four
+batched recall cases. The runner uses the packaged prompts and production input
+projection. Extraction receives complete ordered answers with their IDs and
+current lessons. Captured checks stay local. Cases include late approvals,
+combined answers above 64 KiB, incidental implementation details, non-code
+decisions, review qualifications and contradictory evidence.
 
-The runner sends the shipped prompt and records each response. Its
-`structural_pass` field covers schema validation, comparison decisions,
-supplied sections, required citations and exact approval quotes. Cases
-requiring zero lessons reject even proposals marked unsupported. An
-equivalent rule may also be omitted.
+`structural_pass` checks comparison, basis, supplied sections, answer citations,
+named checks and approval quotations. Expected abstention rejects even
+unsupported proposals. For matching responses the runner checks publication
+in an isolated project, including Markdown bytes, reports and local search.
+Recall compares exact ordered selections by task, including empty selections.
+The four cases use the file objects and shared and role-specific instructions
+from the December 21 two-file refactor. Each relevant lesson appears alone
+with distractors, both appear together, and one case has only distractors.
+The tasks contain no extra hints about which lessons apply.
 
-For responses that pass these checks, the runner publishes into an isolated
-temporary project. A real baseline save establishes replacement permission.
-The runner checks confirmed saves, exact Markdown bytes, parsed bullet count,
-report, receipt and lexical recall. Deterministic responses exercise all
-19 cases in CI.
+The following results used the earlier prompts and two recall cases with
+explicit task hints. They do not measure the revised workload.
+On 2026-12-22, two Codex trials per case with `gpt-6.2-sol` on WSL2 produced
+56 valid responses without tool calls. All four recall trials and 50 of
+52 extraction trials passed the workload checks. One saved invoice lesson
+preserved the account preference and PDF fallback but missed local lexical
+retrieval. One response flagged a conflict over an unapproved batch limit
+when the case required abstention. The proposed change was unsaved. These
+trials do not establish a quality improvement.
 
 Review the response and `saved_markdown` against each case's
 `semantic_expectation`. Check scope, exceptions, the direction of limits,

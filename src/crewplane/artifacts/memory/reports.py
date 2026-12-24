@@ -15,6 +15,7 @@ from crewplane.architecture.safe_file_reads import (
 )
 from crewplane.architecture.safe_files import (
     contained_directory,
+    ensure_contained_directory,
     ensure_single_link_regular_file,
 )
 from crewplane.artifacts.atomic import (
@@ -184,7 +185,7 @@ def merge_summary(
     directory for nested paths, except when writing the default execution summary.
     """
     if stages is not None:
-        _validate_summary_directory(
+        _prepare_summary_directory(
             stages, path, writing_execution=execution is not None
         )
     with _summary_lock(path):
@@ -201,7 +202,7 @@ def merge_summary(
         return atomic_write_bytes(path, merged, ensure_parent=False)
 
 
-def _validate_summary_directory(
+def _prepare_summary_directory(
     stages: Path, path: Path, writing_execution: bool
 ) -> None:
     relative = summary_locator(stages, path)
@@ -209,6 +210,7 @@ def _validate_summary_directory(
     if parent == Path("."):
         return
     if writing_execution and relative == run_summary_relative_path().as_posix():
+        ensure_contained_directory(stages, parent.as_posix())
         return
     if contained_directory(stages, parent.as_posix()) is None:
         raise ValueError("The original summary directory is unavailable or unsafe.")

@@ -40,14 +40,16 @@ def workflow_signature(
     nodes: list[PreflightExecutionNode],
     value_fingerprints: list[dict[str, str]],
     memory_selections: list[MemorySelection] | None = None,
+    memory_recall_completed: bool = True,
 ) -> str:
     workflow = source.workflow
     semantic_workflow = semantic_workflow_payload(source.composed_workflow)
     memory_payload = (
         {
+            "memory_recall_completed": memory_recall_completed,
             "memory_selections": [
                 selection.semantic_payload() for selection in memory_selections
-            ]
+            ],
         }
         if memory_selections
         else {}

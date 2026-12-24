@@ -30,6 +30,7 @@ def test_single_provider_result_uses_output_heading(tmp_path: Path) -> None:
     stage_dir = tmp_path / "stage"
     stage_dir.mkdir()
     report = "## Output\n\nRésumé of single provider output\n\n---\n\n## beta (executor)\n\nExample."
+    report += "\n" + "β" * 5000 + "\nFinal qualification."
     (stage_dir / "alpha_executor_0_round1.md").write_bytes(report.encode())
     result_file = tmp_path / "result.md"
     writer = build_writer(result_file, tmp_path / "findings.md")

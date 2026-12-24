@@ -200,11 +200,11 @@ settings:
   # Confirmed lessons are active for the next plan. See the run summary for manual actions.
   # A workflow or provider node can opt out with memory: false.
   # memory:
-  #   learn: true  # false enables recall only
-  #   extractor: codex  # optional override for the first participating executor
+  #   enabled: true  # false disables recall and learning for every workflow
+  #   extractor: codex  # optional provider for both recall and learning
   #   max_records: 5
   #   max_chars: 8000  # complete rendered characters, including framing
-  #   extraction_timeout_seconds: 120  # cleanup can take longer
+  #   extraction_timeout_seconds: 120  # per memory workflow, cleanup can take longer
   # Total generated nodes across all foreach groups, including their item inputs.
   max_expanded_nodes: 10000
   # Foreach requires an explicit finite cap on running nodes. Choose for your host.

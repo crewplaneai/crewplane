@@ -3,11 +3,13 @@
 from __future__ import annotations
 
 import codecs
+import json
 from collections import ChainMap
 from collections.abc import Callable, Iterator
 from functools import lru_cache
 from typing import TYPE_CHECKING, Literal
 
+from crewplane.architecture.contracts import JsonValue
 from crewplane.core.config import MemorySettings
 from crewplane.core.memory.policy import MAX_QUERY_CHARS, within_compilation_deadline
 from crewplane.core.memory.query import (
@@ -23,6 +25,7 @@ from crewplane.core.memory.query import (
 from crewplane.core.memory.retrieval import RoleRetrieval
 from crewplane.core.memory.selection import MemorySelection
 from crewplane.core.prompt_segments import PromptSegmentRole
+from crewplane.core.sensitive_names import is_sensitive_name
 from crewplane.core.workflow.keywords import ProviderRole
 from crewplane.core.workflow.models import WorkflowNode
 
@@ -43,6 +46,8 @@ from .source import PreflightWorkflowSource
 if TYPE_CHECKING:
     from crewplane.core.memory.query import MemoryQuery
 
+_ITEM_UNAVAILABLE = "runtime collection item is unavailable during compilation"
+
 type FileText = tuple[
     str,  # Retained decoded prefix.
     int,  # Original decoded character count.
@@ -61,6 +66,8 @@ def default_learning_executor(
     def declarations() -> Iterator[WorkflowNode]:
         for node in source.workflow.nodes:
             if template := source.foreach_templates.get(node.id):
+                if node.items == []:
+                    continue
                 yield from (child.payload for child in template.nodes)
             else:
                 yield node
@@ -79,6 +86,7 @@ def default_learning_executor(
 
 
 def capture_memory_roles(
+    source: PreflightWorkflowSource,
     nodes: list[WorkflowNode],
     render_plans: list[RenderPlan],
     policy: MemorySettings,
@@ -107,34 +115,63 @@ def capture_memory_roles(
     def file_text(content_ref: str) -> FileText:
         return bounded_captured_text(payloads[content_ref], deadline)
 
+    literal_items = {
+        item.payload.id: group.items
+        for group in source.workflow.nodes
+        if isinstance(group.items, list) and group.id in source.foreach_templates
+        for item in source.foreach_templates[group.id].nodes
+    }
     roles: list[RoleRetrieval] = []
     for render in within_compilation_deadline(render_plans, deadline):
         node = enabled.get(render.node_id or "")
         if node is None:
             continue
         scheduled = {provider.role for provider in node.providers}
-        for stream in render.streams:
-            if stream.target_role not in scheduled:
-                continue
-            query = (
-                build_query(())
-                if corpus.status == "unavailable"
-                else _query_for_stream(
-                    node, render, stream, options, state, file_text, occurrence_ids
+        items = literal_items.get(node.id)
+        for index in range(len(items) if items is not None else 1):
+            for stream in render.streams:
+                if stream.target_role not in scheduled:
+                    continue
+                if corpus.status == "available":
+                    query, task_inputs = _capture_role_inputs(
+                        node,
+                        render,
+                        stream,
+                        options,
+                        state,
+                        file_text,
+                        occurrence_ids,
+                        source.workflow.description,
+                        items[index] if items is not None else None,
+                    )
+                else:
+                    query, task_inputs = build_query(()), ()
+                roles.append(
+                    RoleRetrieval(
+                        task_inputs=task_inputs,
+                        corpus=corpus,
+                        node_id=node.id,
+                        role=stream.target_role.value,
+                        item_index=index if items is not None else None,
+                        query=query,
+                        max_records=policy.max_records,
+                        max_chars=policy.max_chars,
+                        append_after_fragment_count=len(stream.fragments),
+                    )
                 )
-            )
-            roles.append(
-                RoleRetrieval(
-                    corpus=corpus,
-                    node_id=node.id,
-                    role=stream.target_role.value,
-                    query=query,
-                    max_records=policy.max_records,
-                    max_chars=policy.max_chars,
-                    append_after_fragment_count=len(stream.fragments),
-                )
-            )
     return tuple(roles)
+
+
+def _public_item(value: JsonValue) -> JsonValue:
+    if isinstance(value, dict):
+        return {
+            key: _public_item(child)
+            for key, child in value.items()
+            if not is_sensitive_name(key)
+        }
+    if isinstance(value, list):
+        return [_public_item(child) for child in value]
+    return value
 
 
 def _reviewer_inheritance(
@@ -159,7 +196,7 @@ def _reviewer_inheritance(
     return None
 
 
-def _query_for_stream(
+def _capture_role_inputs(
     node: WorkflowNode,
     render: RenderPlan,
     stream: RenderStream,
@@ -167,7 +204,9 @@ def _query_for_stream(
     state: CompileState,
     file_text: FileTextReader,
     occurrence_ids: dict[tuple[str, ProviderRole, int], str],
-) -> MemoryQuery:
+    description: str,
+    literal_item: JsonValue,
+) -> tuple[MemoryQuery, tuple[QueryContribution, ...]]:
     inputs = _query_inputs(node, stream, options, state, file_text, occurrence_ids)
     if (
         stream.target_role == ProviderRole.REVIEWER
@@ -193,12 +232,35 @@ def _query_for_stream(
             )
         else:
             contributions.append(item)
-    contributions.append(
-        QueryContribution(kind="identifier", source="node", text=node.id)
+    if literal_item is not None:
+        contributions.append(
+            QueryContribution(
+                kind="input",
+                source="item",
+                text=json.dumps(
+                    _public_item(literal_item),
+                    ensure_ascii=False,
+                    sort_keys=True,
+                    separators=(",", ":"),
+                ),
+            )
+        )
+        exclusions = [
+            exclusion
+            for exclusion in exclusions
+            if exclusion.reason != _ITEM_UNAVAILABLE
+        ]
+    if description:
+        contributions.append(
+            QueryContribution(kind="literal", source="workflow", text=description)
+        )
+    # Search uses bounded prefixes. The selector needs intact task and item values.
+    task_inputs = tuple(contributions)
+    node_id = QueryContribution(kind="identifier", source="node", text=node.id)
+    query = build_query(
+        (*task_inputs, node_id), tuple(exclusions), deadline=options.memory_deadline
     )
-    return build_query(
-        tuple(contributions), tuple(exclusions), deadline=options.memory_deadline
-    )
+    return query, task_inputs
 
 
 def append_memory_context(
@@ -323,7 +385,7 @@ def _captured_contribution(
         if input_id in options.item_input_ids:
             return QueryExclusion(
                 source=identity,
-                reason="runtime collection item is unavailable during compilation",
+                reason=_ITEM_UNAVAILABLE,
             )
         input_identity = f"{input_id}:input:0"
         if (

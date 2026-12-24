@@ -11,17 +11,23 @@ from .naming import node_state_relative_path
 
 
 def read_verified_node_artifact(
-    stages_dir: Path,
+    state_source: Path | NodeState,
     results_dir: Path,
     request: NodeArtifactRequest,
     kind: str,
     max_bytes: int | None = None,
-    state_max_bytes: int | None = None,
 ) -> VerifiedNodeArtifact:
-    """Read a compiled result after verifying its persisted descriptor."""
-
+    """Use the caller's verified state revision or load one from the stages directory."""
     expected_relative = _expected_relative_path(request, kind)
-    state = _load_successful_node_state(stages_dir, request.node_id, state_max_bytes)
+    state = (
+        state_source
+        if isinstance(state_source, NodeState)
+        else _load_node_state(state_source, request.node_id)
+    )
+    if state.node_id != request.node_id:
+        raise ValueError(
+            f"Node '{request.node_id}' does not have successful artifact state."
+        )
     descriptor = _descriptor_for_artifact(state, kind, expected_relative)
     if descriptor is None:
         raise ValueError(
@@ -67,28 +73,14 @@ def _expected_relative_path(
             raise ValueError(f"Unsupported node artifact kind '{kind}'.")
 
 
-def _load_successful_node_state(
-    stages_dir: Path, node_id: str, max_bytes: int | None = None
-) -> NodeState:
-    state_path = contained_regular_file(
-        stages_dir,
-        node_state_relative_path(node_id).as_posix(),
-    )
-    if state_path is None:
-        raise ValueError(f"Node '{node_id}' has no valid successful state descriptor.")
+def _load_node_state(stages_dir: Path, node_id: str) -> NodeState:
+    relative = node_state_relative_path(node_id).as_posix()
     try:
-        state = NodeState.model_validate_json(
-            read_contained_bytes(
-                stages_dir, node_state_relative_path(node_id).as_posix(), max_bytes
-            )
-        )
+        return NodeState.model_validate_json(read_contained_bytes(stages_dir, relative))
     except (OSError, ValueError) as exc:
         raise ValueError(
             f"Node '{node_id}' has no valid successful state descriptor."
         ) from exc
-    if state.status != "succeeded" or state.node_id != node_id:
-        raise ValueError(f"Node '{node_id}' does not have successful artifact state.")
-    return state
 
 
 def _descriptor_for_artifact(

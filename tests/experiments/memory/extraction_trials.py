@@ -5,6 +5,7 @@ import asyncio
 import hashlib
 import io
 import json
+import re
 from importlib.resources import files
 from pathlib import Path
 from tempfile import TemporaryDirectory
@@ -30,6 +31,7 @@ from crewplane.core.memory.packets import PacketContents
 from crewplane.core.memory.project import MEMORY_ROOT
 from crewplane.core.memory.proposal_batch_classifier import classify_candidates
 from crewplane.core.memory.query import QueryContribution, build_query
+from crewplane.core.memory.recall import recall_request
 from crewplane.core.memory.retrieval import RoleRetrieval, select_lexical_sections
 from crewplane.core.memory.sections import PreparedMemory, section_markdown
 from crewplane.version import SCHEMA_VERSION
@@ -54,7 +56,8 @@ def _receipt(record, number):
     )
     if record.get("padding"):
         text += "\n" + ("Additional report detail. " * 200)[: record["padding"]]
-    item = evidence_receipt(text[:4096])
+    text = ("Earlier analysis. " * 2200)[: record.get("prefix_chars", 0)] + text
+    item = evidence_receipt(text)
     role = record.get("role")
     task_id = f"agent_{role}_0" if role else None
     source = "logs/events.ndjson" if check else f"node/{key}.md"
@@ -71,9 +74,7 @@ def _receipt(record, number):
             "quote_spans": None if kind == "agent_output" else (),
             "source_locator": f".crewplane/execution-stages/run/{source}",
             "source_sha256": hashlib.sha256(text.encode()).hexdigest(),
-            "qualifications": ("Excerpt truncated after 4096 characters.",)
-            if len(text) > 4096
-            else (),
+            "qualifications": (),
         }
     )
 
@@ -114,6 +115,11 @@ def _matches_expectation(case, lessons, proposals):
     comparison = lessons[0].comparison
     return (
         comparison.decision == expected
+        and lessons[0].basis == case.get("basis", "adopted_decision")
+        and all(
+            check in [item.model_dump() for item in lessons[0].required_checks]
+            for check in case.get("checks", [])
+        )
         and proposals[0].disposition
         == {
             "compatible": "pending",
@@ -272,33 +278,103 @@ def _recalled(case, sections, body):
     return any(s.markdown == memory_bullet(body) for s in selection.selected)
 
 
+def recall_trial(case):
+    sections = section_markdown(
+        "MEMORY.md",
+        ("\n".join("- " + text for text in case["lessons"]) + "\n").encode(),
+    )
+    corpus = PreparedMemory("a" * 64, sections)
+    instructions = json.loads(
+        (HERE.parents[1] / "fixtures/memory/refactor-tasks.json").read_bytes()
+    )
+    roles = []
+    for index, item in enumerate(case["tasks"]):
+        for role in ("executor", "reviewer"):
+            inputs = (
+                *(
+                    QueryContribution(kind="literal", source="task", text=text)
+                    for text in instructions["shared"] + instructions[role]
+                ),
+                QueryContribution(
+                    kind="input",
+                    source="item",
+                    text=json.dumps(item, separators=(",", ":")),
+                ),
+                QueryContribution(
+                    kind="literal", source="workflow", text=instructions["description"]
+                ),
+            )
+            roles.append(
+                RoleRetrieval(
+                    corpus,
+                    instructions["node_id"],
+                    role,
+                    build_query(inputs),
+                    item_index=index,
+                    task_inputs=inputs,
+                )
+            )
+
+    def rank(view, queries):
+        lexical = LexicalCorpus(view.sections)
+        return view, {key: lexical.rank(query) for key, query in queries.items()}
+
+    return recall_request(tuple(roles), rank)
+
+
+def grade_recall(case, request, response):
+    try:
+        selections = request.resolve(response)
+    except ValueError:
+        return dict(valid=False, structural_pass=False)
+    expected = [
+        tuple(request.roles[0].corpus.sections[i] for i in ids)
+        for ids in case["expected_sections"]
+        for _ in range(2)
+    ]
+    return dict(
+        valid=True, structural_pass=[s.selected for s in selections] == expected
+    )
+
+
+def trial_prompt(purpose, variables):
+    template = (
+        files("crewplane")
+        .joinpath(f"resources/workflows/memory-{purpose}.task.md")
+        .read_text(encoding="utf-8")
+    )
+    body = template.split("<!-- crewplane:executor -->", 1)[1].split(
+        "<!-- /crewplane:executor -->", 1
+    )[0]
+    body = body.replace("__SCHEMA_VERSION__", SCHEMA_VERSION)
+    return re.sub(r"\{\{var:(\w+)\}\}", lambda match: variables[match[1]], body)
+
+
 def run(output):
     policy = json.loads((HERE / "markdown-trials.json").read_text())
     cases = json.loads((HERE / "extraction-workload.json").read_text())
-    template = (
-        files("crewplane")
-        .joinpath("resources/workflows/memory-extraction.task.md")
-        .read_text()
-        .split("## extract\n", 1)[1]
-        .replace("__SCHEMA_VERSION__", SCHEMA_VERSION)
-    )
     records = []
     for repeat in range(policy["repetitions"]):
         for case in cases:
-            context, supplied, packet = trial_input(case)
-            answer = call(
-                template.replace("{{var:memory_context}}", context).replace(
-                    "{{var:memory_evidence}}", packet.model_dump_json(indent=2)
-                ),
-                policy,
-            )
+            if "tasks" in case:
+                request = recall_trial(case)
+                answer = call(trial_prompt("recall", request.variables()), policy)
+                grade = grade_recall(case, request, answer["response"])
+            else:
+                context, supplied, packet = trial_input(case)
+                variables = {
+                    "memory_context": context,
+                    "memory_evidence": packet.answer_input(),
+                }
+                answer = call(trial_prompt("extraction", variables), policy)
+                grade = grade_answer(case, answer["response"], supplied, packet)
             row = {
                 "case": case["id"],
                 "repeat": repeat,
                 "semantic_expectation": case["semantic_expectation"],
                 **answer,
             }
-            row.update(grade_answer(case, answer["response"], supplied, packet))
+            row.update(grade)
             records.append(row)
             output.write_text(json.dumps(records, indent=2) + "\n")
 

@@ -59,7 +59,7 @@ def _advice_references(
         if item.kind != "agent_output":
             continue
         env: dict[str, object] = {}
-        parse_markdown(f"{item.quote_reference_definitions}\n\n{item.excerpt}", env)
+        parse_markdown(item.excerpt, env)
         relative_target = (
             target.as_posix().rpartition(MEMORY_ROOT + "/")[2] or target.name
         )

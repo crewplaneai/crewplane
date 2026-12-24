@@ -4,15 +4,19 @@ import json
 import re
 import shlex
 from collections.abc import Iterator
+from dataclasses import dataclass
 from io import BytesIO
 from typing import BinaryIO
 
 from crewplane.architecture.contracts import CommandResult, JsonObject
 from crewplane.architecture.contracts.checks import (
+    MAX_CHECK_BYTES,
     MAX_CHECKS,
     MAX_TARGETS,
     CheckCapture,
     CheckObservation,
+    normalized_selector,
+    target_digest,
 )
 
 STREAM_LIMIT = 8 * 1024 * 1024
@@ -49,7 +53,7 @@ _WRAPPER = re.compile(
 )
 _PYTHON = re.compile(r"python(?:3(?:\.\d+)?)?")
 _TARGET = re.compile(
-    r"(?:\./)?(?:[\w.-]+/)*(test_\w+)\.py(?:::[A-Za-z_]\w*)*", re.ASCII
+    r"(?:\./)?(?:[\w.-]+/)*(test_\w+|\w+_test)\.py(?:::[A-Za-z_]\w*)*", re.ASCII
 )
 _SUMMARY = re.compile(r"(?P<counts>.+) in [0-9]+(?:\.[0-9]+)?s(?: \([\d:]+\))?")
 _COUNT = re.compile(r"(\d{1,9}) (passed|failed|skipped|errors?|warnings?|deselected)")
@@ -96,13 +100,22 @@ def _capture(stream: BinaryIO) -> CheckCapture | None:
     pending: set[str] = set()
     for ordinal, line in enumerate(_lines(stream), 1):
         try:
-            check = _process_event(line, ordinal, pending)
+            event = _process_event(line, ordinal, pending)
         except (ValueError, RecursionError):
             incomplete = True
             continue
-        if check is not None:
-            evicted = _retain_observation(observations, check)
-            incomplete = incomplete or evicted
+        if event is not None:
+            observations.append(event)
+            if len(observations) > MAX_CHECKS:
+                _evict_observation(observations)
+                incomplete = True
+    # Reserve space for the capture envelope, separators and accepted attempt numbers.
+    while (
+        sum(len(item.model_dump_json()) for item in observations)
+        > MAX_CHECK_BYTES - 128
+    ):
+        _evict_observation(observations)
+        incomplete = True
     incomplete = incomplete or bool(pending)
     if not observations and not incomplete:
         return None
@@ -139,41 +152,42 @@ def _process_event(
         pending.add(event_id)
         return None
 
-    check = _observation(item, ordinal, arguments)
+    observation = _observation(item, ordinal, arguments)
     if isinstance(event_id, str):
         pending.discard(event_id)
-    return check
+    return observation
 
 
-def _retain_observation(
-    observations: list[CheckObservation], check: CheckObservation
-) -> bool:
-    """Append a check and report whether an older observation was evicted."""
-    evicted = len(observations) == MAX_CHECKS
-    if evicted:
-        # Keep the earliest failure and most recent rechecks.
-        observations.pop(1 if observations[0].result == "failed" else 0)
-    observations.append(check)
-    return evicted
+def _evict_observation(observations: list[CheckObservation]) -> None:
+    """Retain the first failure and the most recent rechecks for reporting."""
+    observations.pop(1 if observations[0].result == "failed" else 0)
+
+
+@dataclass(frozen=True)
+class _TestArguments:
+    selectors: list[str]
+    filtered: bool
 
 
 def _observation(
-    item: JsonObject, ordinal: int, arguments: tuple[list[str], bool]
+    item: JsonObject, ordinal: int, arguments: _TestArguments
 ) -> CheckObservation:
     code, counts = _validate_completion(item)
-    candidates, filtered = arguments
-    targets, limited = _select_targets(
-        candidates, filtered or bool(counts.get("deselected"))
-    )
+    filtered = arguments.filtered or bool(counts.get("deselected"))
+    skipped = counts.get("skipped", 0)
     passed = counts.get("passed", 0)
+    names, selector = (
+        _check_targets(arguments.selectors) if not filtered else ((), None)
+    )
     return CheckObservation(
-        targets=targets,
+        targets=names,
+        target_sha256=target_digest(selector) if selector else None,
         ordinal=ordinal,
-        incomplete=limited,
+        incomplete=selector is None or bool(skipped),
         result="failed" if code else "passed" if passed else "skipped",
         passed=passed,
         failed=counts.get("failed", 0),
-        skipped=counts.get("skipped", 0),
+        skipped=skipped,
         errors=counts.get("error", 0),
     )
 
@@ -193,32 +207,22 @@ def _validate_completion(item: JsonObject) -> tuple[int, dict[str, int]]:
     return code, counts
 
 
-def _select_targets(
-    candidates: list[str], filtered: bool
-) -> tuple[tuple[str, ...], bool]:
-    if filtered:
-        return (), True
-    targets: list[str] = []
-    limited = False
-    for argument in candidates:
-        name = _target_name(argument)
-        if name is None:
-            return (), True
-        if len(targets) == MAX_TARGETS:
-            limited = True
-        elif name not in targets:
-            targets.append(name)
-    return tuple(targets), limited
-
-
-def _target_name(argument: str) -> str | None:
-    match = _TARGET.fullmatch(argument)
-    if not match:
-        return None
-    name = argument.rsplit("::", 1)[-1] if "::" in argument else match[1]
-    if len(name) > _MAX_TARGET_NAME_LENGTH or not name.startswith("test_"):
-        return None
-    return name
+def _check_targets(selectors: list[str]) -> tuple[tuple[str, ...], str | None]:
+    """Only a single unfiltered, relative test selector can establish identity."""
+    names: dict[str, None] = {}
+    for raw in selectors:
+        path = normalized_selector(raw)
+        match = _TARGET.fullmatch(path)
+        if not match or ".." in path.split("/"):
+            return (), None
+        name = path.rsplit("::", 1)[-1] if "::" in path else match[1]
+        if not name.startswith("test_") or len(name) > _MAX_TARGET_NAME_LENGTH:
+            return (), None
+        if len(selectors) == 1 and "::" in path:
+            return (name,), path
+        if len(names) < MAX_TARGETS:
+            names[name] = None
+    return tuple(names), None
 
 
 def _runner_arguments(args: list[str]) -> list[str] | None:
@@ -261,7 +265,7 @@ def _contains_test_command(script: str) -> bool:
     return _runner_arguments(args) is not None
 
 
-def _test_arguments(command: str) -> tuple[list[str], bool] | None:
+def _test_arguments(command: str) -> _TestArguments | None:
     if "pytest" not in command and "run_tests.py" not in command:
         return None
     script = _test_script(command)
@@ -297,12 +301,16 @@ def _test_script(command: str) -> str | None:
     return script
 
 
-def _parse_test_options(args: list[str]) -> tuple[list[str], bool]:
+def _parse_test_options(args: list[str]) -> _TestArguments:
     targets = []
     filtered = False
     values = iter(args)
     for token in values:
-        if token in ("-k", "-m"):
+        if option := re.fullmatch(r"-[qvxs]*k(.*)", token):
+            filtered = True
+            if not option[1]:
+                next(values, None)
+        elif token == "-m":
             filtered = True
             next(values, None)
         elif token in _VALUE_OPTIONS:
@@ -314,7 +322,7 @@ def _parse_test_options(args: list[str]) -> tuple[list[str], bool]:
             raise ValueError("Unsupported test command option")
         else:
             targets.append(token)
-    return targets, filtered
+    return _TestArguments(targets, filtered)
 
 
 def _counts(output: str) -> dict[str, int]:

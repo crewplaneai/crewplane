@@ -1,4 +1,4 @@
-"""Private, non-executable compilation capture crossing numerical preflight."""
+"""Structural preflight capture and frozen role validation before finalization."""
 
 from dataclasses import dataclass
 
@@ -8,7 +8,7 @@ from crewplane.core.memory.retrieval import RoleRetrieval
 from crewplane.core.memory.selection import MemorySelection
 
 from .compile_state import CompileState, PreflightCompileOptions
-from .compiled_records import RenderPlan
+from .compiled_records import DependencyEdge, PreflightExecutionNode, RenderPlan
 from .runtime_config import RuntimeConfigSnapshot
 from .source import PreflightWorkflowSource
 
@@ -24,11 +24,18 @@ class CapturedCompilation:
     execution_order: list[str]
     render_plans: list[RenderPlan]
     memory_roles: tuple[RoleRetrieval, ...]
+    nodes: list[PreflightExecutionNode]
+    dependency_graph: list[DependencyEdge]
+    default_memory_extractor: str | None
 
     def validate_selections(self, selections: tuple[MemorySelection, ...]) -> None:
-        expected = {(role.node_id, role.role): role for role in self.memory_roles}
+        expected = {
+            (role.node_id, role.role, role.item_index): role
+            for role in self.memory_roles
+        }
         actual = {
-            (selection.node_id, selection.role): selection for selection in selections
+            (selection.node_id, selection.role, selection.item_index): selection
+            for selection in selections
         }
         if len(actual) != len(selections) or expected.keys() != actual.keys():
             raise ValueError("Finalization requires exactly the captured memory roles.")
@@ -62,6 +69,10 @@ class CapturedCompilation:
             if (
                 selection.snapshot_id != role.corpus.snapshot_id
                 or selection.memory_status != role.corpus.status
+                or any(
+                    key not in role.corpus.by_id
+                    for key in (*selection.budget_exclusions, *selection.duplicates)
+                )
                 or any(
                     rank.section_id not in role.corpus.by_id for rank in selection.ranks
                 )
