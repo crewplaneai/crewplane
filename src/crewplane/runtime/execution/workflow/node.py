@@ -97,6 +97,7 @@ async def execute_node(
                 if node.id in runtime_context.review_checkpoints
                 else None
             ),
+            publications.take_invocations(node.id),
         )
         register_recoverable_publication(publications, node_state_path)
     if should_print_console(telemetry):

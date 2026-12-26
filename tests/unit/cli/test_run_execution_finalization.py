@@ -2,7 +2,10 @@ from __future__ import annotations
 
 import asyncio
 import io
+from collections.abc import Callable
 from pathlib import Path
+from threading import Event
+from unittest.mock import AsyncMock, Mock
 
 import pytest
 from rich.console import Console
@@ -15,8 +18,13 @@ from crewplane.architecture.contracts import (
 from crewplane.architecture.ports.runtime import RuntimeComponents
 from crewplane.artifacts.manager import OutputManager
 from crewplane.cli.run import execution as execution_module
+from crewplane.cli.run import execution_publication
+from crewplane.cli.run.completion import CompletionDisplay
 from crewplane.cli.run.context import WorkflowRunContext
-from crewplane.cli.run.observability import WorkflowWarningRecorder
+from crewplane.cli.run.observability import (
+    WorkflowCancelledByUser,
+    WorkflowWarningRecorder,
+)
 from crewplane.cli.run.terminalization import (
     TerminalizationCoordinator,
 )
@@ -30,11 +38,283 @@ from crewplane.observability import ObservabilityHub
 from crewplane.observability.events import read_event_log
 from crewplane.observability.persistent import PersistentRunLogger
 from crewplane.observability.types import RunResult
+from crewplane.runtime.agent.process.drain import (
+    ProcessDrainError,
+    ProcessDrainEvidence,
+)
+from crewplane.runtime.exception_chain import find_exception
 from crewplane.version import SCHEMA_VERSION
+from scripts.validation_policy import load_policy
 from tests.helpers.resume import (
     make_plan,
     make_run_manifest,
 )
+
+
+@pytest.mark.parametrize("defer_display", [False, True])
+@pytest.mark.parametrize(
+    "error_type", [asyncio.CancelledError, WorkflowCancelledByUser, RuntimeError]
+)
+def test_execution_failure_preserves_error_and_summary_ownership(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    defer_display: bool,
+    error_type: type[BaseException],
+) -> None:
+    plan = make_plan()
+    output = OutputManager("Workflow", base_dir=tmp_path, template_base_dir=tmp_path)
+    console = Console(file=io.StringIO(), force_terminal=False)
+    context = WorkflowRunContext(
+        config=Config(version=SCHEMA_VERSION, agents={}),
+        source=PreflightWorkflowSource.from_workflow(
+            WorkflowPlan(name=plan.workflow_name, nodes=[])
+        ),
+        console=console,
+        project_root=tmp_path,
+        state_dir=tmp_path,
+    )
+    components = RuntimeComponents(output, object(), (), False)
+    error = error_type("execution interrupted")
+    observed_execution = AsyncMock(side_effect=error)
+
+    def check_summary_thread(console: Console, logger: PersistentRunLogger) -> None:  # noqa: ARG001 - Match the summary printer's console and logger.
+        with pytest.raises(RuntimeError, match="no running event loop"):
+            asyncio.get_running_loop()
+
+    summary = Mock(side_effect=check_summary_thread)
+    monkeypatch.setattr(
+        execution_module, "execute_workflow_with_observability", observed_execution
+    )
+    monkeypatch.setattr(execution_module, "print_end_of_run_summary", summary)
+    display = CompletionDisplay() if defer_display else None
+    terminalization = TerminalizationCoordinator(output, plan.workflow_name)
+    warnings = WorkflowWarningRecorder(context.workflow, console)
+
+    with pytest.raises(error_type) as raised:
+        asyncio.run(
+            execution_module.run_and_finalize_workflow(
+                context,
+                output,
+                components,
+                plan,
+                SecretContext(),
+                AsyncMock(),
+                warnings,
+                None,
+                ".crewplane/workflows/workflow.task.md",
+                terminalization,
+                deferred_display=display,
+            )
+        )
+
+    assert raised.value is error
+    assert terminalization.summary_logger is warnings.persistent_logger
+    assert terminalization.summary_logger is not None
+    if display is None:
+        summary.assert_called_once_with(console, terminalization.summary_logger)
+    else:
+        summary.assert_not_called()
+        assert display.logger is terminalization.summary_logger
+        assert display.branch_exports == ()
+
+
+@pytest.mark.race
+@pytest.mark.parametrize("printer_fails", [False, True])
+@pytest.mark.parametrize(
+    ("error_type", "has_cause", "implicit_cleanup"),
+    [
+        (asyncio.CancelledError, False, False),
+        (asyncio.CancelledError, True, False),
+        (asyncio.CancelledError, False, True),
+        (asyncio.CancelledError, True, True),
+        (RuntimeError, False, False),
+    ],
+)
+def test_cancellation_during_failure_summary_preserves_first_cancellation(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    error_type: type[BaseException],
+    printer_fails: bool,
+    has_cause: bool,
+    implicit_cleanup: bool,
+) -> None:
+    plan = make_plan()
+    output = OutputManager("Workflow", base_dir=tmp_path, template_base_dir=tmp_path)
+    context = WorkflowRunContext(
+        Config(version=SCHEMA_VERSION, agents={}),
+        PreflightWorkflowSource.from_workflow(
+            WorkflowPlan(name=plan.workflow_name, nodes=[])
+        ),
+        Console(quiet=True),
+        tmp_path,
+        tmp_path,
+    )
+    original = error_type("execution interrupted")
+    prior_cause = RuntimeError("cleanup failed") if has_cause else None
+    if prior_cause is not None:
+        original.__cause__ = prior_cause
+    cleanup = ProcessDrainError(
+        ProcessDrainEvidence(123, None, True, False), "tree cleanup unresolved"
+    )
+    if implicit_cleanup:
+        original.__context__ = cleanup
+    printer_error = OSError("summary failed")
+    monkeypatch.setattr(
+        execution_module,
+        "execute_workflow_with_observability",
+        AsyncMock(side_effect=original),
+    )
+    timeouts = load_policy().timeouts
+
+    async def check() -> None:
+        loop = asyncio.get_running_loop()
+        started = asyncio.Event()
+        release = Event()
+        finished = Event()
+
+        def print_summary(console: Console, logger: PersistentRunLogger) -> None:
+            assert console is context.console
+            assert logger is warnings.persistent_logger
+            loop.call_soon_threadsafe(started.set)
+            assert release.wait(timeouts.scenario_seconds)
+            finished.set()
+            if printer_fails:
+                raise printer_error
+
+        monkeypatch.setattr(execution_module, "print_end_of_run_summary", print_summary)
+        warnings = WorkflowWarningRecorder(context.workflow, context.console)
+        task = asyncio.create_task(
+            execution_module.run_and_finalize_workflow(
+                context,
+                output,
+                RuntimeComponents(output, object(), (), False),
+                plan,
+                SecretContext(),
+                AsyncMock(),
+                warnings,
+                None,
+                ".crewplane/workflows/workflow.task.md",
+                TerminalizationCoordinator(output, plan.workflow_name),
+            )
+        )
+        try:
+            await asyncio.wait_for(started.wait(), timeouts.readiness_seconds)
+            task.cancel("during summary")
+            await asyncio.sleep(0)
+            assert not task.done()
+            release.set()
+            with pytest.raises(asyncio.CancelledError) as raised:
+                await asyncio.wait_for(task, timeouts.scenario_seconds)
+            assert finished.is_set()
+            if isinstance(original, asyncio.CancelledError):
+                assert raised.value is original
+            else:
+                assert raised.value.args == ("during summary",)
+            if prior_cause is not None:
+                assert raised.value.__cause__ is prior_cause
+            elif printer_fails:
+                assert raised.value.__cause__ is printer_error
+            if printer_fails:
+                assert find_exception(raised.value, OSError) is printer_error
+            if implicit_cleanup:
+                assert find_exception(raised.value, ProcessDrainError) is cleanup
+        finally:
+            release.set()
+            task.cancel()
+            await asyncio.gather(task, return_exceptions=True)
+
+    asyncio.run(check())
+
+
+@pytest.mark.parametrize("defer_display", [False, True])
+@pytest.mark.parametrize("publication_fails", [False, True])
+def test_logger_cancellation_retains_replacement_summary_logger(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    defer_display: bool,
+    publication_fails: bool,
+) -> None:
+    plan = make_plan()
+    output = OutputManager("Workflow", base_dir=tmp_path, template_base_dir=tmp_path)
+    output.write_run_manifest(
+        make_run_manifest(output.run_id, output.run_key_name, status="running")
+    )
+    console = Console(file=io.StringIO(), force_terminal=False)
+    context = WorkflowRunContext(
+        config=Config(version=SCHEMA_VERSION, agents={}),
+        source=PreflightWorkflowSource.from_workflow(
+            WorkflowPlan(name=plan.workflow_name, nodes=[])
+        ),
+        console=console,
+        project_root=tmp_path,
+        state_dir=tmp_path,
+    )
+    initial_logger = PersistentRunLogger(output)
+    replacement_logger = PersistentRunLogger(output)
+    cancellation = asyncio.CancelledError("logger allocation cancelled")
+    publication_error = OSError("cancelled outcome publication failed")
+
+    async def settle_publication(
+        operation: Callable[..., object], *args: object
+    ) -> tuple[object, asyncio.CancelledError | None]:
+        if operation is PersistentRunLogger:
+            return initial_logger, cancellation
+        return await execution_publication.settle_run_publication(operation, *args)
+
+    monkeypatch.setattr(execution_module, "settle_run_publication", settle_publication)
+    monkeypatch.setattr(
+        execution_publication,
+        "PersistentRunLogger",
+        Mock(return_value=replacement_logger),
+    )
+    if publication_fails:
+        monkeypatch.setattr(
+            execution_publication,
+            "commit_terminalization_with_retry",
+            Mock(side_effect=publication_error),
+        )
+    summary = Mock()
+    observed_execution = AsyncMock()
+    monkeypatch.setattr(execution_module, "print_end_of_run_summary", summary)
+    monkeypatch.setattr(
+        execution_module, "execute_workflow_with_observability", observed_execution
+    )
+    terminalization = TerminalizationCoordinator(output, plan.workflow_name)
+    warnings = WorkflowWarningRecorder(context.workflow, console)
+    display = CompletionDisplay() if defer_display else None
+    expected_error = publication_error if publication_fails else cancellation
+
+    with pytest.raises(type(expected_error)) as raised:
+        asyncio.run(
+            execution_module.run_and_finalize_workflow(
+                context,
+                output,
+                RuntimeComponents(output, object(), (), False),
+                plan,
+                SecretContext(),
+                AsyncMock(),
+                warnings,
+                None,
+                ".crewplane/workflows/workflow.task.md",
+                terminalization,
+                deferred_display=display,
+            )
+        )
+
+    assert raised.value is expected_error
+    assert (
+        terminalization.summary_logger
+        is warnings.persistent_logger
+        is replacement_logger
+    )
+    assert terminalization.committed is not publication_fails
+    observed_execution.assert_not_awaited()
+    if display is None:
+        summary.assert_called_once_with(console, replacement_logger)
+    else:
+        summary.assert_not_called()
+        assert display.logger is replacement_logger
+        assert display.branch_exports == ()
 
 
 class _RequiredStopFailureObserver:

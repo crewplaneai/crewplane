@@ -1,4 +1,5 @@
 import asyncio
+import json
 from dataclasses import replace
 from pathlib import Path
 from unittest.mock import AsyncMock
@@ -7,6 +8,7 @@ import pytest
 
 from crewplane.adapters.invokers.cli_invoker import get_cli_provider_capability
 from crewplane.architecture.contracts import (
+    ChildProcessEnvironment,
     CommandResult,
     InvocationContext,
     InvocationDiagnostic,
@@ -17,6 +19,9 @@ from crewplane.architecture.contracts import (
     ProviderKind,
     ProviderTokenUsage,
     UsageDecodeResult,
+)
+from crewplane.architecture.contracts.invocation_failures import (
+    InvocationFailureSummary,
 )
 from crewplane.core.config import AgentConfig
 from crewplane.core.workflow.keywords import ProviderRole
@@ -100,7 +105,9 @@ def test_failure_classifier_borrows_attempt_streams_and_errors_release_outputs(
         if scenario == "one_shot"
         else None,
     )
-    with pytest.raises(type(failure)) as caught:
+    wraps_failure = not cancelled and not selected
+    expected_error = InvocationFailureError if wraps_failure else type(failure)
+    with pytest.raises(expected_error) as caught:
         asyncio.run(
             run_invocation_loop(
                 config,
@@ -113,7 +120,11 @@ def test_failure_classifier_borrows_attempt_streams_and_errors_release_outputs(
                 plan,
             )
         )
-    assert caught.value is failure
+    if wraps_failure:
+        assert caught.value.__cause__ is failure
+        assert caught.value.returncode == 1
+    else:
+        assert caught.value is failure
     assert observed == [
         (
             [
@@ -127,6 +138,111 @@ def test_failure_classifier_borrows_attempt_streams_and_errors_release_outputs(
         )
     ]
     assert not any(path.exists() for path in (stdout, stderr, answer, tmp_path / "out"))
+
+
+def test_callback_failure_keeps_context_exhaustion_with_child_credentials(
+    tmp_path, invocation_plan
+):
+    credential = "synthetic-child-credential"
+
+    def classify(result):
+        del result
+        raise InvocationFailureError(
+            f"Adapter reported {credential}",
+            InvocationFailureSummary(
+                kind="provider_session_context_exhausted",
+                phase="provider_session",
+                source="none",
+                message=f"Session exhausted with {credential}",
+                advice="Start a fresh session.",
+                condensed=False,
+            ),
+            None,
+        )
+
+    with pytest.raises(InvocationFailureError) as caught:
+        asyncio.run(
+            run_invocation_loop(
+                AgentConfig(cli_cmd=["provider"], max_retries=0),
+                "prompt",
+                tmp_path / "out",
+                None,
+                tmp_path,
+                None,
+                AsyncMock(return_value=CommandResult(42, "", "")),
+                replace(invocation_plan, failure_classifier=classify),
+                ChildProcessEnvironment(set={"OPENAI_API_KEY": credential}, unset=()),
+            )
+        )
+
+    failure = caught.value
+    assert (failure.kind, failure.phase, failure.returncode) == (
+        "provider_session_context_exhausted",
+        "provider_session",
+        42,
+    )
+    assert "Provider diagnostic unavailable." in str(failure)
+    assert credential not in str(failure)
+    assert credential not in failure.summary.message
+
+
+def test_only_accepted_attempt_reports_checks_and_both_streams_are_released(
+    tmp_path, invocation_plan
+):
+    from crewplane.architecture.contracts.checks import CheckCapture, CheckObservation
+
+    observations, usage = [], []
+    paths = [tmp_path / "discarded", tmp_path / "accepted"]
+    for path in paths:
+        path.write_bytes(b"structured capture")
+
+    def extract(result, path):
+        assert path is None and result.stdout_path.exists()
+        count = 4 if result.stdout_path == paths[0] else 12
+        check = CheckObservation(
+            result="passed", passed=count, failed=0, skipped=0, ordinal=1
+        )
+        return OutputExtractionResult(
+            result.stdout_text, "success", checks=CheckCapture(observations=(check,))
+        )
+
+    context = InvocationContext(
+        "node",
+        "task",
+        "generic",
+        "executor",
+        check_recorder=observations.append,
+        usage_recorder=usage.append,
+    )
+    runner = AsyncMock(
+        side_effect=[
+            CommandResult(0, "retry", "", paths[0]),
+            CommandResult(0, "answer", "", paths[1]),
+        ]
+    )
+    asyncio.run(
+        run_invocation_loop(
+            AgentConfig(
+                cli_cmd=["provider"],
+                max_retries=1,
+                retry_delay_seconds=0,
+                retry_on_output_contains=["retry"],
+            ),
+            "prompt",
+            tmp_path / "out",
+            None,
+            tmp_path,
+            context,
+            runner,
+            replace(invocation_plan, output_extractor=extract),
+        )
+    )
+    (accepted,) = observations
+    (item,) = accepted.observations
+    assert (item.passed, item.attempt) == (12, 2)
+    assert usage[0].attempt_count == 2
+    assert not any(path.exists() for path in paths)
+    assert (tmp_path / "out").read_bytes() == b"answer"
 
 
 def test_generic_invocation_accepts_decoded_usage_from_original_streams(
@@ -287,12 +403,15 @@ def test_mixed_retries_preserve_independent_budgets_and_last_failure(
     tmp_path: Path, invocation_plan: InvocationPlan
 ) -> None:
     quota = CommandResult(1, "Quota reached.", "")
+    stderr = tmp_path / "stderr"
+    detail = "last transport failure " + "x" * 100_000
+    stderr.write_bytes(json.dumps({"error": detail}).encode())
     runner = AsyncMock(
         side_effect=[
             CommandResult(2, "", "first transport failure"),
             quota,
             CommandResult(1, "", "temporary capacity failure"),
-            CommandResult(2, "", "last transport failure"),
+            CommandResult(2, "", "", stderr_path=stderr),
             quota,
             quota,
         ]
@@ -353,7 +472,9 @@ def test_mixed_retries_preserve_independent_budgets_and_last_failure(
     ]
     last_failure = caught.value.last_non_quota_failure
     assert last_failure is not None
-    assert last_failure.message == "last transport failure"
+    assert last_failure.message.startswith("last transport failure")
+    assert last_failure.message.endswith("...")
+    assert not stderr.exists()
     assert len(usages) == 1
     assert usages[0].attempt_count == 6
     assert not output_file.exists()

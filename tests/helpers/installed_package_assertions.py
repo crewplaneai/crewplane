@@ -84,12 +84,28 @@ def smoke(
     assert origin.is_relative_to(Path(installed["prefix"]).resolve()), origin
     assert installed["config_resource"] and installed["default_workflow_resource"]
     assert installed["library_resources"] > 0
+    assert (
+        installed["memory_extraction_resource"] and installed["memory_recall_resource"]
+    )
     assert installed["ollama_version"]
     plugin_origin = Path(installed["ollama_origin"]).resolve()
     assert not plugin_origin.is_relative_to(checkout.resolve()), plugin_origin
     assert plugin_origin.is_relative_to(Path(installed["prefix"]).resolve()), (
         plugin_origin
     )
+    probe = project / "core_only_probe.py"
+    shutil.copyfile(FIXTURES / probe.name, probe)
+    receipt = run(
+        [str(python), str(probe), str(project / "core-only"), "core"], project, env
+    )
+    (diagnostics / "core-only.json").write_text(receipt, encoding="utf-8")
+    profile = checkout / "src/crewplane/resources/memory/release-profile.json"
+    expected_profile = (
+        hashlib.sha256(profile.read_bytes()).hexdigest()
+        if profile.is_file()
+        else "missing"
+    )
+    assert json.loads(receipt)["release_profile_sha256"] == expected_profile
     run([str(cli), "--help"], project, env)
     assert (
         run([str(cli), "--version"], project, env).strip()

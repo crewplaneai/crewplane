@@ -56,11 +56,11 @@ settings:
     enabled: false
 ```
 
-To use managed workspaces, enable the feature. Set `cache_root` when you want to
-control the location; if it is omitted, Crewplane uses the platform cache
-default (`~/Library/Caches/crewplane` on macOS or
-`${XDG_CACHE_HOME:-~/.cache}/crewplane` elsewhere). When provided,
-`cache_root` must be absolute.
+To use managed workspaces, enable the feature. Set `cache_root` to an absolute
+path to choose the cache location. On Linux and WSL, the default is
+`$XDG_CACHE_HOME/crewplane` when `XDG_CACHE_HOME` is an absolute path.
+If the variable is unset, empty, or relative, Crewplane uses `~/.cache/crewplane`.
+The macOS default is `~/Library/Caches/crewplane`.
 
 ```yaml
 settings:

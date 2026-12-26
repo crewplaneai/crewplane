@@ -17,6 +17,8 @@ REVIEW_AUDIT_DIRECTORY_PREFIX = "review-audit-round-"
 _STAGE_PATTERN = re.compile(r"[^a-z0-9._-]+")
 _ARTIFACT_PATTERN = re.compile(r"[^a-z0-9]+")
 
+type QuoteSpans = tuple[tuple[int, int], ...]
+
 
 class ArtifactContract(BaseModel):
     """Compiled, adapter-neutral locations for one node's artifacts."""
@@ -69,6 +71,7 @@ class VerifiedNodeArtifact:
     payload: bytes
     size_bytes: int
     sha256: str
+    quote_spans: QuoteSpans | None = None
 
     def __post_init__(self) -> None:
         if self.size_bytes != len(self.payload):

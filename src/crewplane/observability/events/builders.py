@@ -4,6 +4,7 @@ from collections.abc import Mapping
 from typing import NotRequired, TypedDict
 
 from crewplane.architecture.contracts import OutputExtractionStatus
+from crewplane.architecture.contracts.checks import CheckCapture
 from crewplane.architecture.contracts.execution_event import TopologyExpansionPayload
 from crewplane.observability.events.execution_event import (
     ExecutionEvent,
@@ -106,6 +107,7 @@ def invocation_event(
     timestamp: float | None = None,
     timestamp_utc: str | None = None,
     provider_usage_report_count: int | None = None,
+    checks: CheckCapture | None = None,
 ) -> ExecutionEvent:
     _validate_invocation_context(context)
     return _build_event(
@@ -116,6 +118,7 @@ def invocation_event(
         payload=InvocationEventPayload(
             duration_ms=duration_ms,
             error=error,
+            checks=checks,
             attempt_count=attempt_count,
             cli_captured=cli_captured,
             output_extraction_status=output_extraction_status,

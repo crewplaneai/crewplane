@@ -251,6 +251,7 @@ def test_failure_telemetry_counts_partial_private_provider_output(
     failed_event = next(
         event for event in events if event.event_type == EventType.INVOCATION_FAILED
     )
+    assert failed_event.payload.checks is None
     assert failed_event.payload.visible_estimate_tokens == (
         estimate_token_count(len(prompt)) + estimate_token_count(len(partial_output))
     )
@@ -260,6 +261,7 @@ def test_failure_telemetry_counts_partial_private_provider_output(
 class _RecordingInvoker:
     def __init__(self) -> None:
         self.models: list[str | None] = []
+        self.contexts = []
         self.commands: list[list[str]] = []
 
     def log_presentation_for(self, config):  # type: ignore[no-untyped-def]  # noqa: ARG002 - Required by protocol.
@@ -273,8 +275,9 @@ class _RecordingInvoker:
         output_file,
         cwd,  # noqa: ARG002 - Required by protocol.
         log_file=None,  # noqa: ARG002 - Required by protocol.
-        invocation_context=None,  # noqa: ARG002 - Required by protocol.
+        invocation_context=None,
     ) -> None:
+        self.contexts.append(invocation_context)
         self.models.append(model)
         self.commands.append(config.get_command())
         output_file.write_text("ok", encoding="utf-8")
@@ -305,6 +308,13 @@ def test_provider_invocation_uses_compiled_provider_record_model(
     asyncio.run(run_provider_call(request))
 
     assert invoker.models == [None]
+    assert invoker.contexts[0].check_recorder is not None
+    assert (
+        request.runtime_context.runtime_publications.take_invocations("node.a")[
+            request.output_file
+        ][0]
+        == 2
+    )
 
 
 def test_provider_invocation_uses_compiled_agent_config_key(

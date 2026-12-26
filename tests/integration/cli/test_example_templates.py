@@ -29,6 +29,7 @@ from crewplane.core.workflow.validation import validate_workflow_plan
 from crewplane.core.yaml_loader import load_yaml_unique
 from crewplane.runtime.agent.usage_costs import derive_configured_cost
 from tests.helpers.isolated_git import IsolatedGit
+from tests.helpers.memory import initialize_memory
 from tests.helpers.platforms import requires_workspace_support
 
 LEGACY_PROMPT_FIELDS = {"prompt_arg", "quota_parser", "stdin_prompt_arg", "use_stdin"}
@@ -245,9 +246,8 @@ def test_initialized_workflow_compiles(
     assert config.settings is not None
     config.settings.workspace.enabled = True
     config.settings.workspace.cache_root = (root.parent / "workspace-cache").as_posix()
-    source = load_workflow_source_for_preflight(
-        state_dir / "workflows" / relative_path, project_root=root
-    )
+    task = state_dir / "workflows" / relative_path
+    source = load_workflow_source_for_preflight(task, project_root=root)
     workflow = validate_workflow_plan(source.workflow)
     assert workflow.nodes
     for node in workflow.nodes:
@@ -255,6 +255,9 @@ def test_initialized_workflow_compiles(
             config.agents[provider.provider] = config.agents["mock"].model_copy(
                 deep=True
             )
+    if any(node.memory for node in workflow.nodes):
+        initialize_memory(root)
+        source = load_workflow_source_for_preflight(task, project_root=root)
     preview = workflow_runner.compile_workflow_preview(
         config=config,
         source=source,

@@ -5,6 +5,7 @@ import io
 import json
 from pathlib import Path
 from threading import Event
+from typing import Any
 from unittest.mock import Mock
 
 import pytest
@@ -17,7 +18,13 @@ from crewplane.artifacts.manager import OutputManager
 from crewplane.artifacts.resume.decision import ResumeDecision
 from crewplane.artifacts.resume.validation import ValidatedResumeFrontier
 from crewplane.artifacts.run_history import RunHistoryRecord
-from crewplane.cli.run import execution, execution_helpers
+from crewplane.cli.run import (
+    execution,
+    execution_helpers,
+    execution_preflight,
+    execution_resume,
+    preflight,
+)
 from crewplane.cli.run.observability import WorkflowCancelledByUser
 from crewplane.cli.run.resume import ResumePlan
 from crewplane.core.preflight import PreflightExecutionPlan
@@ -28,6 +35,26 @@ from tests.integration.cli.workflow_runner_support import (
     run_workflow,
     runner_workflow,
 )
+
+
+def test_preflight_prints_mock_notice_outside_event_loop(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.chdir(tmp_path)
+    console = Console(file=io.StringIO(), force_terminal=False)
+    printed = Event()
+    original = console.print
+
+    def check_notice(*args: object, **kwargs: Any) -> None:
+        if args and "Mock invoker active" in str(args[0]):
+            with pytest.raises(RuntimeError, match="no running event loop"):
+                asyncio.get_running_loop()
+            printed.set()
+        original(*args, **kwargs)
+
+    monkeypatch.setattr(console, "print", check_notice)
+    asyncio.run(run_workflow(runner_workflow(), mock_runner_config(), console))
+    assert printed.is_set()
 
 
 @pytest.mark.parametrize("phase", ["snapshot", "compilation"])
@@ -41,9 +68,11 @@ def test_preflight_preserves_exception_dispatch(
     monkeypatch.chdir(tmp_path)
     failure = error_type("preflight failed")
     operation = (
-        "build_runtime_config_snapshot" if phase == "snapshot" else "compile_preview"
+        "build_runtime_config_snapshot"
+        if phase == "snapshot"
+        else "compile_preview_async"
     )
-    monkeypatch.setattr(execution, operation, Mock(side_effect=failure))
+    monkeypatch.setattr(execution_preflight, operation, Mock(side_effect=failure))
     converted = phase == "snapshot" or error_type is AdapterContractError
 
     with pytest.raises(typer.Exit if converted else error_type) as raised:
@@ -197,18 +226,15 @@ def test_blocking_run_work_settles_before_cancellation_releases_ownership(
                 )
                 assert running["status"] == "running"
             release.set()
-            expected = (
-                (typer.Exit if phase == "history" else RuntimeError)
-                if worker_fails
-                else asyncio.CancelledError
-            )
-            with pytest.raises(expected) as raised:
+            with pytest.raises(asyncio.CancelledError) as raised:
                 await asyncio.wait_for(task, 5)
+            assert raised.value.args == ("first cancellation",)
             if worker_fails:
-                error = raised.value.__cause__ if phase == "history" else raised.value
+                error = raised.value.__cause__
+                if phase == "history":
+                    assert isinstance(error, typer.Exit)
+                    error = error.__cause__
                 assert error is failure
-            else:
-                assert raised.value.args == ("first cancellation",)
             assert finished.is_set()
         finally:
             release.set()
@@ -224,7 +250,7 @@ def test_blocking_run_work_settles_before_cancellation_releases_ownership(
         manifest = json.loads(
             (run_dir / "manifests/run.json").read_text(encoding="utf-8")
         )
-        assert manifest["status"] == ("failed" if worker_fails else "cancelled")
+        assert manifest["status"] == "cancelled"
         assert stream.getvalue().count("Run Summary:") == 1
     else:
         assert len(run_directories(tmp_path)) == (1 if phase == "history" else 0)
@@ -245,8 +271,10 @@ def test_hydration_failure_terminalizes_with_the_expanded_plan(
         decision=ResumeDecision(kind="resume", resume_source=history),
         frontier=ValidatedResumeFrontier(source=history, node_states={}),
     )
-    monkeypatch.setattr(execution, "build_resume_plan", Mock(return_value=resume_plan))
-    monkeypatch.setattr(execution, "fulfill_historical_branch_exports", Mock())
+    monkeypatch.setattr(
+        execution_resume, "build_resume_plan", Mock(return_value=resume_plan)
+    )
+    monkeypatch.setattr(execution_resume, "fulfill_historical_branch_exports", Mock())
     failure = RuntimeError("resume copy failed")
     hydrated_plans: list[PreflightExecutionPlan] = []
 
@@ -269,8 +297,10 @@ def test_hydration_failure_terminalizes_with_the_expanded_plan(
     components = Mock()
     checkpoints = Mock()
     monkeypatch.setattr(execution, "hydrate_expansions", expand_plan)
-    monkeypatch.setattr(execution, "hydrate_resume_frontier", Mock(side_effect=failure))
-    monkeypatch.setattr(execution, "hydrate_review_checkpoints", checkpoints)
+    monkeypatch.setattr(
+        execution_resume, "hydrate_resume_frontier", Mock(side_effect=failure)
+    )
+    monkeypatch.setattr(execution_resume, "hydrate_review_checkpoints", checkpoints)
     monkeypatch.setattr(execution, "build_components_for_run", components)
     monkeypatch.setattr(execution, "terminalize_component_setup_failure", terminalize)
 
@@ -299,7 +329,8 @@ def test_hydration_failure_terminalizes_with_the_expanded_plan(
 
 @pytest.mark.race
 @pytest.mark.parametrize(
-    "phase", ["snapshot", "compilation", "materialization", "hydration"]
+    "phase",
+    ["context", "snapshot", "compilation", "identity", "materialization", "hydration"],
 )
 @pytest.mark.parametrize("worker_fails", [False, True])
 def test_blocking_setup_settles_before_cancellation(
@@ -315,8 +346,10 @@ def test_blocking_setup_settles_before_cancellation(
         workflow = runner_workflow("{{file:input.txt}}")
     console = Console(file=io.StringIO(), force_terminal=False)
     operations = {
+        "context": "build_workflow_run_context",
+        "identity": "workflow_identity_for_source",
         "snapshot": "build_runtime_config_snapshot",
-        "compilation": "compile_preview",
+        "compilation": "collect_workspace_source_policy",
         "materialization": "materialize_preflight_success",
         "hydration": "hydrate_resume_frontier",
     }
@@ -332,9 +365,19 @@ def test_blocking_setup_settles_before_cancellation(
             decision=ResumeDecision(kind="resume", resume_source=history),
             frontier=ValidatedResumeFrontier(source=history, node_states={}),
         )
-        monkeypatch.setattr(execution, "build_resume_plan", Mock(return_value=resume))
-        monkeypatch.setattr(execution, "fulfill_historical_branch_exports", Mock())
-    operation = getattr(execution, operations[phase])
+        monkeypatch.setattr(
+            execution_resume, "build_resume_plan", Mock(return_value=resume)
+        )
+        monkeypatch.setattr(
+            execution_resume, "fulfill_historical_branch_exports", Mock()
+        )
+    module = {
+        "context": execution,
+        "identity": execution,
+        "hydration": execution_resume,
+        "compilation": preflight,
+    }.get(phase, execution_preflight)
+    operation = getattr(module, operations[phase])
 
     def block_operation(*args: object, **kwargs: object) -> object:
         entered.set()
@@ -347,7 +390,7 @@ def test_blocking_setup_settles_before_cancellation(
         finally:
             finished.set()
 
-    monkeypatch.setattr(execution, operations[phase], block_operation)
+    monkeypatch.setattr(module, operations[phase], block_operation)
     scheduler = Mock()
 
     async def check() -> None:
@@ -370,13 +413,17 @@ def test_blocking_setup_settles_before_cancellation(
             release.set()
             expected = (
                 (typer.Exit if phase == "snapshot" else RuntimeError)
-                if worker_fails
+                if worker_fails and phase != "hydration"
                 else asyncio.CancelledError
             )
             with pytest.raises(expected) as raised:
                 await asyncio.wait_for(task, 5)
             if worker_fails:
-                error = raised.value.__cause__ if phase == "snapshot" else raised.value
+                error = (
+                    raised.value.__cause__
+                    if phase in {"snapshot", "hydration"}
+                    else raised.value
+                )
                 assert error is failure
             else:
                 assert raised.value.args == ("first cancellation",)
@@ -396,9 +443,8 @@ def test_blocking_setup_settles_before_cancellation(
         manifest = json.loads(
             (run_dir / "manifests/run.json").read_text(encoding="utf-8")
         )
-        assert manifest["status"] == ("failed" if worker_fails else "cancelled")
-        if not worker_fails:
-            assert manifest["cancel_reason"] == "external_cancellation"
+        assert manifest["status"] == "cancelled"
+        assert manifest["cancel_reason"] == "external_cancellation"
     elif phase == "materialization":
         (run_dir,) = directories
         assert not (run_dir / "manifests/run.json").exists()
@@ -429,7 +475,7 @@ def test_runner_shutdown_settles_run_work_before_releasing_ownership(
         asyncio.run(run_workflow(workflow, config, console))
         module, name = execution_helpers, "fulfill_branch_exports_from_history"
     else:
-        module = execution
+        module = execution_preflight if phase == "materialization" else execution
         name = {
             "lock": "acquire_same_context_lock",
             "materialization": "materialize_preflight_success",
@@ -465,6 +511,15 @@ def test_runner_shutdown_settles_run_work_before_releasing_ownership(
     monkeypatch.setattr(module, name, block_operation)
     monkeypatch.setattr(SameContextLock, "release", record_release)
 
+    cancellations: list[asyncio.CancelledError] = []
+
+    async def owner() -> None:
+        try:
+            await run_workflow(workflow, config, console)
+        except asyncio.CancelledError as exc:
+            cancellations.append(exc)
+            raise
+
     async def start_run() -> asyncio.Task[None]:
         loop = asyncio.get_running_loop()
 
@@ -474,7 +529,7 @@ def test_runner_shutdown_settles_run_work_before_releasing_ownership(
             finally:
                 loop.call_soon(loop.call_soon, release.set)
 
-        task = asyncio.create_task(run_workflow(workflow, config, console))
+        task = asyncio.create_task(owner())
         probe = asyncio.create_task(release_on_shutdown())
         assert await asyncio.to_thread(entered.wait, 5)
         assert not probe.done()
@@ -489,12 +544,18 @@ def test_runner_shutdown_settles_run_work_before_releasing_ownership(
     assert finished.is_set()
     assert settlement_at_release == ([] if phase == "lock" and worker_fails else [True])
     assert not list((tmp_path / ".crewplane/locks").glob("*"))
-    if worker_fails:
+    if worker_fails and phase == "materialization":
         assert not task.cancelled()
-        error = task.exception()
-        assert (error.__cause__ if phase == "history" else error) is failure
+        assert task.exception() is failure
     else:
         assert task.cancelled()
+        (cancellation,) = cancellations
+        if worker_fails:
+            error = cancellation.__cause__
+            if phase == "history":
+                assert isinstance(error, typer.Exit)
+                error = error.__cause__
+            assert error is failure
     if phase == "materialization":
         (run_dir,) = run_directories(tmp_path)
         assert not (run_dir / "manifests/run.json").exists()
@@ -506,4 +567,4 @@ def test_runner_shutdown_settles_run_work_before_releasing_ownership(
         manifest = json.loads(
             (run_dir / "manifests/run.json").read_text(encoding="utf-8")
         )
-        assert manifest["status"] == ("failed" if worker_fails else "cancelled")
+        assert manifest["status"] == "cancelled"

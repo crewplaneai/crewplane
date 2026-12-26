@@ -146,6 +146,7 @@ class ProviderInvocationLifecycleState:
                 EventType.INVOCATION_FINISHED,
                 self.invocation_metadata,
                 duration_ms=duration_ms,
+                checks=self.event_capture.checks,
                 usage=resolve_invocation_usage(
                     capture=self.event_capture,
                     agent_config=self.agent_config,
@@ -162,6 +163,10 @@ class ProviderInvocationLifecycleState:
                 return ProviderCallResult(output_file=request.output_file, error=exc)
             raise
 
+        if not request.defer_output_publication:
+            request.runtime_context.runtime_publications.retain_invocation(
+                request.node_id, request.output_file
+            )
         print_provider_finish(display, request.task_id, request.output_file)
         return ProviderCallResult(output_file=request.output_file)
 

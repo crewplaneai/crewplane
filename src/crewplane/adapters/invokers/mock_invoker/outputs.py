@@ -16,6 +16,14 @@ class OutputResolution:
     source: str
     fixture_path: Path | None = None
 
+    @classmethod
+    def from_fixture(cls, path: Path) -> OutputResolution:
+        return cls(
+            content=path.read_text(encoding="utf-8"),
+            source="fixture",
+            fixture_path=path,
+        )
+
 
 def build_lorem_markdown(
     prompt: str,

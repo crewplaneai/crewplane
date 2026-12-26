@@ -4,8 +4,10 @@ from datetime import datetime
 from pathlib import Path
 
 from crewplane.architecture.contracts import EventType, LogLevel
+from crewplane.architecture.contracts.artifacts import QuoteSpans
 from crewplane.architecture.ports import ArtifactStorePort
 from crewplane.architecture.ports.artifacts import StageFinalizeResult
+from crewplane.artifacts.memory.outputs import retain_memory_outputs
 from crewplane.artifacts.workspace.node_state import (
     build_node_workspace_descriptor,
 )
@@ -16,7 +18,7 @@ from crewplane.core.execution_state import (
     NodeState,
     ResumeOrigin,
 )
-from crewplane.core.file_hashing import file_size_and_sha256
+from crewplane.core.file_hashing import ContentSignature, file_size_and_sha256
 from crewplane.core.preflight.compiled_records import PreflightExecutionNode
 from crewplane.core.preflight.models import PreflightExecutionPlan
 
@@ -35,25 +37,33 @@ def write_successful_node_state(
     workflow_identity: str,
     finalize_result: StageFinalizeResult,
     resume_origin: ResumeOrigin | None = None,
+    invocations: dict[Path, ContentSignature] | None = None,
 ) -> Path:
-    return output.write_node_success_state(
-        NodeState(
-            run_state_schema_version=RUN_STATE_SCHEMA_VERSION,
-            plan_schema_version=plan.plan_schema_version,
-            workflow_identity=workflow_identity,
-            workflow_name=plan.workflow_name,
-            workflow_signature=plan.workflow_signature,
-            run_id=output.run_id,
-            run_key_name=output.run_key_name,
-            node_id=node.id,
-            expansion=node.expansion,
-            completed_at=datetime.now().isoformat(),
-            artifacts=_descriptors_for_result(output, finalize_result),
-            generated_files=_generated_file_descriptors(output, finalize_result),
-            workspace=build_node_workspace_descriptor(node, plan, output),
-            resume_origin=resume_origin,
-        )
+    state = NodeState(
+        run_state_schema_version=RUN_STATE_SCHEMA_VERSION,
+        plan_schema_version=plan.plan_schema_version,
+        workflow_identity=workflow_identity,
+        workflow_name=plan.workflow_name,
+        workflow_signature=plan.workflow_signature,
+        run_id=output.run_id,
+        run_key_name=output.run_key_name,
+        node_id=node.id,
+        expansion=node.expansion,
+        completed_at=datetime.now().isoformat(),
+        artifacts=_descriptors_for_result(output, finalize_result, node.memory),
+        generated_files=_generated_file_descriptors(output, finalize_result),
+        workspace=build_node_workspace_descriptor(node, plan, output),
+        resume_origin=resume_origin,
     )
+    if node.memory:
+        retain_memory_outputs(
+            state,
+            node,
+            output.stages_dir,
+            finalize_result.included_outputs,
+            invocations or {},
+        )
+    return output.write_node_success_state(state)
 
 
 def emit_resumed_node_events(
@@ -74,13 +84,24 @@ def emit_resumed_node_events(
 def _descriptors_for_result(
     output: ArtifactStorePort,
     finalize_result: StageFinalizeResult,
+    memory: bool,
 ) -> list[ArtifactDescriptor]:
     descriptors = [
-        _descriptor("output", output.results_dir, finalize_result.result_file)
+        _descriptor(
+            "output",
+            output.results_dir,
+            finalize_result.result_file,
+            finalize_result.output_quote_spans if memory else None,
+        )
     ]
     if finalize_result.findings_file is not None:
         descriptors.append(
-            _descriptor("findings", output.results_dir, finalize_result.findings_file)
+            _descriptor(
+                "findings",
+                output.results_dir,
+                finalize_result.findings_file,
+                finalize_result.findings_quote_spans if memory else None,
+            )
         )
     return descriptors
 
@@ -95,7 +116,9 @@ def _generated_file_descriptors(
     ]
 
 
-def _descriptor(kind: ArtifactKind, root: Path, path: Path) -> ArtifactDescriptor:
+def _descriptor(
+    kind: ArtifactKind, root: Path, path: Path, quote_spans: QuoteSpans | None = None
+) -> ArtifactDescriptor:
     relative_path = path.relative_to(root).as_posix()
     size_bytes, sha256 = file_size_and_sha256(path)
     return ArtifactDescriptor(
@@ -103,4 +126,5 @@ def _descriptor(kind: ArtifactKind, root: Path, path: Path) -> ArtifactDescripto
         relative_path=relative_path,
         sha256=sha256,
         size_bytes=size_bytes,
+        quote_spans=quote_spans,
     )

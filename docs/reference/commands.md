@@ -10,6 +10,7 @@ Use this page for exact CLI syntax. For task-oriented guidance, start with
 | `crewplane validate` | Check workflow/config validity and provider availability, including configured diagnostic probes. |
 | `crewplane run` | Execute, dry-run, or force a workflow run. |
 | `crewplane runs` | List saved executions, read reports, open results, or inspect logs. |
+| `crewplane memory` | Initialize and search project memory and inspect learning reports. |
 | `crewplane cleanup workspaces` | Remove generated workspace cache entries. |
 
 ## Global Options
@@ -203,7 +204,13 @@ Options:
 When the mock invoker is active, `run` prints that no provider CLI commands will
 be started. `run --dry-run` skips provider executable availability checks and
 may read existing manifests for an advisory skip/resume message.
-Dry-run also skips capability probes and remains artifact-free. Real runs check
+Dry-run also skips capability probes and remains artifact-free. Both `validate`
+and `run --dry-run` can read verified recall history without running the
+selector or updating the index. When selection is needed and no matching
+result can be verified, the preview shows the number of pending task roles.
+The final skip or resume decision waits for recall.
+
+Real runs check
 availability before dedupe or resume selection, including Ollama diagnostic
 inference; even a run eligible for reuse requires successful preflight.
 
@@ -377,6 +384,21 @@ than waiting for it to appear.
 Usage, selection, and operational failures exit nonzero. Successfully inspecting
 a historically failed or cancelled run exits zero. Saved logs may contain
 sensitive provider output; inspection does not publish or upload it.
+
+## `crewplane memory`
+
+| Command | Options | Effect |
+| --- | --- | --- |
+| `memory init` | `--yes`, `--from-dir PATH` | Create the editable Markdown directory and initial file. Consent enables optional asset preparation for maintainer evaluation. |
+| `memory search QUERY` | `--max-records`, `--max-chars` | Show matching complete Markdown bullets and actual retrieval mode. Overrides must be positive integers; defaults come from project settings. At most five bullets are returned even if `--max-records` is higher. May refresh the disposable cache. |
+| `memory doctor` | | Inspect source and backend readiness. |
+| `memory report` | Required `--run ARTIFACT_KEY` | Reopen the recorded per-run learning outcome without changing reports or project memory. |
+
+With `settings.memory.enabled: false`, `memory init` and `memory search` stop
+before opening the memory directory. `memory doctor` reports the disabled
+setting and `memory report` can still display earlier results.
+
+See [project memory](../guides/project-memory.md) for editing, automatic saving and manual recovery.
 
 ## `crewplane cleanup workspaces`
 

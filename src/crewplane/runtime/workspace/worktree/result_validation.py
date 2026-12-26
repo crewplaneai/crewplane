@@ -4,6 +4,7 @@ from collections.abc import Iterable
 from dataclasses import dataclass
 from pathlib import Path
 
+from crewplane.core.memory.project import canonical_memory_blob
 from crewplane.core.workspace.git_policy import (
     SUPPORTED_RESULT_TREE_MODES,
     portable_path_key,
@@ -88,7 +89,15 @@ def _validate_result_tree_entry(
             f"{entry.object_type}."
         )
     _validate_result_path(entry.path)
-    if reserved_runtime_path(entry.path, project_root_relative_path):
+    relative = (
+        Path(entry.path).relative_to(project_root_relative_path).as_posix()
+        if Path(entry.path).is_relative_to(project_root_relative_path)
+        else ""
+    )
+    if reserved_runtime_path(entry.path, project_root_relative_path) and not (
+        canonical_memory_blob(entry.path, entry.mode)
+        or canonical_memory_blob(relative, entry.mode)
+    ):
         raise RuntimeError(
             "Workspace result tree contains reserved runtime artifact paths."
         )

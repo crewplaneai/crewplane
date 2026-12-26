@@ -4,6 +4,7 @@ import asyncio
 from collections.abc import Callable
 from contextvars import ContextVar
 from datetime import datetime
+from functools import partial
 from pathlib import Path
 
 import typer
@@ -18,17 +19,22 @@ from crewplane.architecture.ports import (
     ArtifactStorePort,
 )
 from crewplane.artifacts.manager import OutputManager
+from crewplane.artifacts.memory.selections import (
+    frozen_memory_selections,
+    memory_execution_plan_size,
+    validate_memory_selection_receipt,
+)
 from crewplane.bootstrap import (
     RuntimeConfigSnapshotBuildResult,
     build_runtime_config_snapshot,
 )
+from crewplane.cli.memory.preflight import compile_memory_preflight
 from crewplane.core.config import Config
 from crewplane.core.preflight import (
     PREFLIGHT_STATUS_FAILED,
     PreflightCompilationPreview,
     PreflightCompileOptions,
     PreflightExecutionPlan,
-    compile_preflight_preview,
 )
 from crewplane.core.preflight.diagnostics import (
     PreflightDiagnostic,
@@ -39,6 +45,7 @@ from crewplane.core.preflight.foreach.compilation import inventory_workflow
 from crewplane.core.preflight.secrets import FingerprintKeyPolicy
 from crewplane.core.preflight.source import PreflightWorkflowSource
 
+from .blocking_work import run_blocking_work
 from .context import (
     WorkflowRunContext,
     build_workflow_run_context,
@@ -85,6 +92,7 @@ def compile_workflow_preview(
     check_cli_availability: bool = False,
     which_fn: Callable[[str], str | None] | None = None,
     workspace_real_execution: bool = False,
+    runtime_variables: dict[str, str] | None = None,
 ) -> PreflightCompilationPreview:
     context = build_workflow_run_context(
         config, source, console, project_root, state_dir
@@ -119,6 +127,7 @@ def compile_workflow_preview(
         fingerprint_key_policy=fingerprint_key_policy,
         invoker_diagnostics=diagnostics,
         workspace_real_execution=workspace_real_execution,
+        runtime_variables=runtime_variables,
     )
 
 
@@ -127,6 +136,10 @@ def raise_for_preflight_preview_errors(
     console: Console,
 ) -> None:
     print_preflight_diagnostics(preview.diagnostics, console)
+    if preview.pending_memory_roles:
+        console.print(
+            f"Project memory recall pending for {preview.pending_memory_roles} task roles."
+        )
     if not preview.has_errors():
         return
     console.print("[red]Preflight compilation failed:[/]")
@@ -223,7 +236,56 @@ def compile_preview(
     additional_validation_errors: tuple[str, ...] = (),
     invoker_diagnostics: InvokerDiagnostics = InvokerDiagnostics(),
     workspace_real_execution: bool = False,
+    runtime_variables: dict[str, str] | None = None,
 ) -> PreflightCompilationPreview:
+    return asyncio.run(
+        compile_preview_async(
+            context,
+            snapshot_result,
+            fingerprint_key_policy,
+            additional_validation_errors,
+            invoker_diagnostics,
+            workspace_real_execution,
+            runtime_variables,
+        )
+    )
+
+
+async def compile_preview_async(
+    context: WorkflowRunContext,
+    snapshot_result: RuntimeConfigSnapshotBuildResult,
+    fingerprint_key_policy: FingerprintKeyPolicy,
+    additional_validation_errors: tuple[str, ...] = (),
+    invoker_diagnostics: InvokerDiagnostics = InvokerDiagnostics(),
+    workspace_real_execution: bool = False,
+    runtime_variables: dict[str, str] | None = None,
+) -> PreflightCompilationPreview:
+    options = await run_blocking_work(
+        partial(
+            _compile_options,
+            context,
+            snapshot_result,
+            fingerprint_key_policy,
+            additional_validation_errors,
+            invoker_diagnostics,
+            workspace_real_execution,
+            runtime_variables,
+        )
+    )
+    return await compile_memory_preflight(
+        context.source, context.config, snapshot_result.snapshot, options
+    )
+
+
+def _compile_options(
+    context: WorkflowRunContext,
+    snapshot_result: RuntimeConfigSnapshotBuildResult,
+    fingerprint_key_policy: FingerprintKeyPolicy,
+    additional_validation_errors: tuple[str, ...],
+    invoker_diagnostics: InvokerDiagnostics,
+    workspace_real_execution: bool,
+    runtime_variables: dict[str, str] | None,
+) -> PreflightCompileOptions:
     workspace_check = collect_workspace_source_policy(
         config=context.config,
         workflow=inventory_workflow(context.source),
@@ -241,29 +303,26 @@ def compile_preview(
         context.state_dir,
         snapshot_result.artifact_options,
     )
-    return compile_preflight_preview(
-        source=context.source,
-        config=context.config,
-        runtime_snapshot=snapshot_result.snapshot,
-        options=PreflightCompileOptions(
-            environment=TEMPLATE_ENVIRONMENT.get(),
-            project_root=context.project_root,
-            state_dir=context.state_dir,
-            allowed_template_paths=tuple(
-                Path(path)
-                for path in snapshot_result.snapshot.file_access.allowed_template_paths
-            ),
-            terminal_history_reader=terminal_history_reader,
-            fingerprint_key_policy=fingerprint_key_policy,
-            additional_validation_errors=(
-                invoker_diagnostics.errors + additional_validation_errors
-            ),
-            additional_diagnostics=(
-                workspace_preflight_diagnostics(workspace_check)
-                + invoker_preflight_warning_diagnostics(invoker_diagnostics.warnings)
-            ),
-            workspace_source_snapshot=workspace_check.source_snapshot,
+    return PreflightCompileOptions(
+        environment=TEMPLATE_ENVIRONMENT.get(),
+        project_root=context.project_root,
+        state_dir=context.state_dir,
+        allowed_template_paths=tuple(
+            Path(path)
+            for path in snapshot_result.snapshot.file_access.allowed_template_paths
         ),
+        terminal_history_reader=terminal_history_reader,
+        fingerprint_key_policy=fingerprint_key_policy,
+        memory_cache_writable=workspace_real_execution,
+        additional_validation_errors=(
+            invoker_diagnostics.errors + additional_validation_errors
+        ),
+        additional_diagnostics=(
+            workspace_preflight_diagnostics(workspace_check)
+            + invoker_preflight_warning_diagnostics(invoker_diagnostics.warnings)
+        ),
+        workspace_source_snapshot=workspace_check.source_snapshot,
+        runtime_variables=dict(runtime_variables or {}),
     )
 
 
@@ -353,10 +412,13 @@ def materialize_preflight_success(
         manifest_root=(output.stages_dir / "manifests").as_posix(),
         created_at=created_at,
     )
+    if frozen_memory_selections(plan):
+        memory_execution_plan_size(plan)
     for content_ref, payload in preview.static_file_payloads.items():
         output.write_preflight_static_file(content_ref, payload)
     for content_ref, payload in preview.workspace_file_payloads.items():
         output.write_preflight_static_file(content_ref, payload)
     output.write_preflight_plan(plan)
     write_preflight_success_artifacts(output, plan)
+    validate_memory_selection_receipt(plan, output.stages_dir)
     return plan

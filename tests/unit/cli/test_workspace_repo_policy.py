@@ -2,6 +2,7 @@ from __future__ import annotations
 
 from dataclasses import replace
 from pathlib import Path
+from unittest.mock import Mock
 
 import pytest
 
@@ -333,9 +334,13 @@ def test_workspace_source_policy_strict_clean_start_rejects_untracked_files(
     )
 
 
+@pytest.mark.parametrize(
+    "reserved_root", ["execution-stages", "memory", "memory-state"]
+)
 def test_clean_start_reserved_paths_are_project_root_relative(
     monkeypatch: pytest.MonkeyPatch,
     tmp_path: Path,
+    reserved_root: str,
 ) -> None:
     git_context = replace(
         git_source_context(tmp_path),
@@ -346,7 +351,7 @@ def test_clean_start_reserved_paths_are_project_root_relative(
         assert project_root == tmp_path / "app"
         assert "status" in args
         return (
-            "? app/.crewplane/execution-stages/log.txt",
+            f"? app/.crewplane/{reserved_root}/log.txt",
             "? app/src/new.py",
             "? root.txt",
         )
@@ -369,7 +374,7 @@ def test_clean_start_reserved_paths_are_project_root_relative(
     assert len(builder.errors) == 1
     assert "app/src/new.py" in builder.errors[0]
     assert "root.txt" not in builder.errors[0]
-    assert ".crewplane/execution-stages" not in builder.errors[0]
+    assert f".crewplane/{reserved_root}" not in builder.errors[0]
 
 
 def test_workspace_source_policy_rejects_gitlinks_and_gitmodules(
@@ -423,9 +428,13 @@ def test_workspace_source_policy_rejects_gitlinks_and_gitmodules(
     )
 
 
+@pytest.mark.parametrize(
+    "reserved_root", ["execution-stages", "memory", "memory-state"]
+)
 def test_source_tree_reserved_paths_are_project_root_relative(
     monkeypatch: pytest.MonkeyPatch,
     tmp_path: Path,
+    reserved_root: str,
 ) -> None:
     git_context = replace(
         git_source_context(tmp_path),
@@ -438,8 +447,8 @@ def test_source_tree_reserved_paths_are_project_root_relative(
         assert "--full-tree" in args
         assert "--full-name" in args
         return (
-            "100644 blob a\t.crewplane/execution-stages/root.txt",
-            "100644 blob b\tapp/.crewplane/execution-stages/stage.txt",
+            f"100644 blob a\t.crewplane/{reserved_root}/root.txt",
+            f"100644 blob b\tapp/.crewplane/{reserved_root}/stage.txt",
             "100644 blob c\tapp/src/app.py",
         )
 
@@ -470,8 +479,8 @@ def test_source_tree_reserved_paths_are_project_root_relative(
     workspace_repo_policy.validate_source_tree(git_context, builder)
 
     assert len(builder.errors) == 1
-    assert "app/.crewplane/execution-stages/stage.txt" in builder.errors[0]
-    assert ".crewplane/execution-stages/root.txt" not in builder.errors[0]
+    assert f"app/.crewplane/{reserved_root}/stage.txt" in builder.errors[0]
+    assert f".crewplane/{reserved_root}/root.txt" not in builder.errors[0]
 
 
 def test_workspace_source_policy_allows_harmless_tracked_attributes(
@@ -533,3 +542,40 @@ def test_workspace_source_policy_allows_harmless_tracked_attributes(
 
 def has_disable_workspace_remediation(error: str) -> bool:
     return "settings.workspace.enabled: false" in error
+
+
+@pytest.mark.parametrize(
+    "path,mode,allowed",
+    [
+        ("memory-state/permissions.json", "100644", False),
+        ("memory-state-old/permissions.json", "100644", True),
+        ("memory/topics/entry.md", "100644", True),
+        ("memory/MEMORY.md", "100755", True),
+        ("memory/symlink.md", "120000", False),
+        ("memory/.write.tmp.md", "100644", False),
+        ("cache/memory-index.sqlite3-shm", "100644", False),
+        ("cache/.memory-index-ab12cd_3.tmp", "100644", False),
+        ("cache/.memory-index-ab12cd_3.tmp-journal", "100644", False),
+        ("cache/.memory-index-not-a-repair.tmp", "100644", True),
+    ],
+)
+def test_nested_source_allows_only_regular_canonical_memory(
+    monkeypatch, tmp_path, path, mode, allowed
+):
+    context = replace(git_source_context(tmp_path), project_root_relative_path="app")
+    monkeypatch.setattr(
+        workspace_repo_policy,
+        "git_zero_records",
+        Mock(return_value=(f"{mode} blob a\tapp/.crewplane/{path}",)),
+    )
+    monkeypatch.setattr(
+        workspace_repo_policy, "git_path_exists", Mock(return_value=False)
+    )
+    monkeypatch.setattr(
+        workspace_repo_policy,
+        "validate_byte_transforming_attributes",
+        Mock(return_value=None),
+    )
+    builder = policy.WorkspacePolicyBuilder()
+    workspace_repo_policy.validate_source_tree(context, builder)
+    assert bool(builder.errors) is not allowed

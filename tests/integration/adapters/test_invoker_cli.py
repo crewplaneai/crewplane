@@ -152,6 +152,20 @@ def test_builtin_provider_capabilities_cover_supported_provider_kinds() -> None:
     assert set(CAPABILITIES) == set(SUPPORTED_PROVIDER_KINDS)
 
 
+def test_codex_check_stream_failure_preserves_last_message(tmp_path):
+    from crewplane.architecture.contracts import CommandResult
+
+    path = tmp_path / "message"
+    path.write_bytes(b"Canonical answer")
+    result = CommandResult(0, "", "", tmp_path / "missing")
+    output = CAPABILITIES[ProviderKind.CODEX].output_extractor(result, path)
+    assert output.output_path == path
+    assert output.checks.incomplete and not output.checks.observations
+    assert (
+        CAPABILITIES[ProviderKind.CODEX].output_extractor(result, None).checks is None
+    )
+
+
 def test_machine_readable_provider_capabilities_supply_decoder_and_extractor() -> None:
     for provider in (ProviderKind.CLAUDE, ProviderKind.CODEX):
         capability = CAPABILITIES[provider]

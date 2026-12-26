@@ -26,6 +26,7 @@ from crewplane.version import SCHEMA_VERSION
 
 from .agent_environment import validate_agent_environment
 from .config_errors import model_error_message, yaml_error_message
+from .memory import settings as _memory_settings
 from .provider_names import normalize_provider_name
 from .state_paths import project_root_from_config_path
 from .token_budget import TokenBudgetSettings
@@ -37,6 +38,8 @@ from .workflow.keywords import (
 )
 from .workspace.settings import WorkspaceSettings
 from .yaml_loader import load_yaml_unique
+
+MemorySettings = _memory_settings.MemorySettings
 
 ALLOWED_PROMPT_TRANSPORTS: Final = ("stdin", "argv")
 ALLOWED_PROMPT_TRANSPORT_SET: Final = set(ALLOWED_PROMPT_TRANSPORTS)
@@ -281,6 +284,7 @@ class Settings(BaseModel):
     token_budget: TokenBudgetSettings = Field(default_factory=TokenBudgetSettings)
     file_access: FileAccessSettings = Field(default_factory=FileAccessSettings)
     integrations: IntegrationsConfig = Field(default_factory=IntegrationsConfig)
+    memory: MemorySettings = Field(default_factory=MemorySettings)
 
     @field_validator("sequential_consensus_on_exhaustion", mode="before")
     @classmethod
@@ -333,15 +337,37 @@ class Config(BaseModel):
 
 def load_config(path: Path) -> Config:
     """Load a config file from YAML."""
+    return parse_config_text(
+        path.read_text(encoding="utf-8"),
+        project_root=project_root_from_config_path(path),
+    )
 
+
+def parse_config_text(text: str, *, project_root: Path | None = None) -> Config:
+    """Validate project YAML with diagnostics safe to display in the CLI."""
     try:
-        data = load_yaml_unique(path.read_text(encoding="utf-8"))
-        if not isinstance(data, dict):
-            raise ValueError("Config file must contain a YAML object.")
-        return Config.model_validate(
-            data, context={"project_root": project_root_from_config_path(path)}
-        )
-    except ValidationError as error:
-        raise ValueError(model_error_message(error, Config)) from None
+        data = load_yaml_unique(text)
     except YAMLError as error:
         raise ValueError(yaml_error_message(error)) from None
+    return validate_config_data(data, project_root=project_root)
+
+
+def validate_config_data(data: object, *, project_root: Path | None = None) -> Config:
+    if not isinstance(data, dict):
+        raise ValueError("Config file must contain a YAML object.")
+    try:
+        return Config.model_validate(data, context={"project_root": project_root})
+    except ValidationError as error:
+        raise ValueError(model_error_message(error, Config)) from None
+
+
+def resolve_memory_extractor(config: Config, compiled_default: str | None) -> str:
+    """Resolve an explicit override or the participating parent plan's executor."""
+    extractor = config.settings.memory.extractor or compiled_default
+    if extractor is None:
+        raise ValueError(
+            "The parent plan has no participating executor for memory learning."
+        )
+    if extractor not in config.agents:
+        raise ValueError(f"Memory extractor '{extractor}' is not a configured agent.")
+    return extractor

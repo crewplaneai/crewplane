@@ -181,6 +181,16 @@ reconstruct the effective plan. Observers receive topology updates; event logs
 are not the authority for reconstruction. See
 [ADR 0020](adr/0020-bounded-workflow-iteration.md) for the decision and tradeoffs.
 
+## Project Memory Boundary
+
+Artifact services capture project Markdown and guard writes against concurrent
+edits. The CLI coordinates a batched selector before parent history lookup.
+Core validates selected IDs and freezes locally rendered lessons by role
+and known item. Runtime binds original answers to published bytes. After
+the parent result, cleanup and lock release, the CLI coordinates extraction
+and reporting. Core verifies citations and independent check support.
+See [ADR 0021](adr/0021-project-memory.md).
+
 ## Extending This Architecture
 ### LLM API invoker adapter (future)
 Implement `InvokerAdapterPort.create_invoker(...)` and return an `AgentInvoker` compatible object.

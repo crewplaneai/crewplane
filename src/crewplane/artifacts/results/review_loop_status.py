@@ -7,7 +7,10 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import NotRequired, Protocol, TypedDict
 
-from crewplane.architecture.contracts.artifacts import build_review_audit_directory_name
+from crewplane.architecture.contracts.artifacts import (
+    build_review_audit_directory_name,
+    build_task_round_filename,
+)
 from crewplane.architecture.ports.artifacts import StageTaskSpec
 from crewplane.architecture.safe_file_reads import read_contained_bytes
 from crewplane.architecture.safe_files import contained_regular_file
@@ -42,6 +45,8 @@ class ReviewLoopStatusOutputEntry(TypedDict):
     size_bytes: int
     audit_round_num: int | None
     round_num: int
+    producer_audit: NotRequired[int]
+    producer_round: NotRequired[int]
 
 
 class ReviewLoopStatusPayload(TypedDict):
@@ -97,6 +102,18 @@ class ReviewLoopStatusEntry:
     size_bytes: int
     audit_round_num: int | None
     round_num: int
+    producer_audit: int | None = None
+    producer_round: int | None = None
+
+    @property
+    def producer_file(self) -> Path:
+        if self.producer_audit is None or self.producer_round is None:
+            return self.output_file
+        return (
+            self.output_file.parent.parent
+            / build_review_audit_directory_name(self.producer_audit)
+            / build_task_round_filename(self.task_id, self.producer_round)
+        )
 
 
 @dataclass(frozen=True)
@@ -198,6 +215,7 @@ def validate_status_metadata(
 def resolve_status_outputs(
     payload: dict[str, object],
     stage_dir: Path,
+    max_output_bytes: int | None = None,
 ) -> tuple[
     tuple[ReviewLoopStatusEntry, ...],
     tuple[ReviewLoopStatusEntry, ...],
@@ -207,12 +225,14 @@ def resolve_status_outputs(
         "canonical_executor_outputs",
         ProviderRole.EXECUTOR,
         stage_dir,
+        max_output_bytes,
     )
     reviewer_outputs = parse_status_entries(
         payload,
         "reviewer_outputs",
         ProviderRole.REVIEWER,
         stage_dir,
+        max_output_bytes,
     )
     return canonical_outputs, reviewer_outputs
 
@@ -270,12 +290,15 @@ def parse_status_entries(
     field_name: str,
     expected_role: ProviderRole,
     stage_dir: Path,
+    max_output_bytes: int | None = None,
 ) -> tuple[ReviewLoopStatusEntry, ...]:
     raw_entries = payload.get(field_name)
     if not isinstance(raw_entries, list):
         raise status_error(f"{field_name} must be a list")
     return tuple(
-        parse_status_entry(raw_entry, field_name, index, expected_role, stage_dir)
+        parse_status_entry(
+            raw_entry, field_name, index, expected_role, stage_dir, max_output_bytes
+        )
         for index, raw_entry in enumerate(raw_entries)
     )
 
@@ -286,6 +309,7 @@ def parse_status_entry(
     index: int,
     expected_role: ProviderRole,
     stage_dir: Path,
+    max_output_bytes: int | None = None,
 ) -> ReviewLoopStatusEntry:
     if not isinstance(raw_entry, dict):
         raise status_error(f"{field_name}[{index}] must be an object")
@@ -299,6 +323,23 @@ def parse_status_entry(
     audit_round_num = optional_positive_entry_int(
         raw_entry, field_name, index, "audit_round_num"
     )
+    producer_audit = optional_positive_entry_int(
+        raw_entry, field_name, index, "producer_audit"
+    )
+    producer_round = optional_positive_entry_int(
+        raw_entry, field_name, index, "producer_round"
+    )
+    if (producer_audit is not None or producer_round is not None) and (
+        expected_role != ProviderRole.EXECUTOR
+        or round_num != 1
+        or audit_round_num is None
+        or producer_audit is None
+        or producer_audit >= audit_round_num
+        or producer_round is None
+    ):
+        raise status_error(
+            f"{field_name}[{index}] has invalid seed producer coordinates"
+        )
     if raw_role != expected_role.value:
         raise status_error(
             f"{field_name}[{index}].role must be '{expected_role.value}', "
@@ -314,7 +355,9 @@ def parse_status_entry(
     output_file = resolve_status_output_file(
         stage_dir, relative_path, field_name, index
     )
-    payload = read_contained_bytes(output_file.parent, output_file.name)
+    payload = read_contained_bytes(
+        output_file.parent, output_file.name, max_output_bytes
+    )
     if len(payload) != size_bytes or hashlib.sha256(payload).hexdigest() != sha256:
         raise status_error(f"{field_name}[{index}] bytes do not match its descriptor")
     return ReviewLoopStatusEntry(
@@ -327,6 +370,8 @@ def parse_status_entry(
         size_bytes=size_bytes,
         audit_round_num=audit_round_num,
         round_num=round_num,
+        producer_audit=producer_audit,
+        producer_round=producer_round,
     )
 
 
