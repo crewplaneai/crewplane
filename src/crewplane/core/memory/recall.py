@@ -6,10 +6,11 @@ import json
 from collections.abc import Callable
 from dataclasses import dataclass, replace
 from itertools import chain, zip_longest
+from typing import Literal, NotRequired, TypedDict
 
 from crewplane.version import SCHEMA_VERSION
 
-from .markdown import parse_markdown
+from .markdown import markdown_lines, parse_markdown
 from .models import FrozenModel
 from .policy import (
     RECALL_CANDIDATE_CHARS,
@@ -18,7 +19,7 @@ from .policy import (
 )
 from .query import MemoryQuery
 from .retrieval import RoleRetrieval, fuse_candidates, select_sections
-from .sections import PreparedMemory
+from .sections import MarkdownSection, PreparedMemory
 from .selection import MemorySelection, complete_lesson_inputs, lesson_input
 
 
@@ -43,7 +44,7 @@ def _unique_fields(pairs: list[tuple[str, object]]) -> dict[str, object]:
     return result
 
 
-def _choices(markdown: str) -> dict[str, tuple[str, ...]]:
+def _response_content(markdown: str) -> str:
     # The verified result also contains the runner's report headings and footer.
     blocks = [
         token
@@ -53,12 +54,17 @@ def _choices(markdown: str) -> dict[str, tuple[str, ...]]:
     if len(blocks) != 1 or blocks[0].info.strip() != "crewplane-memory-recall":
         raise ValueError("Expected one fenced crewplane-memory-recall response.")
     block = blocks[0]
-    if not block.map or not markdown.splitlines()[block.map[1] - 1].strip().startswith(
-        block.markup
-    ):
-        raise ValueError("Unclosed recall response fence.")
+    if block.map:
+        closing_line = markdown_lines(markdown)[block.map[1] - 1]
+        if closing_line.strip().startswith(block.markup):
+            return block.content
+    raise ValueError("Unclosed recall response fence.")
+
+
+def _choices(markdown: str) -> dict[str, tuple[str, ...]]:
+    content = _response_content(markdown)
     try:
-        payload = json.loads(block.content, object_pairs_hook=_unique_fields)
+        payload = json.loads(content, object_pairs_hook=_unique_fields)
     except RecursionError as exc:
         raise ValueError("Recall response is too deeply nested.") from exc
     response = _Response.model_validate(payload)
@@ -71,23 +77,43 @@ def _choices(markdown: str) -> dict[str, tuple[str, ...]]:
 
 
 def empty_selections(roles: tuple[RoleRetrieval, ...]) -> tuple[MemorySelection, ...]:
+    """Return empty selections in role order, using model mode for eligible roles."""
     return tuple(
         select_sections(role, mode="model" if role.eligible else "none")
         for role in roles
     )
 
 
+class _Target(TypedDict):
+    target_id: str
+    node_id: str
+    role: Literal["executor", "reviewer"]
+    item_index: int | None
+    inputs: list[int]
+    max_records: int
+    max_chars: int
+    candidate_ids: NotRequired[tuple[str, ...]]
+
+
 @dataclass(frozen=True)
 class RecallRequest:
+    """A selector batch with per-target candidate IDs and their frozen section keys.
+
+    Target IDs index the original roles, including gaps for ineligible roles.
+    Candidate IDs are local to this batch and shared across targets.
+    """
+
     roles: tuple[RoleRetrieval, ...]
     candidates: str
     membership: dict[str, tuple[str, ...]]
     section_ids: dict[str, str]
 
-    def variables(self, instruction_chars: int = 0) -> dict[str, str]:
+    def _indexed_targets(
+        self,
+    ) -> tuple[dict[tuple[str, str, bool], int], list[_Target]]:
         # Literal collections share the same instructions across items and roles.
         inputs: dict[tuple[str, str, bool], int] = {}
-        targets = []
+        targets: list[_Target] = []
         for index, role in enumerate(self.roles):
             key = f"t{index}"
             if key not in self.membership:
@@ -97,7 +123,7 @@ class RecallRequest:
                 kind = item.source if item.source in {"workflow", "item"} else item.kind
                 entry = (kind, item.text, item.joins_previous)
                 references.append(inputs.setdefault(entry, len(inputs)))
-            target: dict[str, object] = {
+            target: _Target = {
                 "target_id": key,
                 "node_id": role.node_id,
                 "role": role.role,
@@ -109,6 +135,15 @@ class RecallRequest:
             if len(self.membership[key]) < len(self.section_ids):
                 target["candidate_ids"] = self.membership[key]
             targets.append(target)
+        return inputs, targets
+
+    def variables(self, instruction_chars: int = 0) -> dict[str, str]:
+        """Serialize tasks in role order and share inputs by first occurrence.
+
+        Raise ValueError if the shared text alone exceeds the selector budget
+        or if the serialized tasks, candidates and instructions exceed it together.
+        """
+        inputs, targets = self._indexed_targets()
         if sum(len(text) for _, text, _ in inputs) > RECALL_REQUEST_CHARS:
             raise ValueError("The shared recall inputs exceed the selector budget.")
         tasks = _json(
@@ -125,11 +160,20 @@ class RecallRequest:
         return {"memory_tasks": tasks, "memory_candidates": self.candidates}
 
     def resolve(self, markdown: str) -> tuple[MemorySelection, ...]:
+        """Validate the entire response before returning selections in role order.
+
+        Each target must appear once and may choose only distinct IDs offered
+        to it. Invalid responses raise ValueError. Each role's choices are
+        considered in model order, subject to duplicate and budget checks.
+        """
         choices = _choices(markdown)
         if choices.keys() != self.membership.keys():
             raise ValueError("Recall must cover exactly the supplied task roles.")
         for key, ids in choices.items():
-            if len(ids) != len(set(ids)) or not set(ids).issubset(self.membership[key]):
+            unique_ids = set(ids)
+            if len(ids) != len(unique_ids) or not unique_ids.issubset(
+                self.membership[key]
+            ):
                 raise ValueError("Repeated or ineligible recall section.")
         return tuple(
             select_sections(
@@ -154,6 +198,13 @@ def recall_request(
     rank_queries: RankQueries,
     deadline: float | None = None,
 ) -> RecallRequest | tuple[MemorySelection, ...]:
+    """Build a selector request or return empty selections in role order.
+
+    Offer all checked lessons when they fit. Otherwise, take turns across
+    ranked targets, skipping lessons that exceed the remaining budget.
+    Return empty selections if no target qualifies or no lesson can be
+    offered. Ranking errors and compilation timeouts propagate.
+    """
     targets = {
         f"t{i}": role
         for i, role in enumerate(within_compilation_deadline(roles, deadline))
@@ -169,33 +220,84 @@ def recall_request(
     }
     if not eligible:
         return empty_selections(roles)
-    whole = complete_lesson_inputs(
-        ((f"m{i}", section) for i, section in enumerate(eligible.values())),
-        RECALL_CANDIDATE_CHARS,
-    )
-    if whole is not None:
-        ids = {f"m{i}": key for i, key in enumerate(eligible)}
-        return RecallRequest(roles, whole, dict.fromkeys(targets, tuple(ids)), ids)
+
+    full_request = _full_collection_request(roles, targets, eligible)
+    if full_request is not None:
+        return full_request
 
     view, rankings = rank_queries(
         corpus, {key: role.query for key, role in targets.items()}
     )
     if view is not corpus:
         roles = tuple(replace(role, corpus=view) for role in roles)
-    lists = {}
-    for key, role in within_compilation_deadline(targets.items(), deadline):
-        ranks = fuse_candidates(role, rankings[key], ())
-        lists[key] = tuple(
-            r.section_id
-            for r in sorted(ranks, key=lambda r: (not r.identifier, r.lexical))
-            if r.section_id in eligible
+    ranked_ids = _ranked_section_ids(targets, rankings, eligible, deadline)
+    return _ranked_request(roles, ranked_ids, eligible, deadline)
+
+
+def _full_collection_request(
+    roles: tuple[RoleRetrieval, ...],
+    targets: dict[str, RoleRetrieval],
+    eligible: dict[str, MarkdownSection],
+) -> RecallRequest | None:
+    all_candidates = complete_lesson_inputs(
+        ((f"m{i}", section) for i, section in enumerate(eligible.values())),
+        RECALL_CANDIDATE_CHARS,
+    )
+    if all_candidates is None:
+        return None
+    section_ids = {f"m{i}": key for i, key in enumerate(eligible)}
+    membership = dict.fromkeys(targets, tuple(section_ids))
+    return RecallRequest(roles, all_candidates, membership, section_ids)
+
+
+def _ranked_request(
+    roles: tuple[RoleRetrieval, ...],
+    ranked_ids: dict[str, tuple[str, ...]],
+    eligible: dict[str, MarkdownSection],
+    deadline: float | None,
+) -> RecallRequest | tuple[MemorySelection, ...]:
+    entries, aliases = _pack_candidates(ranked_ids, eligible, deadline)
+    if not entries:
+        return empty_selections(roles)
+    membership = {
+        target: tuple(aliases[key] for key in keys if key in aliases)
+        for target, keys in ranked_ids.items()
+    }
+    return RecallRequest(
+        roles,
+        "[" + ",".join(entries) + "]",
+        membership,
+        {short: full for full, short in aliases.items()},
+    )
+
+
+def _ranked_section_ids(
+    targets: dict[str, RoleRetrieval],
+    rankings: dict[str, tuple[str, ...]],
+    eligible: dict[str, MarkdownSection],
+    deadline: float | None,
+) -> dict[str, tuple[str, ...]]:
+    ranked_ids = {}
+    for target, role in within_compilation_deadline(targets.items(), deadline):
+        ranks = fuse_candidates(role, rankings[target], ())
+        ordered = sorted(ranks, key=lambda rank: (not rank.identifier, rank.lexical))
+        ranked_ids[target] = tuple(
+            rank.section_id for rank in ordered if rank.section_id in eligible
         )
+    return ranked_ids
+
+
+def _pack_candidates(
+    ranked_ids: dict[str, tuple[str, ...]],
+    eligible: dict[str, MarkdownSection],
+    deadline: float | None,
+) -> tuple[list[str], dict[str, str]]:
     # Offer one result per target in turn so a long first list cannot crowd out peers.
-    ranked = chain.from_iterable(zip_longest(*lists.values()))
+    round_robin = chain.from_iterable(zip_longest(*ranked_ids.values()))
     aliases: dict[str, str] = {}
     entries: list[str] = []
     remaining = RECALL_CANDIDATE_CHARS - 2
-    for key in within_compilation_deadline(dict.fromkeys(ranked), deadline):
+    for key in within_compilation_deadline(dict.fromkeys(round_robin), deadline):
         if key is None:
             continue
         short_id = f"m{len(entries)}"
@@ -205,15 +307,4 @@ def recall_request(
             aliases[key] = short_id
             entries.append(entry)
             remaining -= cost
-    if not entries:
-        return empty_selections(roles)
-    membership = {
-        target: tuple(aliases[i] for i in keys if i in aliases)
-        for target, keys in lists.items()
-    }
-    return RecallRequest(
-        roles,
-        "[" + ",".join(entries) + "]",
-        membership,
-        {short: full for full, short in aliases.items()},
-    )
+    return entries, aliases

@@ -105,7 +105,9 @@ class MockAgentInvoker:
             case "echo":
                 if is_reviewer_context(context):
                     return review_contract_resolution("echo_review_contract")
-                return OutputResolution(content=prompt, source="echo")
+                return self._default_output or OutputResolution(
+                    content=prompt, source="echo"
+                )
             case "lorem":
                 if is_reviewer_context(context):
                     return review_contract_resolution("lorem_review_contract")

@@ -1,7 +1,9 @@
 def find_exception[E: BaseException](
-    error: BaseException | None, error_type: type[E]
+    error: BaseException | None,
+    error_type: type[E],
+    context_boundary: BaseException | None = None,
 ) -> E | None:
-    """Find a matching exception among grouped and chained failures."""
+    """Search groups and causes, stopping implicit chains at the caller's handler."""
     pending = [error] if error is not None else []
     seen: set[int] = set()
     while pending:
@@ -13,7 +15,9 @@ def find_exception[E: BaseException](
             return current
         if isinstance(current, BaseExceptionGroup):
             pending.extend(current.exceptions)
-        for related in (current.__cause__, current.__context__):
-            if related is not None:
-                pending.append(related)
+        if current.__cause__ is not None:
+            pending.append(current.__cause__)
+        context = current.__context__
+        if context is not None and context is not context_boundary:
+            pending.append(context)
     return None

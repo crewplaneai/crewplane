@@ -10,6 +10,7 @@ from crewplane.bootstrap import build_runtime_config_snapshot
 from crewplane.core.memory import policy
 from crewplane.core.memory.lexical import LexicalCorpus
 from crewplane.core.memory.query import MemoryQuery, token_edge, trailing_token_context
+from crewplane.core.memory.retrieval import fuse_candidates, select_sections
 from crewplane.core.preflight import (
     PreflightCompileOptions,
     PreflightWorkflowSource,
@@ -139,9 +140,6 @@ def test_captured_file_hint_tuple_preserves_utf8_across_decoder_chunks():
 
 
 def select_role_sections(role):
-    from crewplane.core.memory.lexical import LexicalCorpus
-    from crewplane.core.memory.retrieval import fuse_candidates, select_sections
-
     ranks = fuse_candidates(
         role, LexicalCorpus(role.corpus.sections).rank(role.query), ()
     )
@@ -203,10 +201,27 @@ def test_finalization_requires_captured_role_results(tmp_path: Path):
         finalize_preflight(captured, ())
 
 
+@pytest.mark.parametrize(
+    ("changes", "error"),
+    [
+        ({"rendered": "No sections selected"}, "complete rendered sections"),
+        ({"max_records": 1}, "captured role inputs"),
+        ({}, "captured role eligibility"),
+        ({"retrieval_mode": "model", "duplicates": ("unknown",)}, "Markdown snapshot"),
+    ],
+)
+def test_finalization_reports_first_selection_error(tmp_path: Path, changes, error):
+    (tmp_path / "request.txt").write_bytes(b"protected reads")
+    captured = capture_preflight(*capture(tmp_path))
+    (role,) = captured.memory_roles
+    selection = select_sections(role).model_copy(update=changes)
+
+    with pytest.raises(ValueError, match=error):
+        finalize_preflight(captured, (selection,))
+
+
 @pytest.mark.parametrize("selected", [True, False])
 def test_finalization_rejects_results_from_another_snapshot(tmp_path, selected):
-    from crewplane.core.memory.retrieval import select_sections
-
     (tmp_path / "request.txt").write_bytes(b"protected reads")
     captured = capture_preflight(*capture(tmp_path))
     (role,) = captured.memory_roles

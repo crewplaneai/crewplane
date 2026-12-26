@@ -115,9 +115,10 @@ def test_query_contributions_preserve_order_sources_and_literal_whitespace(
             else "Start\nchosen-goal tail\tPlain\ttext\nchosen-goal work"
         )
         assert "workflow" not in [item.source for item in selection.query.contributions]
-        assert [(item.source, item.reason) for item in selection.query.exclusions] == [
-            (f"work:{role}:0:1", "environment values are excluded")
-        ]
+        (exclusion,) = selection.query.exclusions
+        assert exclusion.source == f"work:{role}:0:1"
+        assert exclusion.reason == "environment values are excluded"
+        assert exclusion.before_contribution == (3 if role == "reviewer" else 2)
 
 
 def test_review_inherits_the_complete_identifier_from_executor_static_input(tmp_path):

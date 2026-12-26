@@ -71,6 +71,35 @@ def test_literal_items_freeze_separate_role_inputs_and_render_on_expansion(
             PreflightExecutionPlan.model_validate(damaged)
 
 
+def test_literal_items_schedule_both_roles_in_item_order(tmp_path: Path) -> None:
+    path = copy_foreach_fixture(tmp_path)
+    parent, body = workflow_document(path)
+    parent["memory"] = True
+    group = next(node for node in parent["nodes"] if node["id"] == "chunks")
+    group["items"] = [{"file": "a.md"}, {"file": "b.py"}]
+    write_workflow_document(path, parent, body)
+    child = tmp_path / "analyze.md"
+    analysis, body = workflow_document(child)
+    node = next(node for node in analysis["nodes"] if node["id"] == "analyze")
+    node["mode"] = "sequential"
+    node["providers"].append({"provider": "beta", "role": "reviewer"})
+    write_workflow_document(child, analysis, body)
+
+    source = load_workflow_source_for_preflight(path, tmp_path)
+    preview = compile_memory_workflow(tmp_path, source, markdown_memory())
+    assert not preview.has_errors(), preview.diagnostics
+    selections = memory_plan(preview, tmp_path).foreach_templates[0].memory_selections
+    assert [(s.item_index, s.role) for s in selections] == [
+        (0, "executor"),
+        (0, "reviewer"),
+        (1, "executor"),
+        (1, "reviewer"),
+    ]
+    for selection in selections:
+        assert group["items"][selection.item_index]["file"] in selection.query.text
+        assert not selection.query.exclusions
+
+
 def test_disabled_memory_overrides_foreach_and_imports_before_compilation(tmp_path):
     path = copy_foreach_fixture(tmp_path)
     for workflow in (path, path.with_name("child.md"), path.with_name("analyze.md")):

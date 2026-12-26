@@ -23,6 +23,7 @@ from crewplane.observability import ObservabilityHub, PersistentRunLogger
 from crewplane.runtime.agent.process.drain import unconfirmed_process_cleanup
 from crewplane.runtime.agent.process.session import wait_for_owned_task
 
+from .blocking_work import settled_run_result
 from .preflight import write_preflight_diagnostics
 from .terminalization import (
     TerminalizationCoordinator,
@@ -51,16 +52,29 @@ async def settle_run_publication[**Parameters, Result](
     lifecycle transition before propagating cancellation. Retain a worker failure
     as its cause when both occur.
     """
+    return await _settle_publication(partial(operation, *args, **kwargs), None)
+
+
+async def _settle_publication[Result](
+    operation: Callable[[], Result],
+    prior_cancellation: asyncio.CancelledError | None,
+) -> tuple[Result, asyncio.CancelledError | None]:
     worker = asyncio.get_running_loop().run_in_executor(
-        None, copy_context().run, partial(operation, *args, **kwargs)
+        None, copy_context().run, operation
     )
     cancellation = await wait_for_owned_task(worker)
     try:
-        result = worker.result()
+        result = settled_run_result(worker)
     except BaseException as exc:
-        if cancellation is not None:
+        if cancellation is None:
+            raise
+        if prior_cancellation is None:
             raise cancellation from exc
-        raise
+        # Re-raising would otherwise create a cycle and lose the original context.
+        if exc.__context__ is prior_cancellation:
+            exc.__context__ = prior_cancellation.__context__
+        cause = prior_cancellation.__cause__
+        raise prior_cancellation from (exc if cause is None else cause)
     return result, cancellation
 
 
@@ -74,6 +88,16 @@ async def run_owned_publication[**Parameters, Result](
     if cancellation is not None:
         raise cancellation
     return result
+
+
+async def publish_failure_summary(
+    print_summary: Callable[[], None], error: BaseException
+) -> None:
+    """Drain summary output without replacing an earlier cancellation."""
+    if isinstance(error, asyncio.CancelledError):
+        await _settle_publication(print_summary, error)
+    else:
+        await run_owned_publication(print_summary)
 
 
 async def terminalize_cancelled_run_setup(

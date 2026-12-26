@@ -41,7 +41,7 @@ def invocation_record(report_count: object = 2) -> dict[str, object]:
 
 
 @pytest.mark.parametrize(
-    "invalid", [None, "attempt", "target", "field", "count", "order"]
+    "invalid", [None, "attempt", "target", "digest", "field", "count", "order"]
 )
 def test_observation_round_trip_and_rejection_preserve_usage(invalid):
     item = dict(
@@ -64,6 +64,7 @@ def test_observation_round_trip_and_rejection_preserve_usage(invalid):
             {
                 "attempt": {"attempt": 2},
                 "target": {"targets": ["test_title[secret]"]},
+                "digest": {"target_sha256": "not-a-digest"},
                 "field": {"message": "private"},
                 "count": {"failed": 1},
             }[invalid]
@@ -72,9 +73,13 @@ def test_observation_round_trip_and_rejection_preserve_usage(invalid):
     event = event_from_record(record)
     assert event.payload.provider_tokens["total"] == 13
     serialized = execution_event_log_record(event)
-    assert serialized["checks"] == (
-        {"observations": [], "incomplete": True} if invalid else checks
-    )
+    if invalid:
+        assert serialized["checks"] == {"observations": [], "incomplete": True}
+    else:
+        assert serialized["checks"] == {
+            "observations": [item | {"target_sha256": None}],
+            "incomplete": False,
+        }
 
 
 def test_event_reader_rejects_invalid_utf8_log(tmp_path: Path) -> None:

@@ -3,6 +3,7 @@ from __future__ import annotations
 import asyncio
 import hashlib
 import json
+from datetime import UTC, datetime
 from pathlib import Path
 from unittest.mock import patch
 
@@ -27,6 +28,7 @@ from crewplane.artifacts.naming import node_state_relative_path
 from crewplane.cli.run.execution import execute_workflow_run
 from crewplane.core.config import MemorySettings
 from crewplane.core.execution_state import ResumeOrigin, ReviewCheckpointResumeSummary
+from crewplane.core.memory.lesson_comparison import revision_digest
 from crewplane.core.memory.lesson_rendering import render_candidate
 from crewplane.core.memory.markdown import MAX_MARKDOWN_LINES
 from crewplane.core.memory.models import (
@@ -34,6 +36,7 @@ from crewplane.core.memory.models import (
     EvidenceReceipt,
     digest_payload,
 )
+from crewplane.core.memory.sections import section_markdown
 from crewplane.core.preflight import PreflightWorkflowSource
 from crewplane.core.preflight.source import load_workflow_source_for_preflight
 from crewplane.core.review_contract import render_no_findings_review_contract
@@ -1040,6 +1043,31 @@ def test_frozen_scope_preserves_joins_and_exclusions_without_recalled_text(tmp_p
 
 
 @requires_project_memory
+def test_node_context_keeps_only_matching_scopes_and_first_seen_revisions(tmp_path):
+    _, parent, _, _, _ = setup_parent(tmp_path)
+    (selection,) = parent.plan.memory_selections
+    first, second, other = section_markdown(
+        "MEMORY.md", b"- First.\n- Second.\n- Other.\n"
+    )
+    selections = [
+        selection.model_copy(update={"node_id": "other", "selected": (other,)}),
+        selection.model_copy(update={"selected": (second,)}),
+        selection.model_copy(update={"role": "reviewer", "selected": (first, second)}),
+    ]
+    plan = parent.plan.model_copy(update={"memory_selections": selections})
+    clear_packet(parent)
+
+    packet = capture_evidence(plan, parent.stages_dir, parent.results_dir)
+
+    (context,) = packet.nodes
+    assert context.task_scope[0].startswith("executor and reviewer: ")
+    assert context.recalled_revisions == (
+        ("MEMORY.md", revision_digest(second)),
+        ("MEMORY.md", revision_digest(first)),
+    )
+
+
+@requires_project_memory
 @pytest.mark.parametrize(
     ("kind", "inline_kind"),
     [
@@ -1131,6 +1159,22 @@ def test_verified_sources_tamper_rejection_and_saved_packet_reuse(tmp_path: Path
         capture_evidence(parent.plan, parent.stages_dir, parent.results_dir)
 
 
+@requires_project_memory
+@patch("crewplane.artifacts.memory.evidence.datetime")
+def test_saved_packet_rejects_changed_outcome_without_overwriting(clock, tmp_path):
+    clock.now.return_value = datetime(2026, 1, 1, tzinfo=UTC)
+    _, parent, original, _, _ = setup_parent(tmp_path)
+    manifest_path = parent.stages_dir / "manifests/run.json"
+    manifest = json.loads(manifest_path.read_bytes())
+    manifest.update(status="failed", failure_message="Interrupted.")
+    atomic_write_json(manifest_path, manifest)
+
+    with pytest.raises(ValueError, match="no longer matches retained sources"):
+        capture_evidence(parent.plan, parent.stages_dir, parent.results_dir)
+
+    assert read_packet(parent.stages_dir, original) == original
+
+
 @pytest.mark.parametrize(
     "corruption",
     [
@@ -1200,6 +1244,20 @@ def test_generated_evidence_isolates_invalid_retained_sources(
         (parent.stages_dir / expansion_directory("chunks") / "expansion.json").unlink()
         with pytest.raises(IncompleteEvidence, match="chunks"):
             capture_evidence(parent.plan, parent.stages_dir, parent.results_dir)
+
+        manifest_path = parent.stages_dir / "manifests/run.json"
+        manifest = json.loads(manifest_path.read_bytes())
+        manifest.update(status="failed", failure_message="Group interrupted.")
+        atomic_write_json(manifest_path, manifest)
+        with pytest.raises(IncompleteEvidence, match="chunks"):
+            capture_evidence(parent.plan, parent.stages_dir, parent.results_dir)
+
+        (parent.stages_dir / "logs/events.ndjson").unlink()
+        partial = capture_evidence(parent.plan, parent.stages_dir, parent.results_dir)
+        assert partial.omissions[0] == (
+            "Generated group chunks: frozen expansion is unavailable or invalid."
+        )
+        assert any(item.node_id == "planner" for item in partial.answers().values())
         return
     assert [receipt.node_id for receipt in packet.evidence] == list(node_ids)
     expanded = reconstruct_expansions(parent.plan, parent.stages_dir)
@@ -1469,6 +1527,14 @@ def test_checkpoint_reuse_distinguishes_mixed_new_work(
             for value in packet.nodes[0].provenance
         )
         assert any("archived-run" in value for value in packet.nodes[0].provenance)
+
+        clear_packet(parent)
+        state_path.unlink()
+        with pytest.raises(
+            IncompleteEvidence, match="Incomplete invocation history"
+        ) as error:
+            capture_evidence(parent.plan, parent.stages_dir, parent.results_dir)
+        assert isinstance(error.value.__cause__, FileNotFoundError)
     else:
         events = parent.stages_dir / "logs/events.ndjson"
         records = [json.loads(line) for line in events.read_text().splitlines()]
@@ -1483,6 +1549,10 @@ def test_checkpoint_reuse_distinguishes_mixed_new_work(
             newline="\n",
         )
         with pytest.raises(NoEligibleEvidence, match="entirely reused"):
+            capture_evidence(parent.plan, parent.stages_dir, parent.results_dir)
+
+        state_path.unlink()
+        with pytest.raises(NoEligibleEvidence, match="retained evidence unavailable"):
             capture_evidence(parent.plan, parent.stages_dir, parent.results_dir)
 
 

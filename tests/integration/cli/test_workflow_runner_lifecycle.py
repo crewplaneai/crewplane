@@ -5,6 +5,7 @@ import io
 import json
 from pathlib import Path
 from threading import Event
+from typing import Any
 from unittest.mock import Mock
 
 import pytest
@@ -17,7 +18,13 @@ from crewplane.artifacts.manager import OutputManager
 from crewplane.artifacts.resume.decision import ResumeDecision
 from crewplane.artifacts.resume.validation import ValidatedResumeFrontier
 from crewplane.artifacts.run_history import RunHistoryRecord
-from crewplane.cli.run import execution, execution_helpers, execution_resume, preflight
+from crewplane.cli.run import (
+    execution,
+    execution_helpers,
+    execution_preflight,
+    execution_resume,
+    preflight,
+)
 from crewplane.cli.run.observability import WorkflowCancelledByUser
 from crewplane.cli.run.resume import ResumePlan
 from crewplane.core.preflight import PreflightExecutionPlan
@@ -28,6 +35,26 @@ from tests.integration.cli.workflow_runner_support import (
     run_workflow,
     runner_workflow,
 )
+
+
+def test_preflight_prints_mock_notice_outside_event_loop(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.chdir(tmp_path)
+    console = Console(file=io.StringIO(), force_terminal=False)
+    printed = Event()
+    original = console.print
+
+    def check_notice(*args: object, **kwargs: Any) -> None:
+        if args and "Mock invoker active" in str(args[0]):
+            with pytest.raises(RuntimeError, match="no running event loop"):
+                asyncio.get_running_loop()
+            printed.set()
+        original(*args, **kwargs)
+
+    monkeypatch.setattr(console, "print", check_notice)
+    asyncio.run(run_workflow(runner_workflow(), mock_runner_config(), console))
+    assert printed.is_set()
 
 
 @pytest.mark.parametrize("phase", ["snapshot", "compilation"])
@@ -45,7 +72,7 @@ def test_preflight_preserves_exception_dispatch(
         if phase == "snapshot"
         else "compile_preview_async"
     )
-    monkeypatch.setattr(execution, operation, Mock(side_effect=failure))
+    monkeypatch.setattr(execution_preflight, operation, Mock(side_effect=failure))
     converted = phase == "snapshot" or error_type is AdapterContractError
 
     with pytest.raises(typer.Exit if converted else error_type) as raised:
@@ -302,7 +329,8 @@ def test_hydration_failure_terminalizes_with_the_expanded_plan(
 
 @pytest.mark.race
 @pytest.mark.parametrize(
-    "phase", ["snapshot", "compilation", "materialization", "hydration"]
+    "phase",
+    ["context", "snapshot", "compilation", "identity", "materialization", "hydration"],
 )
 @pytest.mark.parametrize("worker_fails", [False, True])
 def test_blocking_setup_settles_before_cancellation(
@@ -318,6 +346,8 @@ def test_blocking_setup_settles_before_cancellation(
         workflow = runner_workflow("{{file:input.txt}}")
     console = Console(file=io.StringIO(), force_terminal=False)
     operations = {
+        "context": "build_workflow_run_context",
+        "identity": "workflow_identity_for_source",
         "snapshot": "build_runtime_config_snapshot",
         "compilation": "collect_workspace_source_policy",
         "materialization": "materialize_preflight_success",
@@ -341,9 +371,12 @@ def test_blocking_setup_settles_before_cancellation(
         monkeypatch.setattr(
             execution_resume, "fulfill_historical_branch_exports", Mock()
         )
-    module = {"hydration": execution_resume, "compilation": preflight}.get(
-        phase, execution
-    )
+    module = {
+        "context": execution,
+        "identity": execution,
+        "hydration": execution_resume,
+        "compilation": preflight,
+    }.get(phase, execution_preflight)
     operation = getattr(module, operations[phase])
 
     def block_operation(*args: object, **kwargs: object) -> object:
@@ -442,7 +475,7 @@ def test_runner_shutdown_settles_run_work_before_releasing_ownership(
         asyncio.run(run_workflow(workflow, config, console))
         module, name = execution_helpers, "fulfill_branch_exports_from_history"
     else:
-        module = execution
+        module = execution_preflight if phase == "materialization" else execution
         name = {
             "lock": "acquire_same_context_lock",
             "materialization": "materialize_preflight_success",

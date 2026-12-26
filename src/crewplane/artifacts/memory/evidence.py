@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 import json
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from datetime import UTC, datetime
 from typing import TYPE_CHECKING, Literal
 
@@ -38,6 +38,7 @@ if TYPE_CHECKING:
     from crewplane.core.memory.models import EvidenceReceipt
     from crewplane.core.memory.packets import EvidencePacket
     from crewplane.core.memory.query import MemoryQuery
+    from crewplane.core.memory.query_capture import QueryContribution
     from crewplane.core.memory.selection import MemorySelection
     from crewplane.core.preflight.compiled_records import PreflightExecutionNode
     from crewplane.core.preflight.models import PreflightExecutionPlan
@@ -58,28 +59,9 @@ def capture_evidence(
     """Reverify source bindings even when reusing an existing sealed packet."""
     manifest, outcome = _read_completed_manifest(plan, stages_dir)
     collected = _collect_node_evidence(plan, manifest, stages_dir, results_dir)
-    if not any(item.kind == "agent_output" for item in collected.evidence):
-        raise NoEligibleEvidence(
-            "No new usable retained evidence from memory-enabled nodes. "
-            + " ".join(collected.omissions)
-        )
-    packet = PacketContents(
-        parent_run_id=plan.run_id,
-        parent_run_key=plan.run_key_name,
-        workflow_signature=plan.workflow_signature,
-        parent_outcome=outcome,
-        captured_at=collected.captured_at,
-        qualifications=collected.qualifications,
-        nodes=collected.nodes,
-        evidence=collected.evidence,
-        omissions=collected.omissions,
-    ).seal()
+    packet = collected.seal(plan, outcome)
     saved = _read_saved_packet(plan, stages_dir, packet)
     if saved is not None:
-        if saved.packet_digest != packet.packet_digest:
-            raise ValueError(
-                "Saved memory evidence no longer matches retained sources."
-            )
         return saved
     save_packet(stages_dir, packet)
     return packet
@@ -108,7 +90,18 @@ def _read_saved_packet(
         raise ValueError(
             "Saved memory packet does not belong to the frozen parent plan."
         )
+    if saved.packet_digest != expected.packet_digest:
+        raise ValueError("Saved memory evidence no longer matches retained sources.")
     return saved
+
+
+def _matches_workflow(
+    plan: PreflightExecutionPlan, record: RunManifest | NodeState
+) -> bool:
+    return (
+        record.workflow_name == plan.workflow_name
+        and record.plan_schema_version == plan.plan_schema_version
+    )
 
 
 def _read_completed_manifest(
@@ -118,13 +111,9 @@ def _read_completed_manifest(
         read_contained_bytes(stages_dir, "manifests/run.json", SOURCE_BYTE_LIMIT)
     )
     outcome = manifest.status
-    matches = (
-        _matches_run(
-            plan, manifest.run_id, manifest.run_key_name, manifest.workflow_signature
-        )
-        and manifest.workflow_name == plan.workflow_name
-        and manifest.plan_schema_version == plan.plan_schema_version
-    )
+    matches = _matches_run(
+        plan, manifest.run_id, manifest.run_key_name, manifest.workflow_signature
+    ) and _matches_workflow(plan, manifest)
     if not matches and contained_regular_file(
         stages_dir, "manifests/memory/evidence.json"
     ):
@@ -138,13 +127,35 @@ def _read_completed_manifest(
     return manifest, outcome
 
 
-@dataclass(frozen=True)
+@dataclass
 class _CollectedNodeEvidence:
     captured_at: str
-    qualifications: tuple[str, ...]
-    evidence: tuple[EvidenceReceipt, ...]
-    omissions: tuple[str, ...]
-    nodes: tuple[NodeEvidenceContext, ...]
+    omissions: list[str]
+    nodes: list[NodeEvidenceContext] = field(default_factory=list)
+    evidence: list[EvidenceReceipt] = field(default_factory=list)
+
+    def seal(
+        self, plan: PreflightExecutionPlan, outcome: _CompletedOutcome
+    ) -> EvidencePacket:
+        if not any(item.kind == "agent_output" for item in self.evidence):
+            raise NoEligibleEvidence(
+                "No new usable retained evidence from memory-enabled nodes. "
+                + " ".join(self.omissions)
+            )
+        return PacketContents(
+            parent_run_id=plan.run_id,
+            parent_run_key=plan.run_key_name,
+            workflow_signature=plan.workflow_signature,
+            parent_outcome=outcome,
+            captured_at=self.captured_at,
+            qualifications=(
+                f"Parent workflow outcome: {outcome}. Success does not prove a lesson correct or tests passed.",
+                "Agent-reported claims require support. Captured checks record provider observations. Framework lifecycle and process outcomes are context only.",
+            ),
+            nodes=tuple(self.nodes),
+            evidence=tuple(self.evidence),
+            omissions=tuple(self.omissions),
+        ).seal()
 
 
 def _bounded_scope(query: MemoryQuery) -> str:
@@ -156,13 +167,7 @@ def _bounded_scope(query: MemoryQuery) -> str:
             parts.append("[source omitted]")
         if item.kind == "identifier" or not item.text:
             continue
-        if (
-            parts
-            and index not in gaps
-            and not (
-                item.joins_previous or parts[-1][-1].isspace() or item.text[0].isspace()
-            )
-        ):
+        if parts and index not in gaps and _needs_separator(parts[-1], item):
             parts.append("\n")
         if item.kind != "literal":
             substitutions.append((len(parts), item.kind))
@@ -171,6 +176,10 @@ def _bounded_scope(query: MemoryQuery) -> str:
     if len(query.contributions) in gaps:
         parts.append("[source omitted]")
     return _fit_scope(parts, substitutions)
+
+
+def _needs_separator(previous: str, item: QueryContribution) -> bool:
+    return not (item.joins_previous or previous[-1].isspace() or item.text[0].isspace())
 
 
 def _fit_scope(parts: list[str], substitutions: list[tuple[int, str]]) -> str:
@@ -195,12 +204,10 @@ def _fit_scope(parts: list[str], substitutions: list[tuple[int, str]]) -> str:
     return "".join(parts)[:limit] + suffix
 
 
-def _task_scope(selections: list[MemorySelection], node_id: str) -> tuple[str, ...]:
+def _task_scope(selections: list[MemorySelection]) -> tuple[str, ...]:
     roles_by_scope: dict[str, list[str]] = {}
     exclusions = []
     for selection in selections:
-        if selection.node_id != node_id:
-            continue
         query = selection.query
         roles_by_scope.setdefault(_bounded_scope(query), []).append(selection.role)
         if query.exclusions:
@@ -210,6 +217,18 @@ def _task_scope(selections: list[MemorySelection], node_id: str) -> tuple[str, .
             )
     scope = [f"{' and '.join(roles)}: {task}" for task, roles in roles_by_scope.items()]
     return tuple(scope + exclusions) or ("Frozen task scope unavailable.",)
+
+
+def _recalled_revisions(
+    selections: list[MemorySelection],
+) -> tuple[tuple[str, str], ...]:
+    return tuple(
+        dict.fromkeys(
+            (section.path, revision_digest(section))
+            for selection in selections
+            for section in selection.selected
+        )
+    )
 
 
 def _collect_node_evidence(
@@ -227,64 +246,22 @@ def _collect_node_evidence(
         read_invocations(stages_dir, plan.run_id),
         read_process_evidence(stages_dir, plan.run_id),
     )
-    captured_at = datetime.now(UTC).isoformat()
-    qualifications = (
-        f"Parent workflow outcome: {manifest.status}. Success does not prove a lesson correct or tests passed.",
-        "Agent-reported claims require support. Captured checks record provider observations. Framework lifecycle and process outcomes are context only.",
+    collected = _CollectedNodeEvidence(
+        datetime.now(UTC).isoformat(),
+        sources.expansion_omissions(expanded.invalid_groups),
     )
-    omissions = []
-    for template in plan.foreach_templates:
-        group = template.group_id
-        if group not in expanded.invalid_groups or not any(
-            node.memory for node in template.nodes
-        ):
-            continue
-        # A failed parent may never have reached this group. Once a child has
-        # produced work, its frozen expansion is needed to verify ownership.
-        if manifest.status == "succeeded" or any(
-            event["event_type"] == "invocation_finished"
-            and str(event["node_id"]).startswith(f"{group}.")
-            for event in sources.invocations.events
-        ):
-            raise IncompleteEvidence(f"Incomplete expansion for memory group {group}.")
-        omissions.append(
-            f"Generated group {group}: frozen expansion is unavailable or invalid."
-        )
-    evidence: list[EvidenceReceipt] = []
-    nodes = []
     for node in expanded.plan.nodes:
         if not node.memory:
             continue
         try:
-            output = sources.verified_output(node)
-            if output is None:
-                omissions.append(
-                    f"{node.id}: entirely reused retained work; no new invocation evidence."
-                )
-                continue
-            state, request = output
-            review = read_review(stages_dir, node)
-            nodes.append(
-                sources.node_context(state, review, expanded.plan.memory_selections)
-            )
-            findings = (
-                sources.read_findings(state, request, omissions)
-                if node.findings
-                else None
-            )
-            work = NodeWork(
-                stages_dir, node, state, review, sources.invocations, captured_at
-            )
-            evidence.extend(work.collect(omissions, findings))
+            sources.collect_node(node, expanded.plan.memory_selections, collected)
         except IncompleteEvidence:
             raise
         except (OSError, ValueError) as exc:
-            omissions.append(
+            collected.omissions.append(
                 f"{node.id}: retained evidence unavailable, invalid, or oversized ({type(exc).__name__}: {exc})."
             )
-    return _CollectedNodeEvidence(
-        captured_at, qualifications, tuple(evidence), tuple(omissions), tuple(nodes)
-    )
+    return collected
 
 
 @dataclass(frozen=True)
@@ -296,6 +273,59 @@ class _RunSources:
     invocations: InvocationEvidence
     processes: ProcessEvidence
 
+    def expansion_omissions(self, invalid_groups: set[str]) -> list[str]:
+        omissions = []
+        for template in self.plan.foreach_templates:
+            group = template.group_id
+            if group not in invalid_groups or not any(
+                node.memory for node in template.nodes
+            ):
+                continue
+            # A failed parent may never have reached this group. Once a child has
+            # produced work, its frozen expansion is needed to verify ownership.
+            if self.manifest.status == "succeeded" or any(
+                event["event_type"] == "invocation_finished"
+                and str(event["node_id"]).startswith(f"{group}.")
+                for event in self.invocations.events
+            ):
+                raise IncompleteEvidence(
+                    f"Incomplete expansion for memory group {group}."
+                )
+            omissions.append(
+                f"Generated group {group}: frozen expansion is unavailable or invalid."
+            )
+        return omissions
+
+    def collect_node(
+        self,
+        node: PreflightExecutionNode,
+        selections: list[MemorySelection],
+        collected: _CollectedNodeEvidence,
+    ) -> None:
+        output = self.verified_output(node)
+        if output is None:
+            collected.omissions.append(
+                f"{node.id}: entirely reused retained work; no new invocation evidence."
+            )
+            return
+        state, request = output
+        review = read_review(self.stages_dir, node)
+        collected.nodes.append(self.node_context(state, review, selections))
+        findings = (
+            self.read_findings(state, request, collected.omissions)
+            if node.findings
+            else None
+        )
+        work = NodeWork(
+            self.stages_dir,
+            node,
+            state,
+            review,
+            self.invocations,
+            collected.captured_at,
+        )
+        collected.evidence.extend(work.collect(collected.omissions, findings))
+
     def verified_output(
         self, node: PreflightExecutionNode
     ) -> tuple[NodeState, NodeArtifactRequest] | None:
@@ -306,32 +336,40 @@ class _RunSources:
                 self.plan, node, self.stages_dir, self.manifest.workflow_identity
             )
         except (OSError, ValueError) as exc:
-            checkpoint = any(
-                item.node_id == node.id
-                for item in self.manifest.resumed_review_checkpoints
-            )
-            # Success requires every fresh node to publish state, even when
-            # invocation logging is unavailable. A failed run may never reach it.
-            if self.manifest.status != "succeeded" or checkpoint:
-                selected = (
-                    ()
-                    if checkpoint
-                    else read_review(self.stages_dir, node).selected or ()
-                )
-                if not required_producers(
-                    self.stages_dir, node, self.invocations, selected
-                ):
-                    raise
-            if isinstance(exc, FileReadLimitExceeded):
-                raise IncompleteEvidence(
-                    f"Incomplete evidence for {node.id}: node state exceeds "
-                    f"the verification limit of {STRUCTURED_LIMIT_BYTES} bytes."
-                ) from exc
-            raise IncompleteEvidence(
-                f"Incomplete invocation history for {node.id}."
-            ) from exc
+            failure = self._state_failure(node, exc)
+            if failure is None:
+                raise
+            raise failure from exc
         if not has_new_execution(node, state, self.manifest, self.invocations):
             return None
+        return state, self._verify_consolidated_output(node, state)
+
+    def _state_failure(
+        self, node: PreflightExecutionNode, exc: OSError | ValueError
+    ) -> IncompleteEvidence | None:
+        checkpoint = any(
+            item.node_id == node.id for item in self.manifest.resumed_review_checkpoints
+        )
+        # Success requires every fresh node to publish state, even when
+        # invocation logging is unavailable. A failed run may never reach it.
+        if self.manifest.status != "succeeded" or checkpoint:
+            selected = (
+                () if checkpoint else read_review(self.stages_dir, node).selected or ()
+            )
+            if not required_producers(
+                self.stages_dir, node, self.invocations, selected
+            ):
+                return None
+        if isinstance(exc, FileReadLimitExceeded):
+            return IncompleteEvidence(
+                f"Incomplete evidence for {node.id}: node state exceeds "
+                f"the verification limit of {STRUCTURED_LIMIT_BYTES} bytes."
+            )
+        return IncompleteEvidence(f"Incomplete invocation history for {node.id}.")
+
+    def _verify_consolidated_output(
+        self, node: PreflightExecutionNode, state: NodeState
+    ) -> NodeArtifactRequest:
         request = NodeArtifactRequest(node.id, node.artifact_contract)
         if any(
             item.kind == "output" and item.size_bytes > SOURCE_BYTE_LIMIT
@@ -349,7 +387,7 @@ class _RunSources:
             raise IncompleteEvidence(
                 f"Unverified consolidated output for {node.id}."
             ) from exc
-        return state, request
+        return request
 
     def node_context(
         self,
@@ -359,27 +397,44 @@ class _RunSources:
     ) -> NodeEvidenceContext:
         node_id = state.node_id
         failed, invocation_context = node_invocation_outcome(node_id, self.invocations)
+        matching = [
+            selection for selection in selections if selection.node_id == node_id
+        ]
         return NodeEvidenceContext(
             node_id=node_id,
             failed_invocations=failed,
-            task_scope=_task_scope(selections, node_id),
-            recalled_revisions=tuple(
-                dict.fromkeys(
-                    (section.path, revision_digest(section))
-                    for selection in selections
-                    if selection.node_id == node_id
-                    for section in selection.selected
-                )
-            ),
+            task_scope=_task_scope(matching),
+            recalled_revisions=_recalled_revisions(matching),
             qualifications=(
                 *invocation_context,
                 *review.qualifications,
                 *self.processes.qualifications(node_id),
             ),
-            provenance=_node_provenance(
-                state, self.manifest, self.invocations, self.stages_dir
-            ),
+            provenance=self._node_provenance(state),
         )
+
+    def _node_provenance(self, state: NodeState) -> tuple[str, ...]:
+        lineage = [f"Parent workflow signature: {state.workflow_signature}"]
+        if self.invocations.source_sha256 is not None:
+            lineage.append(
+                f"Framework event source: {self.stages_dir / 'logs/events.ndjson'}; SHA256 {self.invocations.source_sha256}"
+            )
+        if state.resume_origin is not None:
+            lineage.append(
+                "Includes resumed work: " + state.resume_origin.model_dump_json()
+            )
+        for checkpoint in self.manifest.resumed_review_checkpoints:
+            if checkpoint.node_id == state.node_id:
+                lineage.append(
+                    "Checkpoint reuse plus new invocations: "
+                    + checkpoint.model_dump_json()
+                )
+        if state.workspace is not None:
+            lineage.append(
+                "Retained workspace provenance: "
+                + json.dumps(state.workspace, sort_keys=True)
+            )
+        return tuple(lineage)
 
     def read_findings(
         self, state: NodeState, request: NodeArtifactRequest, omissions: list[str]
@@ -411,38 +466,9 @@ def read_matching_node_state(
             plan, state.run_id, state.run_key_name, state.workflow_signature
         )
         or state.workflow_identity != workflow_identity
-        or state.workflow_name != plan.workflow_name
-        or state.plan_schema_version != plan.plan_schema_version
+        or not _matches_workflow(plan, state)
         or state.node_id != node.id
         or state.expansion != node.expansion
     ):
         raise ValueError("node state identity mismatch")
     return state
-
-
-def _node_provenance(
-    state: NodeState,
-    manifest: RunManifest,
-    invocations: InvocationEvidence,
-    stages_dir: Path,
-) -> tuple[str, ...]:
-    lineage = [f"Parent workflow signature: {state.workflow_signature}"]
-    if invocations.source_sha256 is not None:
-        lineage.append(
-            f"Framework event source: {stages_dir / 'logs/events.ndjson'}; SHA256 {invocations.source_sha256}"
-        )
-    if state.resume_origin is not None:
-        lineage.append(
-            "Includes resumed work: " + state.resume_origin.model_dump_json()
-        )
-    for checkpoint in manifest.resumed_review_checkpoints:
-        if checkpoint.node_id == state.node_id:
-            lineage.append(
-                "Checkpoint reuse plus new invocations: " + checkpoint.model_dump_json()
-            )
-    if state.workspace is not None:
-        lineage.append(
-            "Retained workspace provenance: "
-            + json.dumps(state.workspace, sort_keys=True)
-        )
-    return tuple(lineage)

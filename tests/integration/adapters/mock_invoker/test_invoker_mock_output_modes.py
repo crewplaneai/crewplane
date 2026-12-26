@@ -6,10 +6,14 @@ from unittest.mock import patch
 
 import pytest
 
-from crewplane.adapters.invokers.mock import MockInvokerAdapter
+from crewplane.adapters.invokers.mock import (
+    MemoryExtractionMockAdapter,
+    MockInvokerAdapter,
+)
 from crewplane.architecture.contracts import InvocationContext
 from crewplane.architecture.contracts.invocation_failures import InvocationFailureError
 from crewplane.core.config import AgentConfig
+from crewplane.core.memory.candidates import parse_candidates
 from crewplane.core.workflow.keywords import ProviderRole
 from crewplane.runtime.agent import failures
 from crewplane.runtime.execution.activity.events import failure_event_fields
@@ -128,6 +132,26 @@ class MockInvokerOutputModeTests(MockInvokerAdapterTestCase):
             ),
         )
         self.assertEqual(output_file.read_text(encoding="utf-8"), prompt)
+
+    async def test_echo_mode_scopes_empty_lessons_to_extraction_adapter(self) -> None:
+        config = self._build_config()
+        prompt = "Extract lessons from these answers."
+        for adapter in (MockInvokerAdapter, MemoryExtractionMockAdapter):
+            invoker = adapter.create_invoker(config, self._options(output_mode="echo"))
+            output = self.tmp_path / f"{adapter.__name__}.md"
+            await invoker.invoke(
+                config.agents["alpha"],
+                "model-a",
+                prompt,
+                output,
+                self.tmp_path,
+                invocation_context=replace(self._context(), node_id="extract"),
+            )
+            rendered = output.read_text(encoding="utf-8")
+            if adapter is MemoryExtractionMockAdapter:
+                self.assertEqual(parse_candidates(rendered).lessons, ())
+            else:
+                self.assertEqual(rendered, prompt)
 
     async def test_echo_mode_writes_structured_review_contract_for_reviewer(
         self,
