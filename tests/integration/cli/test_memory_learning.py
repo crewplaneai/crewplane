@@ -1792,10 +1792,15 @@ def test_imported_executor_order_survives_reverse_parallel_completion(
     assert plan["default_memory_extractor"] == "beta"
 
 
-def test_foreach_template_executor_precedes_later_parent_declaration(tmp_path):
+@pytest.mark.parametrize("empty, expected", [(False, "beta"), (True, "alpha")])
+def test_foreach_template_executor_precedes_later_parent_declaration(
+    tmp_path, empty, expected
+):
     path = copy_foreach_fixture(tmp_path)
     parent, body = workflow_document(path)
     parent["nodes"][1]["memory"] = False
+    if empty:
+        parent["nodes"][2]["items"] = []
     write_workflow_document(path, parent, body)
     imported, body = workflow_document(tmp_path / "analyze.md")
     imported["nodes"][-1]["providers"] = ["beta"]
@@ -1806,7 +1811,7 @@ def test_foreach_template_executor_precedes_later_parent_declaration(tmp_path):
         tmp_path, source, markdown_memory(), memory_config()
     )
     assert not preview.has_errors(), preview.diagnostics
-    assert preview.default_memory_extractor == "beta"
+    assert preview.default_memory_extractor == expected
 
 
 @pytest.mark.race

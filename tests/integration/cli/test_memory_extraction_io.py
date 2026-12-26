@@ -157,6 +157,59 @@ def test_extraction_publishes_with_warnings_disabled(tmp_path):
     assert b"Keep protected project reads." in memory.read_bytes()
 
 
+@pytest.fixture
+def extraction_dispatch(tmp_path, monkeypatch):
+    from crewplane.cli.memory import extraction
+
+    config, parent, packet, fixtures, console = setup_parent(tmp_path)
+    write_extraction(fixtures, packet)
+    capture = Mock(wraps=extraction.verified_child_output)
+    monkeypatch.setattr(extraction, "verified_child_output", capture)
+    outcome = asyncio.run(learn_from_run(config, parent, console))
+    assert outcome.extraction_status == "succeeded"
+
+    return capture.call_args.args
+
+
+def test_extraction_verifies_workflow_before_provider_and_variables(
+    extraction_dispatch,
+):
+    from crewplane.cli.memory.extraction_verification import verified_child_output
+
+    state, key, run_id, expected = extraction_dispatch
+    expected.compiled.nodes[0].provider_records[0].agent_config_signature = "changed"
+    path = state / "execution-stages" / key / "preflight/execution-plan.json"
+    path.write_bytes(expected.compiled.model_dump_json(exclude_unset=True).encode())
+    expected = replace(expected, variables={})
+
+    with pytest.raises(ValueError, match="Retained memory child does not match"):
+        verified_child_output(state, key, "wrong-run", expected)
+    with pytest.raises(ValueError, match="Retained runtime configuration differs"):
+        verified_child_output(state, key, run_id, expected)
+
+
+@pytest.mark.parametrize("damage", ["duplicate", "wrong-role"])
+def test_extraction_rejects_invalid_variables_even_when_render_plans_match(
+    extraction_dispatch, damage
+):
+    from crewplane.cli.memory.extraction_verification import verified_child_output
+    from crewplane.core.workflow.keywords import ProviderRole
+
+    state, key, run_id, expected = extraction_dispatch
+    plan = expected.compiled
+    stream = plan.render_plans[0].streams[0]
+    if damage == "duplicate":
+        variable = next(f for f in stream.fragments if f.kind == "static_var")
+        stream.fragments.append(variable)
+    else:
+        stream.target_role = ProviderRole.REVIEWER
+    path = state / "execution-stages" / key / "preflight/execution-plan.json"
+    path.write_bytes(plan.model_dump_json(exclude_unset=True).encode())
+
+    with pytest.raises(ValueError, match="Retained memory input differs"):
+        verified_child_output(state, key, run_id, expected)
+
+
 @pytest.mark.parametrize(
     ("artifact", "field"),
     [

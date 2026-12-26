@@ -178,6 +178,41 @@ def test_read_only_finalization_timeout_leaves_recall_pending(
     assert filesystem_snapshot(tmp_path) == before
 
 
+@pytest.mark.parametrize("writable", [True, False])
+def test_workspace_blocks_execution_but_preview_counts_only_pending_targets(
+    monkeypatch, writable
+):
+    from crewplane.cli.memory import recall
+
+    config = memory_config()
+    config.settings.workspace.enabled = True
+    captured = SimpleNamespace(
+        config=config,
+        options=SimpleNamespace(memory_deadline=10.0, memory_cache_writable=writable),
+        memory_roles=("eligible", "ineligible"),
+    )
+    monkeypatch.setattr(policy, "time", SimpleNamespace(monotonic=lambda: 0.0))
+    request = SimpleNamespace(membership={"t0": ("m0",)})
+    monkeypatch.setattr(recall, "prepare_request", Mock(return_value=request))
+    preview = Mock()
+    monkeypatch.setattr(recall, "structural_preview", preview)
+    blocked = Mock(return_value="Missing trusted workspace snapshot.")
+    monkeypatch.setattr(recall, "workspace_real_execution_error", blocked)
+    prepare = Mock(side_effect=ValueError("Selector unavailable"))
+    monkeypatch.setattr(recall.Selector, "prepare", prepare)
+
+    result = asyncio.run(recall.resolve_recall(captured))
+
+    if writable:
+        assert result is None
+        blocked.assert_called_once_with(config, preview.return_value)
+        prepare.assert_not_called()
+    else:
+        assert result is preview.return_value
+        blocked.assert_not_called()
+        preview.assert_called_once_with(captured, 1)
+
+
 @pytest.mark.parametrize(
     "outcome", ["timeout", "failure", "selection_validation", "plan_sizing"]
 )

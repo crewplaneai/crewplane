@@ -21,15 +21,14 @@ def test_preflight_source_import_routes_preserve_callable_and_signature() -> Non
         is source.load_workflow_source_for_preflight
     )
     assert runner.PreflightWorkflowSource is source.PreflightWorkflowSource
-    signature = inspect.signature(runner.load_workflow_source_for_preflight)
-    assert list(signature.parameters) == ["tasks_file", "project_root"]
-    assert all(
-        parameter.default is inspect.Parameter.empty
-        for parameter in signature.parameters.values()
-    )
+    parameters = inspect.signature(runner.load_workflow_source_for_preflight).parameters
+    assert list(parameters) == ["tasks_file", "project_root", "memory_enabled"]
+    assert parameters["tasks_file"].default is inspect.Parameter.empty
+    assert parameters["project_root"].default is inspect.Parameter.empty
+    assert parameters["memory_enabled"].default is True
     assert all(
         parameter.kind is inspect.Parameter.POSITIONAL_OR_KEYWORD
-        for parameter in signature.parameters.values()
+        for parameter in parameters.values()
     )
 
 
