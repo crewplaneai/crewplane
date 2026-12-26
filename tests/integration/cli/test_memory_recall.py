@@ -450,6 +450,25 @@ def test_busy_selector_never_starts_parent_without_memory(tmp_path, monkeypatch)
     assert not parent_runs(tmp_path)
 
 
+def test_unreadable_completion_retries_history_once_but_never_retries_fresh_run(
+    tmp_path, monkeypatch
+):
+    from crewplane.cli.memory import recall
+
+    monkeypatch.chdir(tmp_path)
+    project = recall_project(tmp_path)
+    initial = project.run("--no-live")
+    assert initial.exit_code == 0, initial.output
+    assert len(selector_runs(tmp_path)) == 1
+    monkeypatch.setattr(recall, "read_completion", Mock(side_effect=OSError("offline")))
+
+    result = project.run("--no-live")
+
+    assert result.exit_code == 0, result.output
+    assert "Project memory recall failed" in result.output
+    assert len(selector_runs(tmp_path)) == 2
+
+
 def test_oversized_recall_skips_provider_and_retries(tmp_path, monkeypatch):
     from crewplane.core.memory import recall
 

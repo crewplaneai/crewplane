@@ -66,7 +66,8 @@ setting. Custom invokers remain ineligible for first-class reasoning.
 
 - `lorem`: deterministic generated output. For non-reviewer invocations with
   `findings: true`, it also emits deterministic findings content.
-- `echo`: echo the rendered prompt for non-reviewer invocations.
+- `echo` returns the rendered prompt for ordinary executor calls. Reviewers and
+  internal project memory tasks return structured responses.
 - `file`: read deterministic fixture files from `output_dir`.
 
 When `output_mode: "file"` is used, `output_dir` is required.

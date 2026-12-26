@@ -6,6 +6,7 @@ import json
 import threading
 from pathlib import Path
 from typing import Any
+from unittest.mock import AsyncMock, Mock
 
 import pytest
 from rich.console import Console
@@ -13,7 +14,7 @@ from rich.console import Console
 from crewplane.artifacts.locks import SameContextLock, policy
 from crewplane.artifacts.manager import OutputManager
 from crewplane.artifacts.memory.completion import read_completion
-from crewplane.cli.run import completion, execution
+from crewplane.cli.run import completion, execution, execution_preflight
 from crewplane.cli.run.completion import RunArtifactLocations
 from crewplane.cli.run.terminalization import TerminalizationCoordinator
 from crewplane.core.config import MemorySettings
@@ -36,6 +37,177 @@ from tests.integration.cli.workflow_runner_support import (
 )
 
 TIMEOUTS = load_policy().timeouts
+
+
+class _FalseyDrainError(ProcessDrainError):
+    def __bool__(self) -> bool:
+        return False
+
+
+@pytest.mark.parametrize("error_type", [ProcessDrainError, _FalseyDrainError])
+def test_deferred_setup_error_retains_failed_outcome_and_windows_lock(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, error_type: type[ProcessDrainError]
+) -> None:
+    monkeypatch.chdir(tmp_path)
+    monkeypatch.setattr(policy, "is_native_windows", lambda: True)
+    failure = error_type(ProcessDrainEvidence(123, 123, True, False), "cleanup failed")
+    locations = RunArtifactLocations()
+
+    def fail_setup(**kwargs: Any) -> None:  # noqa: ARG001 - Match the component factory's keyword arguments.
+        raise failure
+
+    monkeypatch.setattr(execution, "build_components_for_run", fail_setup)
+    result = asyncio.run(
+        execution.execute_workflow_run(
+            mock_runner_config(),
+            PreflightWorkflowSource.from_workflow(
+                runner_workflow(), root_workflow_path=tmp_path / "workflow.task.md"
+            ),
+            False,
+            True,
+            Console(file=io.StringIO(), force_terminal=False),
+            artifact_locations=locations,
+            defer_terminal_failure=True,
+        )
+    )
+
+    assert result.terminal_error is failure
+    assert result.outcome == "failed"
+    assert result.kind == "ineligible"
+    assert result.manifest_committed
+    assert result.plan is locations.plan is not None
+    assert result.stages_dir == locations.stages_dir
+    assert result.results_dir == locations.results_dir
+    assert result.cleanup_confirmed is locations.cleanup_confirmed is False
+    assert result.lock_released is locations.lock_released is False
+    assert list((tmp_path / ".crewplane/locks").iterdir())
+
+
+@pytest.mark.parametrize(
+    "scenario",
+    [
+        "success",
+        "setup_failure",
+        "cleanup_failure",
+        "implicit_setup",
+        "implicit_export",
+    ],
+)
+def test_run_ignores_callers_pending_drain_error(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, scenario: str
+) -> None:
+    monkeypatch.chdir(tmp_path)
+    monkeypatch.setattr(policy, "is_native_windows", lambda: True)
+    locations = RunArtifactLocations()
+
+    previous = ProcessDrainError(
+        ProcessDrainEvidence(123, 123, True, False), "earlier run"
+    )
+    drain = ProcessDrainError(
+        ProcessDrainEvidence(456, 456, True, False), "current run"
+    )
+    failure = RuntimeError("run failed")
+
+    def wrap_cleanup_failure(*args: object, **kwargs: object) -> None:  # noqa: ARG001 - Both worker signatures are exercised.
+        try:
+            raise drain
+        except ProcessDrainError:
+            raise failure  # noqa: B904 - Exercise implicit worker chaining.
+
+    if scenario == "implicit_setup":
+        monkeypatch.setattr(execution, "build_components_for_run", wrap_cleanup_failure)
+    elif scenario == "implicit_export":
+        monkeypatch.setattr(execution, "fulfill_branch_exports", wrap_cleanup_failure)
+    elif scenario != "success":
+        if scenario == "cleanup_failure":
+            failure.__cause__ = ExceptionGroup("cleanup", [drain])
+        monkeypatch.setattr(
+            execution, "build_components_for_run", Mock(side_effect=failure)
+        )
+
+    async def run_during_recovery() -> None:
+        try:
+            raise previous
+        except ProcessDrainError:
+            result = await execution.execute_workflow_run(
+                mock_runner_config(),
+                PreflightWorkflowSource.from_workflow(
+                    runner_workflow(), root_workflow_path=tmp_path / "workflow.task.md"
+                ),
+                False,
+                True,
+                Console(file=io.StringIO(), force_terminal=False),
+                artifact_locations=locations,
+                defer_terminal_failure=True,
+            )
+        assert result.terminal_error is (None if scenario == "success" else failure)
+        assert result.outcome == ("succeeded" if scenario == "success" else "failed")
+        if scenario in {"implicit_setup", "implicit_export"}:
+            assert unconfirmed_process_cleanup(failure) is drain
+        elif scenario != "success":
+            assert failure.__context__ is previous
+        confirmed = scenario in {"success", "setup_failure"}
+        assert result.cleanup_confirmed is locations.cleanup_confirmed is confirmed
+        assert result.lock_released is locations.lock_released is confirmed
+        assert bool(list((tmp_path / ".crewplane/locks").iterdir())) is not confirmed
+
+    asyncio.run(run_during_recovery())
+
+
+@pytest.mark.parametrize("chain", ["none", "explicit", "implicit"])
+def test_self_cancelled_workflow_uses_only_current_cleanup_evidence(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, chain: str
+) -> None:
+    monkeypatch.chdir(tmp_path)
+    monkeypatch.setattr(policy, "is_native_windows", lambda: True)
+    locations = RunArtifactLocations()
+    previous = ProcessDrainError(
+        ProcessDrainEvidence(123, 123, True, False), "earlier run"
+    )
+    cancellation = asyncio.CancelledError("workflow cancelled")
+    current = ProcessDrainError(
+        ProcessDrainEvidence(456, 456, True, False), "current run"
+    )
+
+    def cancel_workflow(*args: object, **kwargs: object) -> None:  # noqa: ARG001 - Match the injected workflow callable.
+        if chain == "implicit":
+            try:
+                raise current
+            except ProcessDrainError:
+                raise cancellation  # noqa: B904 - Exercise implicit cancellation context.
+        if chain == "explicit":
+            raise cancellation from current
+        raise cancellation
+
+    async def run_during_recovery() -> None:
+        with pytest.raises(asyncio.CancelledError) as raised:
+            try:
+                raise previous
+            except ProcessDrainError:
+                await execution.execute_workflow_run(
+                    mock_runner_config(),
+                    PreflightWorkflowSource.from_workflow(
+                        runner_workflow(),
+                        root_workflow_path=tmp_path / "workflow.task.md",
+                    ),
+                    False,
+                    True,
+                    Console(quiet=True),
+                    execute_workflow_impl=AsyncMock(side_effect=cancel_workflow),
+                    artifact_locations=locations,
+                )
+        assert raised.value is cancellation
+        if chain == "implicit":
+            assert raised.value.__context__ is current
+        else:
+            assert raised.value.__cause__ is (current if chain == "explicit" else None)
+        assert locations.cleanup_confirmed is (chain == "none")
+        assert locations.lock_released is (chain == "none")
+        assert bool(list((tmp_path / ".crewplane/locks").iterdir())) is (
+            chain != "none"
+        )
+
+    asyncio.run(run_during_recovery())
 
 
 @pytest.mark.race
@@ -72,7 +244,7 @@ def test_cancellation_drains_publication_and_finishes_ownership(
     target, name = {
         "allocation": (execution, "allocate_run_output"),
         "lock_update": (SameContextLock, "update_run"),
-        "preflight": (execution, "materialize_preflight_success"),
+        "preflight": (execution_preflight, "materialize_preflight_success"),
         "initial_manifest": (execution, "write_initial_run_manifest"),
         "logger": (execution, "PersistentRunLogger"),
         "terminal_views": (TerminalizationCoordinator, "commit"),

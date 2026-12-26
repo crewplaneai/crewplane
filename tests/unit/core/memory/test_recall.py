@@ -7,6 +7,7 @@ from unittest.mock import Mock
 import pytest
 
 from crewplane.core.memory import recall
+from crewplane.core.memory.query import MemoryQuery
 from tests.helpers.memory import compatible_lesson
 from tests.helpers.memory_runtime import recall_document
 from tests.helpers.project_memory import markdown_role
@@ -75,6 +76,23 @@ def test_malformed_batch_is_rejected_in_full(fault):
         request.resolve(response)
 
 
+def test_unicode_separator_in_preamble_preserves_closed_recall_fence():
+    request = recall.recall_request((role_with_lessons(),), Mock())
+    response = recall_document([{"target_id": "t0", "section_ids": ["m0"]}])
+
+    (selection,) = request.resolve("Report\u2028summary\n" + response)
+
+    assert selection.selected == request.roles[0].corpus.sections[:1]
+
+
+def test_unicode_separator_in_preamble_cannot_close_recall_fence():
+    request = recall.recall_request((role_with_lessons(),), Mock())
+    response = recall_document([{"target_id": "t0", "section_ids": []}])
+
+    with pytest.raises(ValueError, match="Unclosed recall response fence"):
+        request.resolve("Report\u2028summary\n" + response.removesuffix("```"))
+
+
 @pytest.mark.parametrize(
     "padding", ["\n" * 70_000, "*x* " * 100_000], ids=["lines", "markup"]
 )
@@ -88,6 +106,22 @@ def test_dense_response_is_rejected_before_tokenization(monkeypatch, padding):
     monkeypatch.setattr(MarkdownIt, "parse", Mock(side_effect=AssertionError))
     with pytest.raises(SectionBudgetExceeded):
         request.resolve(padding + "\n" + response)
+
+
+def test_ineligible_role_keeps_its_position_in_full_and_ranked_recall(monkeypatch):
+    role = role_with_lessons()
+    inactive = replace(role, role="reviewer", query=MemoryQuery(), task_inputs=())
+    roles = (inactive, role)
+    full = recall.recall_request(roles, Mock())
+    monkeypatch.setattr(recall, "RECALL_CANDIDATE_CHARS", len(full.candidates) - 1)
+    ranking = {"t1": (role.corpus.sections[0].identity,)}
+    ranked = recall.recall_request(roles, Mock(return_value=(role.corpus, ranking)))
+
+    response = recall_document([{"target_id": "t1", "section_ids": ["m0"]}])
+    for request in (full, ranked):
+        reviewer, executor = request.resolve(response)
+        assert reviewer.retrieval_mode == "none"
+        assert executor.selected == role.corpus.sections[:1]
 
 
 def test_large_collection_retains_balanced_target_membership(monkeypatch):
@@ -123,6 +157,39 @@ def test_large_collection_retains_balanced_target_membership(monkeypatch):
         (role,), Mock(return_value=(role.corpus, {"t0": (first,)}))
     )
     assert selections == recall.empty_selections((role,))
+
+
+def test_ranked_candidates_skip_oversized_lessons_without_spending_an_id(monkeypatch):
+    role = markdown_role(
+        "Inspect payment policies.",
+        compatible_lesson(title="Charges", body="Keep the retry key. " * 40),
+        compatible_lesson(title="Limits", body="Limit retries."),
+    )
+    large, small = role.corpus.sections
+    ranking = {"t0": (large.identity, small.identity)}
+    monkeypatch.setattr(recall, "RECALL_CANDIDATE_CHARS", 300)
+
+    request = recall.recall_request((role,), Mock(return_value=(role.corpus, ranking)))
+
+    assert request.section_ids == {"m0": small.identity}
+    assert request.membership == {"t0": ("m0",)}
+
+
+def test_deadline_expiring_during_ranking_aborts_recall(monkeypatch):
+    from crewplane.core.memory import policy
+
+    role = role_with_lessons()
+    clock = Mock()
+    clock.monotonic.return_value = 1.0
+    monkeypatch.setattr(policy, "time", clock)
+    monkeypatch.setattr(recall, "RECALL_CANDIDATE_CHARS", 10)
+
+    def rank(corpus, queries):
+        clock.monotonic.return_value = 2.0
+        return corpus, dict.fromkeys(queries, ())
+
+    with pytest.raises(TimeoutError, match="compilation deadline"):
+        recall.recall_request((role,), rank, deadline=2.0)
 
 
 def test_small_collection_recall_does_not_require_search_terms():
@@ -172,3 +239,6 @@ def test_shared_inputs_and_unrestricted_candidates_are_sent_once(monkeypatch):
     assert request.variables(instruction_chars=10) == variables
     with pytest.raises(ValueError, match="budget"):
         request.variables(instruction_chars=11)
+    monkeypatch.setattr(recall, "RECALL_REQUEST_CHARS", 1)
+    with pytest.raises(ValueError, match="shared recall inputs"):
+        request.variables()
