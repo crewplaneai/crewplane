@@ -146,7 +146,6 @@ async def _run_attempt_cycle(
 ) -> SleepAndRetryAttemptTransition | None:
     result = await _run_attempt_command(context, state)
     attempt_result: InvocationAttemptResult | None = None
-    transition: InvocationAttemptTransition | None = None
     try:
         state.usage_state.accumulator.record_provider_usage(
             _decode_provider_usage(context.plan, result)
@@ -167,8 +166,6 @@ async def _run_attempt_cycle(
     finally:
         if attempt_result is not None:
             cleanup_extracted_invocation_output(attempt_result.extracted_output)
-        if transition is not None:
-            _cleanup_transition_extracted_output(transition)
         result.cleanup_stream_files()
 
 
@@ -308,38 +305,21 @@ async def _execute_transition_action(
                 plan=plan,
                 result=attempt_result.result,
                 message=message,
+                log_file=context.log_file,
                 last_non_quota_failure=state.last_non_quota_failure,
             )
         case RaiseOutputExtractionFailureAttemptTransition(
             extracted_output=extracted_output
         ):
-            raise build_output_extraction_failure_error(
-                plan.cmd[0],
-                extracted_output.result.output_extraction_status,
-            )
-        case _:
-            assert_never(transition)
-
-
-def _cleanup_transition_extracted_output(
-    transition: InvocationAttemptTransition,
-) -> None:
-    match transition:
-        case (
-            FinalizeSuccessAttemptTransition(extracted_output=extracted_output)
-            | SleepAndRetryAttemptTransition(extracted_output=extracted_output)
-            | RaiseRetryExhaustedAttemptTransition(extracted_output=extracted_output)
-            | RaiseOutputExtractionFailureAttemptTransition(
-                extracted_output=extracted_output
-            )
-        ):
-            cleanup_extracted_invocation_output(extracted_output)
-        case (
-            ContinueAttemptTransition()
-            | RaiseFailedExitAttemptTransition()
-            | RaiseQuotaFailureAttemptTransition()
-        ):
-            return
+            status = extracted_output.result.output_extraction_status
+            if status == "provider_error":
+                raise build_invocation_failure_error(
+                    f"{plan.cmd[0]} invocation failed",
+                    plan.failure_classifier,
+                    attempt_result.result,
+                    context.log_file,
+                )
+            raise build_output_extraction_failure_error(plan.cmd[0], status)
         case _:
             assert_never(transition)
 
@@ -386,12 +366,13 @@ def _raise_quota_failure(
     plan: InvocationPlan,
     result: CommandResult,
     message: str,
+    log_file: Path | None,
     last_non_quota_failure: InvocationFailureSummary | None = None,
 ) -> Never:
     raise build_quota_failure_error(
         message,
         plan.failure_classifier,
         result,
-        None,
+        log_file,
         last_non_quota_failure,
     )

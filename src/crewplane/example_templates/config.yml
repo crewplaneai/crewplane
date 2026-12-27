@@ -195,6 +195,11 @@ agents:
   #   provider_kind: opencode
   #   prompt_transport: stdin
 
+  # antigravity:
+  #   cli_cmd: ["agy"]
+  #   provider_kind: antigravity
+  #   prompt_transport: stdin
+
 settings:
   # Total generated nodes across all foreach groups, including their item inputs.
   max_expanded_nodes: 10000

@@ -37,6 +37,7 @@ class ProviderKind(StrEnum):
     PI = "pi"
     DEEPSEEK = "deepseek"
     OPENCODE = "opencode"
+    ANTIGRAVITY = "antigravity"
     GENERIC = "generic"
 
 
@@ -45,7 +46,7 @@ SUPPORTED_PROVIDER_KIND_VALUES = tuple(kind.value for kind in SUPPORTED_PROVIDER
 SUPPORTED_PROVIDER_KIND_VALUE_SET = frozenset(SUPPORTED_PROVIDER_KIND_VALUES)
 
 PromptTransport = Literal["stdin", "argv"]
-OutputExtractionStatus = Literal["success", "missing", "malformed"]
+OutputExtractionStatus = Literal["success", "missing", "malformed", "provider_error"]
 ProviderUsageStatus = Literal["full", "partial", "none", "malformed"]
 InvocationCostConfidence = Literal["full", "partial", "none"]
 AggregateCostConfidence = Literal["full", "partial", "none", "mixed"]
@@ -429,13 +430,18 @@ class InvocationContext:
 
 @dataclass(frozen=True)
 class CommandResult:
-    """Provider process result with inline or file-backed captured streams."""
+    """Provider process result with inline or file-backed captured streams.
+
+    During retry evaluation, stdout_is_extracted distinguishes a successfully
+    extracted answer from the provider's raw stdout protocol.
+    """
 
     returncode: int
     stdout_text: str
     stderr_text: str
     stdout_path: Path | None = None
     stderr_path: Path | None = None
+    stdout_is_extracted: bool = False
 
     @property
     def combined_output(self) -> str:

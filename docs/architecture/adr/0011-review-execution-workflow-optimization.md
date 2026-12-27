@@ -295,7 +295,7 @@ Per invocation telemetry records:
 
 - `attempt_count`
 - `cli_captured`
-- `output_extraction_status`: `success | missing | malformed`
+- `output_extraction_status`: `success | missing | malformed | provider_error`
 - `provider_usage_status`: `full | partial | none | malformed`
 - `provider_usage_report_count`: number of valid provider reports summed for
   the invocation; `0` is a real current-format value and `null` means the
@@ -351,6 +351,9 @@ Provider profiles:
 Classification rules:
 
 - Provider process failure and output extraction failure are invocation failures.
+  A valid terminal result can report failure even when the process exits with
+  code zero. The adapter marks it `provider_error` so runtime can classify the
+  failure without publishing partial output.
 - Usage parsing failures are non-fatal telemetry failures and set
   `usage_parse_error`. `provider_usage_status` is `malformed` only when no valid
   report was retained; otherwise retained reports determine `full` or `partial`.

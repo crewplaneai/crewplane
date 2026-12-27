@@ -54,16 +54,15 @@ In the example above, `reasoning: high` asks Codex to use high reasoning effort
 for that invocation. Claude has no workflow override and uses its normal
 configuration.
 
-The value is provider-native: Codex and Claude define which values their models
-support. Crewplane currently supports this field for the built-in `cli` invoker
-when `provider_kind` is `codex` or `claude`.
+The built-in `cli` invoker supports `reasoning` for `codex`, `claude`, and
+`antigravity`. Each provider defines the values its models accept.
 
 When `reasoning` is omitted or set to `null`, Crewplane sends no reasoning
 override and the provider uses its normal configuration. Do not also configure
 the provider's native reasoning option in `cli_cmd` or `extra_args`.
 
 See [Provider setup](../getting-started/provider-setup.md#choose-reasoning) for
-the native Codex and Claude transports, and the
+examples and the
 [workflow syntax reference](../reference/workflow-syntax.md#provider-objects)
 for the complete validation contract.
 

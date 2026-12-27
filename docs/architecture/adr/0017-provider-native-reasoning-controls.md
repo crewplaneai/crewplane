@@ -26,8 +26,8 @@ The field accepts a provider-native value: Crewplane passes it through unchanged
 and the selected provider defines its meaning. Crewplane does not translate the
 value into a shared effort scale.
 
-Crewplane translates `reasoning` into native command-line arguments only for
-the built-in `cli` invoker when `provider_kind` is `codex` or `claude`.
+The built-in `cli` invoker translates `reasoning` into native arguments for
+`provider_kind` values `codex`, `claude`, and `antigravity`.
 
 Model and reasoning resolution remain independent. A workflow may request
 either, both, or neither. A reasoning request does not require an explicit
@@ -170,16 +170,19 @@ is design context rather than a Crewplane-wide allowlist.
 | Kilo CLI | Not supported | Provider- and model-specific variants | `--variant=<value>` |
 | Generic CLI | Not supported | Integration-specific raw configuration | Existing `cli_cmd` and `extra_args` |
 
-### Supported CLIs: Claude Code & Codex CLI
+### Supported CLIs
 
 Crewplane supports the workflow `reasoning` field when both of these conditions
 are true:
 
 - the selected invoker is the built-in `cli` invoker
-- `provider_kind` is `codex` or `claude`
+- `provider_kind` is `codex`, `claude`, or `antigravity`
 
-These are the only combinations that receive adapter-owned validation and the
-native transport described below.
+#### Google Antigravity CLI
+
+The adapter maps `reasoning` to `--effort <value>`. It rejects raw `--effort`
+arguments even when `reasoning` is absent. This keeps every explicit effort
+selection in the workflow and its execution identity.
 
 #### Claude Code
 
@@ -279,7 +282,7 @@ provenance of an explicit request.
 
 ### Narrow first-class support over speculative abstraction
 
-Supporting two concrete CLI transports keeps provider behavior behind the
+Supporting explicit CLI transports keeps provider behavior behind the
 adapter boundary without inventing an unproven extension model. Other CLIs must
 continue to use raw configuration and receive neither first-class validation
 nor `requested_reasoning` provenance.
@@ -300,7 +303,7 @@ configuration, so omission is less reproducible than an explicit request.
 
 ### Positive
 
-- Codex and Claude workflows gain one small, auditable configuration field.
+- Codex, Claude, and Antigravity share one auditable workflow field.
 - Provider-specific flags remain behind the built-in invoker boundary.
 - Plans and run records state what Crewplane requested.
 - Present reasoning requests participate in resume and duplicate-run identity.
@@ -362,7 +365,7 @@ capture the exact value Crewplane supplied.
 
 ### Add a generic reasoning compiler or invoker extension contract
 
-Two concrete CLI transports do not establish a stable cross-invoker
+Provider-specific flags alone do not establish a stable cross-invoker
 abstraction. A generic contract should follow a demonstrated third-party
 integration need.
 

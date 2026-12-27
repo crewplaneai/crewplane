@@ -62,7 +62,9 @@ def test_reasoning_args_are_native_and_none_is_a_noop() -> None:
 
 
 def test_reasoning_request_rejects_unsupported_provider() -> None:
-    with pytest.raises(ValueError, match="provider_kind 'codex' or 'claude'"):
+    with pytest.raises(
+        ValueError, match="Remove 'reasoning' for provider_kind 'generic'"
+    ):
         validate_reasoning_request(config("generic", "provider"), "high")
 
 

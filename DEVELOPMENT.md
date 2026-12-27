@@ -494,7 +494,7 @@ runtime contracts.
 
 ### CLI capability packages
 
-Additional CLI providers use the public `CliProviderCapability` contract in
+External CLI providers use the public `CliProviderCapability` contract in
 `crewplane.adapters.invokers.cli_invoker`. Keep independently buildable packages
 under `plugins/`, register their exports through
 `settings.integrations.invoker.options.providers`, and follow the adapter test

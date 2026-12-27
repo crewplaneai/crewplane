@@ -179,6 +179,7 @@ Built-in values:
 - `pi`
 - `deepseek`
 - `opencode`
+- `antigravity`
 - `generic`
 
 Use `generic` for a CLI without a dedicated provider kind.
@@ -381,6 +382,42 @@ Token counts are shown when OpenCode reports them; missing counts stay unknown.
 Cost estimates use your Crewplane pricing settings. Usage and cost totals may
 exclude tasks that OpenCode delegates to other agents.
 
+## Google Antigravity
+
+Install [Google Antigravity CLI](https://github.com/google-antigravity/antigravity-cli)
+and make sure `agy` is on your `PATH`. Use version 1.5.13 or later for
+[correct status reporting after retries](https://github.com/google-antigravity/antigravity-cli/blob/main/CHANGELOG.md).
+Sign in and list the models available to your account.
+
+```bash
+agy login
+agy login --status
+agy models
+```
+
+Run `crewplane onboarding` and select `antigravity`. To configure an existing
+project manually, merge this profile into `.crewplane/config.yml` and
+[switch the invoker to `cli`](#turn-mock-mode-onoff).
+
+```yaml
+agents:
+  antigravity:
+    cli_cmd: ["agy"]
+    provider_kind: antigravity
+    prompt_transport: stdin
+```
+
+Set `providers: [antigravity]` on the workflow nodes that should use it.
+Run `crewplane validate` to check the configuration and locate `agy`.
+Crewplane checks account and model access when you run the workflow.
+
+Leave the [model](#choose-a-model) and [reasoning](#choose-reasoning) fields
+unset to use Antigravity's defaults. Each attempt starts a fresh conversation.
+Crewplane saves the final answer as the node output. If the task needs tool
+access, check the logs for permission denials even when the turn succeeds.
+See [Antigravity options](../reference/configuration.md#antigravity-options)
+for supported flags, quota retries, and token counts.
+
 ## Choose A Model
 
 The [packaged config template](../../src/crewplane/example_templates/config.yml)
@@ -413,9 +450,9 @@ kinds, the built-in CLI invoker ignores `model_arg` and warns if you set it.
 
 ## Choose Reasoning
 
-For Codex and Claude, you can use `reasoning` to request how much effort the
-provider spends on a task. This requires the built-in `cli` invoker and the
-matching `provider_kind`. Use a value supported by your chosen provider and model:
+For Codex, Claude, and Antigravity, use `reasoning` to request how much effort
+the provider spends on a task. This requires the built-in `cli` invoker and the
+matching `provider_kind`. Choose a value that your provider and model support.
 
 ```yaml
 providers:
@@ -444,9 +481,9 @@ provider CLI:
 - `stdin`: send the prompt directly to the running CLI through standard input.
 - `argv`: include the prompt as an argument in the command that starts the CLI.
 
-Keep the prompt settings from your provider's example. Pi and OpenCode require `stdin`;
-DeepSeek requires `argv`. For other CLIs, prefer `stdin` when supported to keep
-prompts out of the command line.
+Keep the prompt settings from your provider's example. Pi, OpenCode, and
+Antigravity require `stdin`. DeepSeek requires `argv`. For other CLIs, prefer
+`stdin` when supported to keep prompts out of the command line.
 
 These examples show both formats. Replace `provider-cli` with your CLI's command:
 

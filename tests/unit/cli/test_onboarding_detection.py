@@ -42,15 +42,20 @@ def test_missing_ollama_package_has_installation_guidance(tmp_path, monkeypatch)
     assert sys.executable in local.diagnostic
 
 
+@pytest.mark.parametrize(
+    ("provider", "executable"), [("opencode", "opencode"), ("antigravity", "agy")]
+)
 @pytest.mark.parametrize("present", [False, True])
-def test_detection_finds_opencode_without_launch(tmp_path, present) -> None:
-    found = {"opencode": "/test/opencode"} if present else {}
+def test_detection_uses_profile_executable_without_launch(
+    tmp_path, provider, executable, present
+) -> None:
+    found = {executable: f"/test/{executable}"} if present else {}
     detections = detect_providers(rendered_default_config(), tmp_path, found.get)
     assert [
         item.provider
         for item in detections
         if item.available and item.provider != "local"
-    ] == (["opencode"] if present else [])
+    ] == ([provider] if present else [])
 
 
 @pytest.mark.parametrize(
@@ -79,15 +84,15 @@ def test_detection_requires_dsh_from_the_generated_deepseek_command(
 
 
 def test_detection_preserves_existing_family_executable_lookups(tmp_path) -> None:
-    found = {
-        name: f"/test/{name}" for name in known_provider_names() if name != "deepseek"
-    }
+    expected = set(known_provider_names()) - {"deepseek"}
+    found = {name: f"/test/{name}" for name in expected if name != "antigravity"}
+    found["agy"] = "/test/agy"
     detections = detect_providers(rendered_default_config(), tmp_path, found.get)
     assert {
         item.provider
         for item in detections
         if item.available and item.provider != "local"
-    } == set(found)
+    } == expected
 
 
 @requires_posix

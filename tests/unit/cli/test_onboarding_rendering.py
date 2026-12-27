@@ -23,11 +23,12 @@ from crewplane.cli.onboarding.rendering_yaml_loading import (
     load_yaml_mapping,
     mapping_child,
 )
-from crewplane.core.config import load_config
+from crewplane.core.config import AgentConfig, Config, load_config
 from crewplane.core.provider_names import known_provider_names
 from crewplane.core.workflow.loading import load_tasks_with_sources
 from crewplane.core.workflow.validation import validate_workflow_plan
 from crewplane.core.yaml_loader import load_yaml_unique
+from crewplane.version import SCHEMA_VERSION
 
 
 def test_onboarding_known_provider_names_follow_core_provider_names() -> None:
@@ -60,7 +61,7 @@ def test_provider_ready_config_renders_each_known_provider(
     assert list(config.agents) == [provider]
     assert config.agents[provider].provider_kind == provider
     assert config.agents[provider].default_model == template_agent.get("default_model")
-    if provider in {"pi", "deepseek", "opencode"}:
+    if provider in {"pi", "deepseek", "opencode", "antigravity"}:
         assert "default_model" not in template_agent
         assert "default_model" not in load_yaml_unique(rendered)["agents"][provider]
         assert config.agents[provider].default_model is None
@@ -261,6 +262,31 @@ def test_manual_fallback_snippets_include_all_selected_providers() -> None:
     assert "mock:" not in config_snippet
     assert config_snippet.count('implementation: "cli"') == 1
     assert "providers: [gemini, codex]" in workflow_snippet
+
+
+def test_mixed_provider_selection_registers_only_ollama():
+    template = rendered_default_config()
+    providers = ("antigravity", "local", "codex")
+    local = AgentConfig(
+        cli_cmd=["ollama-agent"], provider_kind="ollama", default_model="model"
+    )
+    expected = {
+        "providers": {
+            "ollama": {
+                "implementation": "crewplane_ollama:OLLAMA",
+                "distribution": "crewplane-ollama",
+            }
+        }
+    }
+    for text in (
+        render_provider_ready_config(template, providers, local),
+        manual_config_snippet(template, providers),
+    ):
+        payload = load_yaml_unique(text)
+        assert payload["settings"]["integrations"]["invoker"]["options"] == expected
+        config = Config.model_validate({"version": SCHEMA_VERSION, **payload})
+        assert set(config.agents) == set(providers)
+        assert config.agents["antigravity"].cli_cmd == ["agy"]
 
 
 @pytest.mark.parametrize("providers", [(), ("codex", "unknown")])

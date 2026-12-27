@@ -138,6 +138,9 @@ def test_builtin_provider_log_presentation_descriptors() -> None:
     opencode = build_cli_log_presentation(
         AgentConfig(cli_cmd=["opencode", "run"], provider_kind="opencode")
     )
+    antigravity = build_cli_log_presentation(
+        AgentConfig(cli_cmd=["agy"], provider_kind="antigravity")
+    )
     generic = build_cli_log_presentation(AgentConfig(cli_cmd=["echo"]))
 
     assert (claude.format, claude.profile) == ("json_object", "claude")
@@ -145,6 +148,7 @@ def test_builtin_provider_log_presentation_descriptors() -> None:
     assert (gemini.format, gemini.profile) == ("json_object", "gemini")
     assert (kilo.format, kilo.profile) == ("json_lines", "kilo")
     assert (opencode.format, opencode.profile) == ("json_lines", "generic")
+    assert (antigravity.format, antigravity.profile) == ("json_lines", "generic")
     assert (generic.format, generic.profile) == ("plain", "generic")
 
 
@@ -153,11 +157,14 @@ def test_builtin_provider_capabilities_cover_supported_provider_kinds() -> None:
 
 
 def test_machine_readable_provider_capabilities_supply_decoder_and_extractor() -> None:
-    for provider in (ProviderKind.CLAUDE, ProviderKind.CODEX):
-        capability = CAPABILITIES[provider]
-        assert capability.output_extractor is not None
-        assert capability.usage_decoder is not None
-    for provider in (ProviderKind.GEMINI, ProviderKind.KILO, ProviderKind.OPENCODE):
+    for provider in (
+        ProviderKind.CLAUDE,
+        ProviderKind.CODEX,
+        ProviderKind.GEMINI,
+        ProviderKind.KILO,
+        ProviderKind.OPENCODE,
+        ProviderKind.ANTIGRAVITY,
+    ):
         capability = CAPABILITIES[provider]
         assert capability.output_extractor is not None
         assert capability.usage_decoder is not None

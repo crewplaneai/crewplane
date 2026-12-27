@@ -147,7 +147,7 @@ def test_template_model_reaches_config_preflight_and_invocation(
     snippet = manual_config_snippet(default_config, ("codex",))
     for agent in (
         load_yaml_unique(rendered)["agents"]["codex"],
-        load_yaml_unique(snippet)["codex"],
+        load_yaml_unique(snippet)["agents"]["codex"],
     ):
         if model_field is None:
             assert "default_model" not in agent

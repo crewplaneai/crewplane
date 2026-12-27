@@ -67,6 +67,14 @@ def test_manual_config_rejects_an_unbounded_provider_example() -> None:
         manual_config_snippet(template, ("codex",))
 
 
+def test_manual_config_keeps_neighboring_profiles_separate() -> None:
+    template = rendered_default_config()
+    assert "antigravity" not in manual_config_snippet(template, ("opencode",))
+    snippet = manual_config_snippet(template, ("antigravity",))
+    assert 'cli_cmd: ["agy"]' in snippet
+    assert "opencode" not in snippet
+
+
 @pytest.mark.parametrize(
     ("text", "message"),
     [

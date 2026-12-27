@@ -46,13 +46,14 @@ def manual_config_snippet(default_config: str, providers: tuple[str, ...]) -> st
     agent_blocks = [
         uncomment_comment_block(
             extract_commented_provider_block(default_config, provider)
-        ).strip()
+        ).rstrip()
         for provider in providers
     ]
     invoker = manual_cli_invoker_snippet(default_config)
     if "local" in providers:
         invoker = activate_plugin_registration(invoker)
-    return "\n\n".join([*agent_blocks, invoker])
+    agents = "\n\n".join(agent_blocks)
+    return f"agents:\n{agents}\n\n{invoker}"
 
 
 __all__ = [

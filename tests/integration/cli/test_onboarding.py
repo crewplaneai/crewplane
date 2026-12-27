@@ -42,7 +42,7 @@ from crewplane.cli.run.preflight import (
     compile_workflow_preview,
     raise_for_preflight_preview_errors,
 )
-from crewplane.core.config import load_config
+from crewplane.core.config import Config, load_config
 from crewplane.core.preflight import (
     PreflightCompilationPreview,
     load_workflow_source_for_preflight,
@@ -53,10 +53,23 @@ from crewplane.core.preflight.diagnostics import (
     PreflightDiagnosticPhase,
 )
 from crewplane.core.provider_names import known_provider_names
+from crewplane.core.yaml_loader import load_yaml_unique
 from crewplane.version import SCHEMA_VERSION
+from tests.helpers.antigravity import calls, install_fake_agy
+from tests.helpers.platforms import requires_posix
 from tests.helpers.resume import make_run_manifest, write_run_manifest
 
 pytestmark = pytest.mark.usefixtures("posix_cli_plans")
+
+
+def provider_commands(providers: tuple[str, ...], env_found: bool) -> list[str]:
+    commands = {
+        "deepseek": ("env", "dsh") if env_found else ("env",),
+        "antigravity": ("agy",),
+    }
+    return [
+        cmd for provider in providers for cmd in commands.get(provider, (provider,))
+    ]
 
 
 class WhichRecorder:
@@ -344,7 +357,10 @@ def test_missing_mock_evidence_can_continue_and_select_provider(tmp_path: Path) 
 
     assert "Provider detection" in output
     assert "Onboarding complete." in output
-    assert which.calls == [*known_provider_names()[:-2], "env", "opencode", "codex"]
+    assert which.calls == [
+        *provider_commands(known_provider_names(), env_found=False),
+        "codex",
+    ]
 
 
 def test_no_provider_found_stops_with_setup_guidance(tmp_path: Path) -> None:
@@ -362,7 +378,7 @@ def test_no_provider_found_stops_with_setup_guidance(tmp_path: Path) -> None:
     assert "Onboarding complete." not in output
     assert [path.read_bytes() for path in paths] == before
     assert sorted(which.calls) == sorted(
-        [*known_provider_names()[:-2], "env", "opencode"]
+        provider_commands(known_provider_names(), env_found=False)
     )
 
 
@@ -414,7 +430,10 @@ def test_successful_onboarding_selects_provider_writes_and_validates(
     assert no_live_index < output.index("crewplane run --no-live", no_live_index)
     assert "has not checked Gemini auth" in output
     assert not any("backup" in path.name.lower() for path in tmp_path.rglob("*"))
-    assert which.calls == [*known_provider_names()[:-2], "env", "opencode", "gemini"]
+    assert which.calls == [
+        *provider_commands(known_provider_names(), env_found=False),
+        "gemini",
+    ]
 
 
 @pytest.mark.parametrize(
@@ -442,20 +461,52 @@ def test_provider_prompts_eof_leave_files_unchanged(
     assert [path.read_bytes() for path in paths] == before
 
 
-def test_onboarding_selects_opencode_with_native_model_default(tmp_path):
+@pytest.mark.parametrize(
+    ("provider", "command"),
+    [("opencode", ["opencode", "run"]), ("antigravity", ["agy"])],
+)
+def test_onboarding_selects_builtin_with_native_model_default(
+    tmp_path, provider, command
+):
     initialize_default_project(tmp_path)
     write_successful_mock_history(tmp_path)
     output, _ = run_onboarding_in_project(
         tmp_path,
         answers=["1", "1", ""],
-        which=WhichRecorder({"opencode": "/test/opencode"}),
+        which=WhichRecorder({command[0]: f"/test/{command[0]}"}),
     )
     config = load_config(tmp_path / CONFIG_RELATIVE_PATH)
-    assert list(config.agents) == ["opencode"]
-    assert config.agents["opencode"].cli_cmd == ["opencode", "run"]
-    assert config.agents["opencode"].default_model is None
-    assert "Selected opencode." in output
+    assert list(config.agents) == [provider]
+    assert config.agents[provider].cli_cmd == command
+    assert config.agents[provider].default_model is None
+    assert config.settings.integrations.invoker.options == {}
+    assert f"providers: [{provider}]" in (tmp_path / WORKFLOW_RELATIVE_PATH).read_text()
+    assert f"Selected {provider}." in output
     assert "Onboarding complete." in output
+
+
+@requires_posix
+def test_onboarded_antigravity_runs_starter_with_native_defaults(tmp_path, monkeypatch):
+    initialize_default_project(tmp_path)
+    write_successful_mock_history(tmp_path)
+    executable = install_fake_agy(tmp_path)
+    monkeypatch.chdir(tmp_path)
+    monkeypatch.setenv("PATH", str(tmp_path))
+    monkeypatch.setenv("AGY_TEST_ROOT", str(tmp_path))
+    monkeypatch.setenv("AGY_TEST_SCENARIO", "findings")
+    output, _ = run_onboarding_in_project(
+        tmp_path, answers=["1", "1", ""], which=WhichRecorder({"agy": str(executable)})
+    )
+    assert "Onboarding complete." in output
+    assert not (tmp_path / "calls.jsonl").exists()
+    result = CliRunner().invoke(cli.app, ["run", "--no-live"])
+    assert result.exit_code == 0, result.output
+    (call,) = calls(tmp_path)
+    assert "--model" not in call["argv"] and "--effort" not in call["argv"]
+    (findings,) = (tmp_path / ".crewplane/execution-results").glob(
+        "*/review.project-findings.md"
+    )
+    assert findings.read_text().strip() == "- Check the run logs."
 
 
 @pytest.mark.parametrize("select_all", [False, True])
@@ -468,17 +519,8 @@ def test_onboarding_enables_multiple_selected_providers(
     available = known_provider_names()
     selected = tuple(reversed(available if select_all else available[:2]))
     choices = [str(available.index(provider) + 1) for provider in selected]
-    which = WhichRecorder(
-        {
-            **{
-                provider: f"/usr/bin/{provider}"
-                for provider in available
-                if provider != "deepseek"
-            },
-            "env": "/usr/bin/env",
-            "dsh": "/test/dsh",
-        }
-    )
+    commands = provider_commands(available, env_found=True)
+    which = WhichRecorder({cmd: f"/usr/bin/{cmd}" for cmd in commands})
 
     output, _ = run_onboarding_in_project(
         tmp_path, answers=["1", ", ".join([*choices, choices[0]]), ""], which=which
@@ -492,18 +534,7 @@ def test_onboarding_enables_multiple_selected_providers(
     assert f"    providers: [{', '.join(selected)}]" in workflow_text
     assert f"Selected {', '.join(selected)}." in output
     assert "Onboarding complete." in output
-    selected_commands = [
-        command
-        for provider in selected
-        for command in (("env", "dsh") if provider == "deepseek" else (provider,))
-    ]
-    assert which.calls == [
-        *available[:-2],
-        "env",
-        "dsh",
-        "opencode",
-        *selected_commands,
-    ]
+    assert which.calls == [*commands, *provider_commands(selected, env_found=True)]
 
 
 @pytest.mark.parametrize("invalid", ["", " ", ",", "0", "1,0", "1,3", "1,codex"])
@@ -545,7 +576,18 @@ def test_declined_file_preparation_leaves_files_unchanged(tmp_path: Path) -> Non
     ) == default_config
 
 
-def test_prewrite_reread_failure_prints_manual_fallback(tmp_path: Path) -> None:
+@pytest.mark.parametrize(
+    ("commands", "selection", "providers"),
+    [
+        (("codex",), "1", ["codex"]),
+        (("agy",), "1", ["antigravity"]),
+        (("codex", "agy"), "1,2", ["codex", "antigravity"]),
+    ],
+)
+@pytest.mark.parametrize("width", [32, 40, 80, 120])
+def test_prewrite_reread_failure_prints_manual_fallback(
+    tmp_path: Path, commands, selection, providers, width
+) -> None:
     initialize_default_project(tmp_path)
     write_successful_mock_history(tmp_path)
     default_config = (tmp_path / CONFIG_RELATIVE_PATH).read_text(encoding="utf-8")
@@ -558,7 +600,7 @@ def test_prewrite_reread_failure_prints_manual_fallback(tmp_path: Path) -> None:
         if call_count == 3:
             (tmp_path / WORKFLOW_RELATIVE_PATH).unlink()
             return ""
-        return "1"
+        return selection if call_count == 2 else "1"
 
     options = OnboardingOptions(
         project_root=tmp_path,
@@ -566,20 +608,32 @@ def test_prewrite_reread_failure_prints_manual_fallback(tmp_path: Path) -> None:
             file=stream,
             force_terminal=False,
             color_system=None,
-            width=120,
+            width=width,
         ),
         input_is_terminal=True,
         output_is_terminal=True,
         read_input=delete_workflow_after_confirmation,
-        which_fn=WhichRecorder({"codex": "/usr/bin/codex"}),
+        which_fn=WhichRecorder({name: f"/usr/bin/{name}" for name in commands}),
         write_text=write_text_file,
     )
 
     run_onboarding(options)
 
     output = stream.getvalue()
-    assert "Generated files could not be re-read before writing" in output
-    assert "Manual codex config snippet:" in output
+    prose = " ".join(output.split())
+    assert "Generated files could not be re-read before writing" in prose
+    label = ", ".join(providers)
+    assert f"Manual {label} config snippet:" in prose
+    config_block, workflow_block = [
+        block.split("```", 1)[0] for block in output.split("```yaml\n")[1:]
+    ]
+    config = Config.model_validate(
+        {"version": SCHEMA_VERSION, **load_yaml_unique(config_block)}
+    )
+    assert list(config.agents) == providers
+    assert config.settings.integrations.invoker.options == {}
+    assert load_yaml_unique(workflow_block)["nodes"][0]["providers"] == providers
+    assert f"providers: [{label}]" in workflow_block
     assert "Validate provider-ready setup" not in output
     assert (tmp_path / CONFIG_RELATIVE_PATH).read_text(
         encoding="utf-8"
