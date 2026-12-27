@@ -8,7 +8,7 @@ from pathlib import Path
 from typing import TYPE_CHECKING
 
 from .bullet_checks import bullet_checks_complete, has_forward_reference
-from .candidates import unsupported_reason, validate_candidate_evidence
+from .candidates import assess_candidate, validate_candidate_evidence
 from .learning import LearningIdentity, Proposal
 from .lesson_comparison import SectionRevision
 from .lesson_matcher import LessonMatcher
@@ -326,6 +326,7 @@ def classify_candidates(
     identity: LearningIdentity,
     resolve_alias: Callable[[str], str | None] | None = None,
     supplied_section_ids: frozenset[str] = frozenset(),
+    project_root: Path | None = None,
 ) -> tuple[Proposal, ...]:
     """Classify lessons using retained evidence and return them in document order."""
     evidence_by_id = validate_candidate_evidence(document, packet)
@@ -343,10 +344,14 @@ def classify_candidates(
     proposals = []
     for index, candidate in enumerate(document.lessons):
         proposal = builder.build(index, candidate)
-        if proposal is not None:
-            if reason := unsupported_reason(candidate, evidence_by_id, packet):
-                proposal = proposal.unsaved(reason)
-            proposals.append(proposal)
+        if proposal is None:
+            continue
+        assessment = assess_candidate(candidate, evidence_by_id, packet, project_root)
+        if assessment.reason:
+            proposal = proposal.unsaved(assessment.reason)
+        elif assessment.source is not None:
+            proposal = proposal.model_copy(update={"verification": assessment.source})
+        proposals.append(proposal)
     classifier = ProposalBatchClassifier(
         LessonMatcher(sections, resolve_alias, target.parent)
     )

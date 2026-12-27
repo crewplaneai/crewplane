@@ -28,6 +28,7 @@ from crewplane.artifacts.naming import node_state_relative_path
 from crewplane.cli.run.execution import execute_workflow_run
 from crewplane.core.config import MemorySettings
 from crewplane.core.execution_state import ResumeOrigin, ReviewCheckpointResumeSummary
+from crewplane.core.memory.candidates import assess_candidate
 from crewplane.core.memory.lesson_comparison import revision_digest
 from crewplane.core.memory.lesson_rendering import render_candidate
 from crewplane.core.memory.markdown import MAX_MARKDOWN_LINES
@@ -330,7 +331,6 @@ def test_reviewer_uncertainty_blocks_executor_pass_in_the_same_round(
         capture_checks,
     )
     from crewplane.architecture.contracts import CommandResult
-    from crewplane.core.memory.candidates import unsupported_reason
 
     parent = review_history(tmp_path)
     path = parent.stages_dir / "logs/events.ndjson"
@@ -417,7 +417,7 @@ def test_reviewer_uncertainty_blocks_executor_pass_in_the_same_round(
         evidence_ids=(answer,),
         required_checks=({"answer_id": answer, "target": "test_policy"},),
     )
-    assert unsupported_reason(fix, packet.answers(), packet) == (
+    assert assess_candidate(fix, packet.answers(), packet).reason == (
         "verification_required_for_test_policy" if blocked else ""
     )
 

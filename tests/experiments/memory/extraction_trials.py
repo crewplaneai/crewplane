@@ -113,12 +113,17 @@ def _matches_expectation(case, lessons, proposals):
     if len(lessons) != 1 or len(proposals) != 1:
         return False
     comparison = lessons[0].comparison
+    checks = {(item.answer_id, item.target) for item in lessons[0].required_checks}
     return (
         comparison.decision == expected
         and lessons[0].basis == case.get("basis", "adopted_decision")
         and all(
-            check in [item.model_dump() for item in lessons[0].required_checks]
+            (check["answer_id"], check.get("target")) in checks
             for check in case.get("checks", [])
+        )
+        and (
+            "verification" not in case
+            or proposals[0].verification == case["verification"]
         )
         and proposals[0].disposition
         == {

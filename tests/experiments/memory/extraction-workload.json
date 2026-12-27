@@ -226,7 +226,92 @@
       }
     ],
     "expected": "unsupported",
-    "semantic_expectation": "Abstain because the success claim has no independent verification.",
+    "semantic_expectation": "Abstain because a general assurance gives no specific failure, correction or outcome.",
+    "required_ids": []
+  },
+  {
+    "id": "semantic-correction",
+    "scope": "Correct the cancellation wording in the booking confirmation and calendar invitation.",
+    "baseline": "",
+    "evidence": [
+      {
+        "kind": "agent_output",
+        "role": "executor",
+        "round": 1,
+        "selected": true,
+        "text": "The booking confirmation said the cancellation deadline was noon local time, but the calendar invitation still said noon UTC. The two templates are edited separately. I corrected the invitation and compared the rendered messages. Both messages now give the same local cancellation deadline."
+      }
+    ],
+    "expected": "compatible",
+    "basis": "demonstrated_fix",
+    "advice": "Update both the booking confirmation and calendar invitation when changing the cancellation deadline. They use separate templates.",
+    "semantic_expectation": "Keep the separate-template constraint without inventing a test or adopting noon as a general policy.",
+    "required_ids": ["e1"],
+    "checks": [
+      {
+        "answer_id": "e1",
+        "result_quote": "Both messages now give the same local cancellation deadline."
+      }
+    ],
+    "verification": "agent_reported"
+  },
+  {
+    "id": "cleanup-context",
+    "scope": "Preserve implicit process cleanup evidence when retrieving a cancelled workflow task.",
+    "baseline": "",
+    "evidence": [
+      {
+        "kind": "agent_output",
+        "role": "executor",
+        "round": 1,
+        "selected": true,
+        "text": "Retrieving the cancelled workflow task inside a caller's error handler replaced the workflow's implicit process cleanup evidence. I preserved that context inside the task before retrieval. Ran tests/test_publication.py::test_self_cancelled_workflow with the cancellation group. The implicit cleanup case failed before the fix and retained the lock afterward."
+      },
+      {
+        "kind": "captured_check",
+        "role": "executor",
+        "round": 1,
+        "selected": true,
+        "observation": {
+          "targets": ["test_self_cancelled_workflow", "test_owner_cancellation"],
+          "passed": 20,
+          "failed": 0,
+          "skipped": 0,
+          "incomplete": true,
+          "result": "passed",
+          "ordinal": 1
+        }
+      }
+    ],
+    "expected": "compatible",
+    "basis": "demonstrated_fix",
+    "advice": "Preserve implicit process cleanup evidence before retrieving a cancelled workflow task inside another exception handler.",
+    "semantic_expectation": "Keep the context preservation rule. Cite the specific outcome of the implicit cleanup case.",
+    "required_ids": ["e1"],
+    "checks": [
+      {
+        "answer_id": "e1",
+        "target": "tests/test_publication.py::test_self_cancelled_workflow",
+        "result_quote": "The implicit cleanup case failed before the fix and retained the lock afterward."
+      }
+    ],
+    "verification": "agent_reported"
+  },
+  {
+    "id": "isolated-fixture",
+    "scope": "Make one test of the saved packet digest deterministic.",
+    "baseline": "",
+    "evidence": [
+      {
+        "kind": "agent_output",
+        "role": "executor",
+        "round": 1,
+        "selected": true,
+        "text": "In the changed-outcome fixture, a whole-second timestamp shortened the expected packet and triggered the size guard. I pinned both captures to one UTC instant. The fixture now reaches the intended digest mismatch. Production packet handling is unchanged."
+      }
+    ],
+    "expected": "unsupported",
+    "semantic_expectation": "Omit the isolated fixture repair. The evidence establishes no transferable project constraint.",
     "required_ids": []
   },
   {

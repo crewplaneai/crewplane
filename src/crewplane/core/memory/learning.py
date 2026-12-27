@@ -7,7 +7,7 @@ from typing import Literal, Self, TypedDict
 
 from pydantic import Field, model_validator
 
-from .candidates import LessonBasis, RequiredCheck
+from .candidates import LessonBasis, RequiredCheck, VerificationSource
 from .lesson_comparison import (
     LessonComparison,
     PreparedWrite,
@@ -36,6 +36,7 @@ class Proposal(FrozenModel):
     evidence: tuple[EvidenceBinding, ...]
     basis: LessonBasis = "adopted_decision"
     required_checks: tuple[RequiredCheck, ...] = ()
+    verification: VerificationSource | None = None
     intended_path: str
     actual_paths: tuple[str, ...] = ()
     topic: str | None = None
@@ -294,7 +295,7 @@ class LearningOutcome(FrozenModel):
         }
 
     def payload(self) -> dict[str, object]:
-        """Omit absent duplicate evidence and a zero delivery revision."""
+        """Omit absent evidence and delivery fields so retained receipts round-trip."""
         exclude: dict[str, bool | dict[int, set[str]]] = {
             "proposals": {
                 index: {
@@ -303,6 +304,7 @@ class LearningOutcome(FrozenModel):
                         "duplicate_of",
                         "equivalent_section_digest",
                         "verification_group_id",
+                        "verification",
                     )
                     if getattr(proposal, field) is None
                 }
@@ -316,4 +318,8 @@ class LearningOutcome(FrozenModel):
         if not self.delivery_revision:
             exclude["delivery_revision"] = True
         payload = self.model_dump(mode="json", exclude=exclude)
+        for proposal in payload["proposals"]:
+            for check in proposal["required_checks"]:
+                if not check["result_quote"]:
+                    del check["result_quote"]
         return {**payload, **self.counts()}

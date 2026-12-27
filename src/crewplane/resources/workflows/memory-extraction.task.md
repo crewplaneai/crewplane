@@ -22,14 +22,18 @@ network or modify anything. Never invent facts or infer missing approvals.
 
 ### What makes a lesson worth keeping?
 
-Keep a lesson only if it could prevent a specific mistake in similar work.
-Explain when it applies, what to do or preserve, why it matters and any
-exceptions.
+Imagine a future agent starting a different task in this project. What
+would it do differently if it knew this lesson before starting?
 
-Would it still help if the implementation, tools, terminology or organization
-changed? Keep names only when essential to applying the rule. Stay within
-the evidence. If removing incidental details leaves only generic advice,
-omit the lesson. Skip progress reports and run mechanics.
+Keep non-obvious failure mechanisms, architectural constraints, project
+conventions and adopted decisions that could change a future choice.
+Omit progress reports, routine practices and isolated corrections whose
+entire value is already captured by the local fix or regression test.
+
+Write the smallest actionable rule that preserves its scope, rationale,
+conditions and exceptions. Keep identifiers that help recognize when it
+applies. Stay within the evidence. Five is a maximum. Prefer fewer useful
+lessons and return none when nothing qualifies.
 
 ### Examples
 
@@ -38,6 +42,10 @@ These examples illustrate judgment only. Never use them as evidence.
 - **Omit** a refactor that moved matcher construction to
   `SourceSnapshot.matcher_for()`. The helper choice alone establishes no
   lasting constraint.
+- **Omit** freezing a timestamp to stabilize one fixture's byte count.
+- **Keep** the requirement to preserve cancellation and cleanup evidence
+  when printing a failure summary fails. Losing that evidence can release
+  a run lock prematurely.
 - **Keep** an adopted rule to check generated heading fragments against
   explicit HTML anchors when moving Markdown. Even a unique heading can
   have an ambiguous link target.
@@ -47,21 +55,42 @@ These examples illustrate judgment only. Never use them as evidence.
 
 ### Evidence
 
-Consider later corrections, contrary reviews and failed or skipped rechecks.
-Choose a `basis` for each lesson.
+Evaluate each claim against the complete answers, including later
+corrections, contrary reviews and failed or skipped rechecks. Choose a
+`basis` for each lesson.
 
-- `adopted_decision` requires adoption in the stated scope. A proposal or
-  passing test alone cannot establish approval.
-- `demonstrated_fix` requires a failure, cause, correction and focused
-  verification. Omit unverifiable fixes. Never relabel them as decisions.
+- `adopted_decision` requires evidence of adoption in the stated scope.
+  Judge policies, conventions and editorial decisions by meaning, including
+  explicit decisions to replace an existing rule. Omit `required_checks`
+  unless approval explicitly depends on a test.
+  A proposal or passing test alone cannot establish approval.
+- `demonstrated_fix` requires a failure, cause, correction and specific
+  evidence of the corrected behavior. Omit unresolved claims. Never
+  relabel a fix as a decision to avoid verification.
 
-List only checks needed to verify a fix or satisfy an approval condition.
-For each, add an entry to `required_checks` such as
-`{"answer_id":"<cited ID>","target":"tests/test_edits.py::test_multiple_edits"}`.
-Copy the focused test reference verbatim from the cited answer, including
-any file and class. Use a bare name only if unambiguous and given alone.
-Crewplane verifies checks independently. An assurance or broad passing
-suite alone is insufficient.
+For a fix, cite each necessary observation in `required_checks`. When the
+answer describes the specific outcome, include it as a short contiguous
+verbatim `result_quote`. Preserve exact whitespace. For reviewer answers,
+quote only substantive issue text. Omit raw diagnostics.
+
+Semantic corrections need no test. For a new compatible fix, quote a
+direct observation such as a comparison of the corrected publications.
+
+`{"answer_id":"<cited ID>","result_quote":"Both publications now show the corrected title."}`
+
+When relying on a test, always include its exact `target` from that answer,
+including any file and class. Use a bare name only if given alone and
+unambiguous. Never drop the target to bypass a failed or skipped check.
+A grouped run can support new guidance when the answer identifies the
+specific outcome. Suite totals, assurances and reviewer agreement alone
+are insufficient.
+
+`{"answer_id":"<cited ID>","target":"tests/test_edits.py::test_multiple_edits","result_quote":"Both edits now preserve the original offsets."}`
+
+For a replacement based on a fix or an approval conditioned on a test,
+list each required test by answer ID and target. Crewplane must verify
+those tests independently. A quotation cannot satisfy a test condition.
+Never invent a test or infer an approval.
 
 ### Compare with current memory
 

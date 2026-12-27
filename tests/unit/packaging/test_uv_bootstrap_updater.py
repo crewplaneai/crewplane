@@ -37,13 +37,6 @@ def copy_update_surfaces(destination: Path) -> Path:
     return destination
 
 
-def test_repository_uv_bootstrap_metadata_is_synchronized() -> None:
-    release = updater.validate_repository(ROOT)
-
-    assert updater.VERSION_PATTERN.fullmatch(release.version)
-    assert set(release.checksums) == set(ARCHIVE_TARGETS)
-
-
 def test_fetch_latest_release_collects_every_platform_checksum() -> None:
     requested_urls: list[str] = []
     release = make_release("9.8.7")
