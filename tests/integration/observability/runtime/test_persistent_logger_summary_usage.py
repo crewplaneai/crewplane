@@ -14,7 +14,6 @@ from crewplane.observability.run_summary.accumulator import (
     MAX_RETAINED_INVOCATION_USAGE_DETAILS,
 )
 from crewplane.observability.run_summary.logger import MAX_RETAINED_SUMMARY_EVENTS
-from crewplane.observability.runtime import ObservabilityHub
 from crewplane.observability.types import RunContext, RunResult
 from crewplane.runtime.agent.usage import InvocationUsageAccumulator
 from tests.helpers.observability import (
@@ -34,23 +33,25 @@ def test_persistent_run_logger_bounds_retained_event_details(tmp_path: Path) -> 
     output = OutputManager(workflow.name, base_dir=Path(tmp_dir))
     persistent_logger = PersistentRunLogger(output)
 
-    with ObservabilityHub(
-        workflow_topology=topology_from_workflow(workflow),
-        run_id=output.run_id,
-        observers=[persistent_logger],
-        refresh_per_second=0,
-    ) as hub:
-        for index in range(MAX_RETAINED_SUMMARY_EVENTS + overflow_count):
-            hub.emit(
-                make_execution_event(
-                    event_type=EventType.RUNTIME_LOG,
-                    workflow_name=workflow.name,
-                    run_id=output.run_id,
-                    level="warning",
-                    message=f"summary warning {index}",
-                    operation="summary_retention_test",
-                )
+    persistent_logger.start(
+        RunContext(
+            workflow_topology=topology_from_workflow(workflow),
+            run_id=output.run_id,
+            refresh_per_second=0,
+        )
+    )
+    for index in range(MAX_RETAINED_SUMMARY_EVENTS + overflow_count):
+        persistent_logger.record_event(
+            make_execution_event(
+                event_type=EventType.RUNTIME_LOG,
+                workflow_name=workflow.name,
+                run_id=output.run_id,
+                level="warning",
+                message=f"summary warning {index}",
+                operation="summary_retention_test",
             )
+        )
+    persistent_logger.stop(RunResult(status="succeeded"))
 
     assert persistent_logger.retained_event_count == MAX_RETAINED_SUMMARY_EVENTS
     assert persistent_logger.dropped_event_count == overflow_count
@@ -59,7 +60,9 @@ def test_persistent_run_logger_bounds_retained_event_details(tmp_path: Path) -> 
         output.get_run_event_log_path().read_text(encoding="utf-8").splitlines()
     )
     assert len(event_log_lines) == MAX_RETAINED_SUMMARY_EVENTS + overflow_count
+    assert "summary warning 0" in event_log_lines[0]
     summary_text = output.get_run_summary_path().read_text(encoding="utf-8")
+    assert "summary warning 0" not in summary_text
     assert "were omitted from in-memory summary detail" in summary_text
     assert (
         f"summary warning {MAX_RETAINED_SUMMARY_EVENTS + overflow_count - 1}"

@@ -8,6 +8,7 @@ from typing import Never
 
 from crewplane.architecture.contracts import (
     CommandResult,
+    JsonObject,
     OutputExtractionResult,
     ProviderTokenUsage,
     QuotaClassification,
@@ -28,7 +29,7 @@ def _invalid_constant(value: str) -> Never:
     raise ValueError(f"Invalid JSON number {value}")
 
 
-def _terminal_result(result: CommandResult) -> dict[str, object] | None:
+def _terminal_result(result: CommandResult) -> JsonObject | None:
     terminal = None
     for line in result.iter_stdout_lines():
         if not line.strip():
@@ -47,7 +48,7 @@ def _terminal_result(result: CommandResult) -> dict[str, object] | None:
     return terminal
 
 
-def _failed(terminal: dict[str, object]) -> bool:
+def _failed(terminal: JsonObject) -> bool:
     return (
         terminal["status"] != "SUCCESS"
         or "finished_reason" in terminal
@@ -68,7 +69,7 @@ def extract_antigravity_output(
 
 
 def _extract_terminal(
-    terminal: dict[str, object] | None, returncode: int
+    terminal: JsonObject | None, returncode: int
 ) -> OutputExtractionResult:
     if terminal is None:
         return missing_output()
@@ -82,7 +83,7 @@ def _extract_terminal(
     return OutputExtractionResult(response, "success")
 
 
-def _counter(usage: dict[str, object], name: str) -> int | None:
+def _counter(usage: JsonObject, name: str) -> int | None:
     if name not in usage:
         return None
     value = usage[name]
@@ -122,7 +123,7 @@ def decode_antigravity_usage(result: CommandResult) -> UsageDecodeResult:
     return UsageDecodeResult(tokens=tokens, valid_report_count=1)
 
 
-def _diagnostic_terminal(result: CommandResult) -> dict[str, object] | None:
+def _diagnostic_terminal(result: CommandResult) -> JsonObject | None:
     if result.stdout_is_extracted:
         return None
     try:
@@ -132,7 +133,7 @@ def _diagnostic_terminal(result: CommandResult) -> dict[str, object] | None:
 
 
 def _failure_diagnostics(
-    result: CommandResult, terminal: dict[str, object] | None
+    result: CommandResult, terminal: JsonObject | None
 ) -> Iterator[tuple[FailureSource, str]]:
     generic_reason = ""
     if terminal is not None:

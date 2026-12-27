@@ -50,14 +50,14 @@ def test_one_literal_user_event_and_native_defaults(monkeypatch):
     assert command.structured_output_file is None
 
 
-def test_explicit_executable_and_native_overrides(tmp_path: Path):
+def test_explicit_executable_and_native_overrides(tmp_path: Path) -> None:
     executable = tmp_path / "my agy"
     executable.touch(mode=0o755)
     extra = ["--agent", "helper", "--mode=plan", "--sandbox"]
     invocation = request("model-a", "Very_High", [str(executable)], extra_args=extra)
     command = ANTIGRAVITY.build_command(invocation, "prompt")
     assert command.cmd == [
-        str(executable),
+        executable.resolve(strict=True).as_posix(),
         "--model",
         "model-a",
         "--effort",
