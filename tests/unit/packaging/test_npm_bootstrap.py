@@ -242,6 +242,20 @@ def test_npm_postinstall_rejects_native_windows_before_uv_lookup(
     assert not fake_uv_log.exists()
 
 
+def test_npm_bin_explains_how_to_recover_from_missing_install(tmp_path: Path) -> None:
+    node = shutil.which("node")
+    if node is None:
+        pytest.skip("node is required to execute the npm bin regression")
+
+    shim = tmp_path / "bin" / "crewplane.js"
+    shim.parent.mkdir()
+    shutil.copyfile(repo_path("packaging", "npm", "bin", "crewplane.js"), shim)
+    result = run_process([node, str(shim)], cwd=tmp_path)
+
+    assert result.returncode == 1
+    assert "npm rebuild crewplane" in result.stderr
+
+
 def test_npm_bin_rejects_native_windows_before_venv_lookup() -> None:
     node = shutil.which("node")
     if node is None:

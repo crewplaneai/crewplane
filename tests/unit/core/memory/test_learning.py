@@ -60,6 +60,7 @@ def test_receipt_json_omits_unset_revision_and_absent_duplicate_evidence(
         disposition="saved",
         reason="current_location_unconfirmed",
         verification_group_id="4" * 64,
+        required_checks=({"answer_id": "e1", "target": "test_lease"},),
     )
     linked = saved.model_copy(
         update={
@@ -100,6 +101,8 @@ def test_receipt_json_omits_unset_revision_and_absent_duplicate_evidence(
     del expected["proposals"][2]["verification_group_id"]
     for proposal in expected["proposals"]:
         del proposal["equivalent_section_digest"]
+        del proposal["verification"]
+        del proposal["required_checks"][0]["result_quote"]
     expected.update(
         validated_extracted_count=3,
         new_proposal_count=2,

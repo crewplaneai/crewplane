@@ -1,6 +1,8 @@
 """Shared policy defaults, overrides, and derived job budgets."""
 
 import json
+import re
+from dataclasses import replace
 from pathlib import Path
 
 import pytest
@@ -9,56 +11,62 @@ from scripts import run_tests, validation_policy
 from tests.unit.packaging.ci_workflow_support import load_workflow
 
 
-def policy_file(tmp_path: Path, original: str, replacement: str) -> Path:
+def policy_file(tmp_path: Path, setting: str, replacement: str) -> Path:
     source = (validation_policy.ROOT / "pyproject.toml").read_text(encoding="utf-8")
-    assert original in source
+    source, count = re.subn(
+        rf"^{setting} *=.*$", replacement, source, flags=re.MULTILINE
+    )
+    assert count == 1, setting
     path = tmp_path / "pyproject.toml"
-    path.write_text(source.replace(original, replacement, 1), encoding="utf-8")
+    path.write_text(source, encoding="utf-8")
     return path
 
 
-def test_job_budgets_include_phase_and_overhead() -> None:
-    assert validation_policy.load_policy().job_minutes() == {
-        "linux": 40,
-        "linux_test": 36,
-        "uv_bootstrap": 6,
-        "darwin": 45,
-        "win32": 55,
-        "package": 20,
-        "testpypi": 55,
-        "race": 18,
-        "fuzz": 3,
+def test_job_budgets_combine_phases_before_rounding_up() -> None:
+    policy = validation_policy.load_policy()
+    platform = policy.platform("linux")
+    policy = replace(
+        policy,
+        platforms={
+            "linux": replace(platform, test_seconds=90, job_overhead_seconds=45),
+            "darwin": replace(platform, test_seconds=50, job_overhead_seconds=10),
+            "win32": replace(platform, test_seconds=50, job_overhead_seconds=11),
+        },
+        timeouts=replace(
+            policy.timeouts,
+            metadata_seconds=16,
+            shutdown_seconds=10,
+            reap_seconds=21,
+            native_package_seconds=5,
+            package_seconds=100,
+            package_overhead_seconds=60,
+            race_iteration_seconds=40,
+            race_overhead_seconds=1,
+        ),
+        runner=replace(policy.runner, race_iterations=3),
+        fuzz=replace(policy.fuzz, total_seconds=55, overhead_seconds=6),
+    )
+    assert policy.job_minutes() == {
+        "linux": 3,
+        "linux_test": 3,
+        "uv_bootstrap": 2,
+        "darwin": 1,
+        "win32": 2,
+        "package": 3,
+        "testpypi": 5,
+        "race": 3,
+        "fuzz": 2,
     }
 
 
-def test_budget_change_updates_every_dependent_job_and_rounds_up(
-    tmp_path: Path,
-) -> None:
-    path = policy_file(
-        tmp_path,
-        "test_seconds = 2100\njob_overhead_seconds = 300",
-        "test_seconds = 2159\njob_overhead_seconds = 300",
+def test_linux_test_budget_allows_reaping_for_the_full_shutdown_timeout() -> None:
+    policy = validation_policy.load_policy()
+    linux = replace(policy.platform("linux"), test_seconds=90)
+    timeouts = replace(policy.timeouts, shutdown_seconds=20, reap_seconds=10)
+    policy = replace(
+        policy, platforms={**policy.platforms, "linux": linux}, timeouts=timeouts
     )
-    jobs = validation_policy.load_policy(path).job_minutes()
-    assert jobs["linux"] == 41
-    assert jobs["linux_test"] == 37
-    assert jobs["uv_bootstrap"] == 6
-    assert jobs["testpypi"] == 56
-    assert jobs["package"] == 20
-    assert jobs["win32"] == 55
-
-
-def test_linux_test_budget_allows_reaping_for_the_full_shutdown_timeout(
-    tmp_path: Path,
-) -> None:
-    path = policy_file(tmp_path, "shutdown_seconds = 5", "shutdown_seconds = 45")
-
-    assert validation_policy.load_policy(path).job_minutes()["linux_test"] == 37
-
-
-def test_race_budget_tracks_repetitions(tmp_path: Path) -> None:
-    path = policy_file(tmp_path, "race_iterations = 5", "race_iterations = 6")
-    assert validation_policy.load_policy(path).job_minutes()["race"] == 21
+    assert policy.job_minutes()["linux_test"] == 3
 
 
 @pytest.mark.parametrize(
@@ -69,34 +77,42 @@ def test_race_budget_tracks_repetitions(tmp_path: Path) -> None:
 def test_invalid_timeout_fails_explicitly(
     tmp_path: Path, replacement: str, setting: str
 ) -> None:
-    default = getattr(validation_policy.load_policy().timeouts, setting)
-    path = policy_file(tmp_path, f"{setting} = {default}", f"{setting} = {replacement}")
+    path = policy_file(tmp_path, setting, f"{setting} = {replacement}")
     with pytest.raises(ValueError, match=setting):
         validation_policy.load_policy(path)
 
 
 @pytest.mark.parametrize(
-    ("original", "replacement"),
+    ("setting", "replacement"),
     [
-        ("statement_floor = 96", "statement_floor = 101"),
-        ("statement_floor = 96", "statement_flor = 96"),
-        ("statement_floor = 96", ""),
-        ("race_iterations = 5", "race_iterations = 0"),
-        ('default_profile = "local"', 'default_profile = "missing"'),
-        ("native_package_seconds = 300", "native_package_seconds = 600"),
+        ("statement_floor", "statement_floor = 101"),
+        ("statement_floor", "statement_flor = 96"),
+        ("statement_floor", ""),
+        ("race_iterations", "race_iterations = 0"),
+        ("default_profile", 'default_profile = "missing"'),
     ],
 )
 def test_invalid_policy_cannot_fall_back_to_script_defaults(
-    tmp_path: Path, original: str, replacement: str
+    tmp_path: Path, setting: str, replacement: str
 ) -> None:
+    path = policy_file(tmp_path, setting, replacement)
     with pytest.raises(ValueError):
-        validation_policy.load_policy(policy_file(tmp_path, original, replacement))
+        validation_policy.load_policy(path)
+
+
+def test_windows_package_checks_must_leave_room_for_setup(tmp_path: Path) -> None:
+    overhead = validation_policy.load_policy().platform("win32").job_overhead_seconds
+    path = policy_file(
+        tmp_path, "native_package_seconds", f"native_package_seconds = {overhead}"
+    )
+    with pytest.raises(ValueError, match="Windows package checks"):
+        validation_policy.load_policy(path)
 
 
 def test_python_runner_reads_changed_floor_and_preserves_cli_override(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    path = policy_file(tmp_path, "statement_floor = 96", "statement_floor = 97.5")
+    path = policy_file(tmp_path, "statement_floor", "statement_floor = 97.5")
     monkeypatch.setattr(run_tests, "POLICY", validation_policy.load_policy(path))
     assert run_tests.parse_args([]).statement_floor == 97.5
     assert run_tests.parse_args(["--statement-floor", "95"]).statement_floor == 95

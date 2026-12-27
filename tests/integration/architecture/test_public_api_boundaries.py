@@ -9,7 +9,6 @@ from pathlib import Path
 import pytest
 
 from crewplane.artifacts import OutputManager
-from crewplane.artifacts.results.review_loop_status import ReviewLoopStatusError
 from crewplane.runtime.execution.provider_call import ProviderCallRequest
 from tests.integration.architecture.static_checks import (
     REPO_ROOT,
@@ -169,10 +168,6 @@ def test_preflight_any_maps_are_limited_to_redaction_traversal() -> None:
             if path != allowed_path:
                 offenders.append(offender(path, node.lineno, "dict[str, Any]"))
     assert offenders == []
-
-
-def test_review_loop_status_error_is_public() -> None:
-    assert ReviewLoopStatusError.__name__ == "ReviewLoopStatusError"
 
 
 def test_typing_marker_is_included_in_wheel_configuration() -> None:

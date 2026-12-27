@@ -268,10 +268,16 @@ def test_repeated_proposals_are_counted_separately_from_unconfirmed_duplicates()
         proposal(index, disposition="duplicate", duplicate_of=first.proposal_id)
         for index in (2, 3)
     ]
-    unconfirmed = proposal(4, disposition="duplicate")
+    unconfirmed = proposal(
+        4,
+        disposition="duplicate",
+        reason="already_present",
+        verification="agent_reported",
+    )
 
     report = render_learning(outcome(first, *repeats, unconfirmed))
 
+    assert report.count("Verification relies on an agent-reported result.") == 1
     assert (
         "4 proposals. 1 unsaved, 1 duplicate location unconfirmed, 2 repeated proposals."
         in report

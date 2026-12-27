@@ -92,9 +92,10 @@ Recalled lessons inform comparison and supply no new authority.
 
 Invoker adapters own observation capture. Runtime associates observations
 with accepted attempts. Core validates answer citations, contiguous approval
-quotes and focused, independent check results for demonstrated fixes and
-conditional approvals. Host-only checks and lifecycle information remain
-outside the extraction prompt. Execution
+quotes and quoted outcomes. The extractor judges whether a quoted outcome
+supports a new compatible fix. Replacements based on fixes and approvals
+conditioned on tests require independent focused passes. Host-only checks
+and lifecycle information remain outside the extraction prompt. Execution
 warnings accompany affected proposals in run reports and stay out of newly
 saved guidance.
 

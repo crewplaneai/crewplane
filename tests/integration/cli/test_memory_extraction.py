@@ -255,6 +255,60 @@ def test_verified_extraction_and_distinct_per_run_results(tmp_path, monkeypatch,
             assert proposal["reason"] == "conflicting_current_memory"
 
 
+@pytest.mark.parametrize("disposition", ["saved", "unsaved", "duplicate"])
+def test_learning_reports_direct_observations_and_preserves_blocked_test_names(
+    tmp_path, disposition
+):
+    result = "Both publications now show the corrected title."
+    target = "tests/test_access_rules.py::test_protected_reads"
+    config, parent, packet, fixtures, console = setup_parent(
+        tmp_path, evidence_link=f"{result} Ran {target}."
+    )
+    memory_path = tmp_path / ".crewplane/memory/MEMORY.md"
+    advice = "Correct both the speaker index and the transcript."
+    if disposition == "unsaved":
+        memory_path.write_bytes(b"# Project memory\n\nEditorial notes.\n")
+    elif disposition == "duplicate":
+        memory_path.write_bytes(f"# Project memory\n\n- {advice}\n".encode())
+    (answer,) = packet.answers().values()
+    document = lesson_document(
+        compatible_lesson(
+            title="Titles",
+            body=advice,
+            evidence_ids=(answer.evidence_id,),
+            basis="demonstrated_fix",
+            required_checks=(
+                {"answer_id": answer.evidence_id, "result_quote": result},
+            ),
+        ),
+        compatible_lesson(
+            title="Access",
+            body="Preserve protected reads.",
+            evidence_ids=(answer.evidence_id,),
+            basis="demonstrated_fix",
+            required_checks=({"answer_id": answer.evidence_id, "target": target},),
+        ),
+    )
+    (fixtures / "extract.md").write_bytes(
+        f"```crewplane-memory-candidates\n{document.model_dump_json()}\n```".encode()
+    )
+
+    outcome = asyncio.run(learn_from_run(config, parent, console))
+
+    assert read_outcome(parent.results_dir) == outcome
+    correction, blocked = outcome.proposals
+    assert correction.disposition == disposition
+    assert correction.verification == "agent_reported"
+    assert blocked.disposition == "unsaved"
+    memory = memory_path.read_text()
+    assert memory.count(correction.markdown) == int(disposition != "unsaved")
+    assert blocked.markdown not in memory
+    assert result not in memory and "agent-reported" not in memory
+    for report in (console.file.getvalue(), parent.summary_path.read_text()):
+        assert report.count("agent-reported result") == 1
+        assert target in report
+
+
 @pytest.mark.parametrize(
     ("detail", "expected"),
     [

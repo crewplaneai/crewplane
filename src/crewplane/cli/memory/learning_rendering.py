@@ -164,6 +164,23 @@ def _conflicting_guidance(proposal: Proposal, destination: str) -> list[str]:
     return lines
 
 
+def _reason_text(reason: str) -> str:
+    prefix = "verification_required_for_"
+    if reason.startswith(prefix):
+        target = " ".join(terminal_text(reason.removeprefix(prefix)).splitlines())
+        target = target.replace("`", "\\u0060")
+        return f"Could not verify `{target}` from the cited evidence."
+    return reason.replace("_", " ")
+
+
+def _verification_notes(proposal: Proposal) -> list[str]:
+    if proposal.verification == "agent_reported":
+        return ["Verification relies on an agent-reported result."]
+    if proposal.verification == "independent":
+        return ["Crewplane independently verified the cited checks."]
+    return []
+
+
 def _recovery(proposal: Proposal, destination: str, shown_targets: set[str]) -> str:
     heading = {
         "save_unconfirmed": "Write unconfirmed",
@@ -181,7 +198,8 @@ def _recovery(proposal: Proposal, destination: str, shown_targets: set[str]) -> 
             "Inspect the intended file before copying: this report does not establish that the write finished."
         )
     if proposal.reason:
-        lines.append("Reason: " + proposal.reason.replace("_", " "))
+        lines.append("Reason: " + _reason_text(proposal.reason))
+    lines.extend(_verification_notes(proposal))
     if proposal.comparison.explanation:
         lines.append(proposal.comparison.explanation)
     lines.extend(_conflicting_guidance(proposal, destination))
@@ -312,11 +330,13 @@ def _duplicate_details(proposal: Proposal, destination: str) -> list[str]:
         return [
             "Proposed lesson matches guidance in " + ", ".join(proposal.actual_paths),
             _confirmed_lesson(proposal, destination),
+            *_verification_notes(proposal),
         ]
     if not proposal.actual_paths and proposal.duplicate_of is None:
         return [
             f"### Location unconfirmed: {markdown_text(proposal.title)}\n\n"
-            + _markdown_block(proposal.markdown)
+            + _markdown_block(proposal.markdown),
+            *_verification_notes(proposal),
         ]
     return []
 
@@ -335,6 +355,7 @@ def _saved_lessons(
         parts.append(label + ", ".join(paths))
         for proposal in proposals:
             parts.append(_confirmed_lesson(proposal, destination))
+            parts.extend(_verification_notes(proposal))
             if proposal.proposal_id in warning_owners:
                 parts.append(PARTIAL_VERIFICATION)
             if proposal.current_location_unconfirmed:

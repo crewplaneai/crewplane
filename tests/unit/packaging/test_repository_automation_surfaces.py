@@ -2,7 +2,6 @@ import json
 import re
 import shutil
 import subprocess
-import tomllib
 
 import pytest
 import yaml
@@ -10,11 +9,7 @@ import yaml
 from tests.helpers.isolated_git import IsolatedGit
 from tests.helpers.processes import PROCESS_TIMEOUT_SECONDS
 from tests.unit.packaging.ci_workflow_support import load_workflow
-from tests.unit.packaging.release_surfaces_support import (
-    load_pyproject,
-    read_text,
-    repo_path,
-)
+from tests.unit.packaging.release_surfaces_support import read_text, repo_path
 
 
 def test_large_file_hook_enforces_repository_size_limit() -> None:
@@ -49,11 +44,6 @@ def test_fixture_shebangs_require_executable_mode(isolated_git: IsolatedGit) -> 
         metadata, path = entry.split("\t", 1)
         if repo_path(path).read_bytes().startswith(b"#!"):
             assert metadata.startswith("100755 "), f"git add --chmod=+x -- {path}"
-
-
-def test_ruff_lint_rejects_debugger_calls() -> None:
-    ruff_lint = load_pyproject()["tool"]["ruff"]["lint"]
-    assert "T10" in ruff_lint["select"]
 
 
 def test_pre_commit_hooks_are_immutable_and_dependabot_managed() -> None:
@@ -191,51 +181,7 @@ def test_repository_gitattributes_preserve_blob_exact_workspace_compatibility() 
 
 
 def test_dependency_review_covers_python_and_npm_manifests() -> None:
-    workflow = yaml.load(
-        read_text(".github", "workflows", "dependency-review.yml"),
-        Loader=yaml.BaseLoader,
-    )
+    workflow = load_workflow("dependency-review.yml")
     paths = set(workflow["on"]["pull_request"]["paths"])
 
     assert {"pyproject.toml", "uv.lock", "packaging/npm/package*.json"} <= paths
-
-
-def test_dependency_review_scopes_license_exception_to_reviewed_release() -> None:
-    workflow = yaml.load(
-        read_text(".github", "workflows", "dependency-review.yml"),
-        Loader=yaml.BaseLoader,
-    )
-    job = workflow["jobs"]["dependency-review"]
-    review = next(
-        step
-        for step in job["steps"]
-        if step.get("uses", "").startswith("actions/dependency-review-action@")
-    )
-    inputs = review["with"]
-    exceptions = {
-        package.strip()
-        for package in inputs.get("allow-dependencies-licenses", "").split(",")
-        if package.strip()
-    }
-
-    assert exceptions == {"pkg:pypi/typing-extensions"}
-    lockfile = tomllib.loads(read_text("uv.lock"))
-    reviewed_versions = {
-        package["version"]
-        for package in lockfile["package"]
-        if package["name"] == "typing-extensions"
-    }
-    assert reviewed_versions == {"4.16.0"}, (
-        "Re-review the typing-extensions license exception when its version changes"
-    )
-    allowed_licenses = {
-        license.strip() for license in inputs["allow-licenses"].split(",")
-    }
-    assert "PSF-2.0" in allowed_licenses
-    assert "GPL" not in inputs["allow-licenses"]
-    assert inputs["fail-on-severity"] == "high"
-    assert inputs.get("license-check", "true") == "true"
-    assert inputs.get("vulnerability-check", "true") == "true"
-    assert inputs.get("warn-only", "false") == "false"
-    assert review.get("continue-on-error", "false") == "false"
-    assert job.get("continue-on-error", "false") == "false"

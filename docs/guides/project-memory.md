@@ -130,12 +130,13 @@ Successful and failed workflows can both supply evidence. Crewplane considers
 two kinds of lessons.
 
 - **Demonstrated fixes** explain what failed, why it failed and how to prevent
-  it. Crewplane verifies each required check against a focused passing
-  observation from the cited invocation. A broad passing suite or an agent’s
-  assurance alone cannot verify the fix.
+  it. A new compatible lesson can cite a specific observed correction without
+  an automated test. Run reports flag lessons that rely on an agent's account.
+  A quoted result cannot override an unresolved failure or skip. Replacements
+  based on fixes still require independently verified focused passes.
 - **Adopted decisions** explain what the project decided, where the rule applies
   and which conditions or exceptions matter. A passing test alone cannot
-  establish a policy.
+  establish a policy. Tests are required only when approval depends on them.
 
 Crewplane includes earlier reviews and corrections alongside final work,
 including qualifications in the reviewer’s original answer. If an eligible

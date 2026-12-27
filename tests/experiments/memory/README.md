@@ -53,7 +53,7 @@ Lexical, hybrid and bounded reranking matched the overlap reference on both pair
 
 ### Extraction and publication
 
-The [workload](extraction-workload.json) exercises 29 extraction cases and four
+The [workload](extraction-workload.json) exercises 32 extraction cases and four
 batched recall cases. The runner uses the packaged prompts and production input
 projection. Extraction receives complete ordered answers with their IDs and
 current lessons. Captured checks stay local. Cases include late approvals,
@@ -61,7 +61,7 @@ combined answers above 64 KiB, incidental implementation details, non-code
 decisions, review qualifications and contradictory evidence.
 
 `structural_pass` checks comparison, basis, supplied sections, answer citations,
-named checks and approval quotations. Expected abstention rejects even
+named checks, verification sources and approval quotes. Abstention rejects even
 unsupported proposals. For matching responses the runner checks publication
 in an isolated project, including Markdown bytes, reports and local search.
 Recall compares exact ordered selections by task, including empty selections.

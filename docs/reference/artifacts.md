@@ -310,16 +310,35 @@ binds each observation to the accepted invocation and event log digest.
 It contains no commands, parameter values, diagnostics or approval spans.
 
 The extractor identifies which checks support a fix or condition an approval.
-Each `required_checks` entry cites an answer ID and the exact test reference
-in that answer. A qualified reference must match the captured digest. A bare
+Each `required_checks` entry cites an `answer_id` and, for tests, the exact
+`target` in that answer. A `result_quote` must appear verbatim in one quotable
+span of the answer. For new compatible fixes, it can document a direct
+observation without a test or supplement missing, incomplete or grouped
+test results. The learning receipt records `verification` as `agent_reported`
+if any check relies on a quote or `independent` if all checks pass independently.
+Decisions without required checks omit this field.
+
+Independent verification requires an exact match to a captured test.
+A qualified reference must match the captured digest. A bare
 name must identify a single focused target. The cited invocation must have
 one passing test in a focused observation, with no skips. A failure or skip
-requires a later focused pass. Only observations within one invocation have
-a reliable order. Concurrent or later rechecks on the same node can block
-the claim, including negative aggregate results whose scope is uncertain.
+remains unresolved across review rounds until a later focused pass of the
+same test. A pass in another class with the same method name cannot clear it.
+A later reviewer’s focused pass can clear an earlier failure while the
+executor’s quoted group result remains `agent_reported`.
+
+When a citation omits the file, includes a `..` path component or uses an
+absolute path outside the project, a failure or skip with the same test
+name can block a quoted result.
+When it names only a module or class, any unresolved failure or skip on the
+same node can block it because the digest hides the enclosing module and class.
+
+Only observations within one invocation have a reliable order. Concurrent
+or later rechecks on the same node can block the claim, including negative
+aggregate results whose scope is uncertain.
 
 When the adapter loses observations, the answer records
-`check_capture_incomplete`. That invocation cannot verify a check or rule
+`check_capture_incomplete`. Its observations cannot verify a check or rule
 out a contradiction of an earlier pass. A later execution phase can provide
 fresh verification.
 
