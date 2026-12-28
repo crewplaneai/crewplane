@@ -549,6 +549,34 @@ interpreter loads dependencies from the release's hash-pinned wheels.
 Repeat the relevant checks when changes to memory behavior, release assets, or
 validation environments invalidate earlier acceptance evidence.
 
-On fresh standard installations for Linux, macOS and WSL, run `crewplane memory init` offline and edit `.crewplane/memory/MEMORY.md`. Run `memory search` and inspect an opted-in mock workflow’s frozen prompt. Check that `validate` and `run --dry-run` leave the checkout byte-for-byte unchanged. Exercise optional installation separately using `--yes` or a verified offline bundle and an empty cache outside the checkout. Record platform, Python, wheel and model identities.
-
-Verify a successful save and a conflicting edit. Inspect the complete reports in the stage log summary and result receipt. Reopen the original artifact key with `memory report --run`. Check cache deletion, cold rebuild and changed-file refresh. Measure warm vector reuse during numerical evaluation. Rerun the preserved pre-change overlap scorer on the same workload as production retrieval under predeclared held-out quality, latency and memory gates. Record paired coding/review outcomes and unverified environments with the [evaluation results](tests/experiments/memory/README.md).
+1. **Standard offline and mock checks (Linux, macOS, WSL):** On a fresh
+   standard installation, run `crewplane memory init` offline (declining the
+   optional evaluation download) and edit `.crewplane/memory/MEMORY.md`. Run
+   `crewplane memory search` and inspect an opted-in mock workflow’s frozen
+   prompt. Confirm that `validate` and `run --dry-run` leave the checkout
+   byte-for-byte unchanged.
+2. **Learning, conflicts, and cache lifecycle:** Verify a compatible save and
+   an unresolved conflict, inspect the reports in `logs/summary.md` and
+   `memory-learning.json`, and reopen the run read-only with
+   `crewplane memory report --run <artifact-key>`. Verify deleting
+   `.crewplane/cache/memory-index.sqlite3`, cold rebuild, and changed-file
+   refresh.
+3. **Optional numerical evaluation runtime (archived retrieval benchmark):**
+   Exercise optional installation separately using `--yes` or a verified
+   offline bundle (`--yes --from-dir PATH`) into an empty cache outside the
+   checkout. Record platform, Python, wheel, and model identities, and measure
+   warm vector reuse with `tests/experiments/memory/compare_markdown.py`. Note
+   that `compare_markdown.py` patches out the production provider selector to
+   benchmark local lexical and numerical reranking against the preserved
+   overlap baseline on the archived checkout workload.
+4. **Production provider-selector and extraction acceptance:** Exercise the
+   packaged provider selector and extraction workflows with an authenticated
+   provider (`tests/experiments/memory/extraction_trials.py` for the extraction
+   and batched-recall suite). When claiming retrieval acceptance for the
+   production provider selector against the preserved pre-change overlap
+   scorer, compare both on the **same** held-out workload under predeclared
+   quality, latency, and memory gates (the current `compare_markdown.py`
+   harness does not run the provider selector on its workload). Record
+   committed results, paired coding/review outcomes, and any unverified
+   environments or comparison gaps in
+   [evaluation results](tests/experiments/memory/README.md).

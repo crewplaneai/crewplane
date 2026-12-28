@@ -124,6 +124,14 @@ template’s role selections. Expansion never reads current memory.
 Prepare a participating checkout with `crewplane memory init`. The first executor
 of the first participating provider node is the default provider for recall and learning. Use
 `settings.memory.extractor` to choose another agent.
+
+Do not try to read memory files with `{{file:...}}` templates. Both
+`.crewplane/memory/` and `.crewplane/memory-state/` are reserved Crewplane
+paths, so references such as `{{file:.crewplane/memory/MEMORY.md}}` are
+rejected even if you list those paths in
+`settings.file_access.allowed_template_paths`. Use the `memory` workflow or
+node declaration to recall project lessons instead.
+
 Downstream nodes may still repeat content from an opted-out node,
 and opt-out does not disable provider-native memory. See [project memory](../guides/project-memory.md).
 

@@ -66,11 +66,47 @@ setting. Custom invokers remain ineligible for first-class reasoning.
 
 - `lorem`: deterministic generated output. For non-reviewer invocations with
   `findings: true`, it also emits deterministic findings content.
-- `echo` returns the rendered prompt for ordinary executor calls. Reviewers and
-  internal project memory tasks return structured responses.
-- `file`: read deterministic fixture files from `output_dir`.
+- `echo`: returns the rendered prompt for ordinary executor calls. Reviewers
+  return a structured no-findings review contract.
+- `file`: reads deterministic fixture files from `output_dir`.
 
 When `output_mode: "file"` is used, `output_dir` is required.
+
+### Project Memory in Mock Mode
+
+In `lorem` and `echo` modes—and in `file` mode when no fixture matches and
+`strict_file_mode` is `false`—the built-in mock memory tasks return valid
+**empty** results:
+
+- The internal `recall` task returns empty selections (`section_ids: []`) for
+  every target, so participating nodes run without recalled lessons.
+- The internal `extract` task returns an empty lesson list (`lessons: []`), so
+  learning completes with no new proposals.
+
+This is expected in mock mode and does not mean recall or learning is broken.
+To test non-empty recall or proposed lessons without calling a real provider,
+set `output_mode: "file"` and add fixtures in `output_dir` for the `recall` and
+`extract` nodes. For example, for `project-memory-example.task.md` (which has
+an executor `t0` and a reviewer `t1` in `assess`), create
+`<output_dir>/recall.md`:
+
+````markdown
+```crewplane-memory-recall
+{"schema_version":"1.0","selections":[
+  {"target_id":"t0","section_ids":["m0"]},
+  {"target_id":"t1","section_ids":[]}
+]}
+```
+````
+
+Every target supplied in the recall prompt must appear **exactly once** in
+`selections` (use `[]` for roles that should receive no lessons); omitting or
+repeating a target rejects the entire recall response. Target IDs (`t0`, `t1`,
+...) follow the original role indices and can contain gaps when an intermediate
+role is ineligible. Section IDs (`m0`, `m1`, ...) match the candidate lessons
+offered in the recall prompt. Add `<output_dir>/extract.md` with a fenced
+`crewplane-memory-candidates` JSON block to exercise proposed lessons and
+saving.
 
 ## Advanced Mock Testing
 
