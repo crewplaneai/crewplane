@@ -6,19 +6,11 @@ All notable user-facing changes are recorded here.
 
 ### Added
 
-- Project memory can send eligible task inputs and Markdown lessons to a provider for recall. Set `settings.memory.enabled: false` to disable recall and learning for all workflows. Literal collection items can receive different lessons. Matching runs reuse verified selections. Local permissions keep automatic edits and filing independent of run history. The console and run summary flag unresolved conflicts with the file and line to review.
-
-### Changed
-
-- Project memory learns from demonstrated fixes and adopted decisions across review rounds. Verification warnings appear beside affected lessons in run reports and stay out of saved Markdown.
-- Project memory uses complete executor and original reviewer answers for learning. It saves compatible decisions and verified replacements automatically. New lessons can cite a specific correction without a test run. Reports identify agent-reported results.
-- Recall and learning default to `high` reasoning with the built-in Codex and Claude CLIs.
-- Reopen the newest retained memory report read-only; interrupted reporting is no longer completed by this command.
+- Added editable project memory (`crewplane memory init`, `search`, `doctor`, and `report`) to recall Markdown lessons from `.crewplane/memory/` and automatically save compatible guidance or verified replacements; initializing `.crewplane/memory/` opts the checkout in by default—sending eligible inputs, lessons, and complete answers to the memory provider and writing automatically—unless disabled with `settings.memory.enabled: false` ([Project memory](docs/guides/project-memory.md)).
 
 ### Fixed
 
-- Failed lesson extraction shows the provider’s error in an interactive terminal and the exit code when available. It leaves project memory and the parent run summary unchanged.
-- Preserve cancellation during run publication and memory learning, keeping locks until pending writes finish.
+- Preserved cancellation during run publication and kept run locks held until pending writes finish.
 
 ## [0.4.6] - 2026-12-27
 

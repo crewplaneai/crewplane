@@ -387,18 +387,24 @@ sensitive provider output; inspection does not publish or upload it.
 
 ## `crewplane memory`
 
+Run all four `crewplane memory` subcommands from your intended project root.
+Unlike `validate`, `run`, and `cleanup`, these commands use the current working
+directory directly—they do not search parent directories for a project root and
+do not accept `--config`.
+
 | Command | Options | Effect |
 | --- | --- | --- |
-| `memory init` | `--yes`, `--from-dir PATH` | Create the editable Markdown directory and initial file. Consent enables optional asset preparation for maintainer evaluation. |
-| `memory search QUERY` | `--max-records`, `--max-chars` | Show matching complete Markdown bullets and actual retrieval mode. Overrides must be positive integers; defaults come from project settings. At most five bullets are returned even if `--max-records` is higher. May refresh the disposable cache. |
-| `memory doctor` | | Inspect source and backend readiness. |
-| `memory report` | Required `--run ARTIFACT_KEY` | Reopen the recorded per-run learning outcome without changing reports or project memory. |
+| `memory init` | `--yes`, `--from-dir PATH` | Create `.crewplane/memory/MEMORY.md` without overwriting existing notes, then optionally install maintainer numerical evaluation assets (~4.6 GB download, ~9.8 GB free disk space). In an interactive terminal, declining the prompt still leaves keyword search, workflow recall, and automatic learning ready. `--yes` authorizes installing those optional assets without prompting; noninteractive offline installation requires `--yes --from-dir PATH`. |
+| `memory search QUERY` | `--max-records`, `--max-chars` | Search local Markdown lessons by keywords and identifiers and print matching complete bullets plus the retrieval mode. Overrides must be positive integers; defaults come from project settings, capped at five bullets even if `--max-records` is higher. May refresh `.crewplane/cache/memory-index.sqlite3`. |
+| `memory doctor` | | Inspect project memory status, Markdown readiness, and optional evaluation asset status without changing files. |
+| `memory report` | Required `--run ARTIFACT_KEY` | Reopen the recorded per-run learning outcome read-only without changing reports, permissions, or project memory. |
 
 With `settings.memory.enabled: false`, `memory init` and `memory search` stop
-before opening the memory directory. `memory doctor` reports the disabled
-setting and `memory report` can still display earlier results.
+before opening `.crewplane/memory/`. `memory doctor` reports the disabled
+setting, and `memory report` can still display earlier results.
 
-See [project memory](../guides/project-memory.md) for editing, automatic saving and manual recovery.
+See [Project memory](../guides/project-memory.md) for setup, editing, automatic
+saving, and recovery.
 
 ## `crewplane cleanup workspaces`
 

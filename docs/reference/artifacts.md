@@ -169,61 +169,76 @@ If the plan exceeds the limit, reduce the workflow or recalled memory.
 
 Crewplane discovers UTF-8 `.md` files under `.crewplane/memory/`, including
 nested topic files. Files must be regular files with one link; symbolic and
-hard links are not supported. Path components must be safe relative names: they
-cannot end in a dot or space, use Windows device names, or contain control
-characters or `< > : " \ | ? *`. Components beginning with `.`, `~`, or `#`,
-or ending with `~` or `#`, are excluded. Names containing `secret`, `token`,
-`password`, `passwd`, `api_key`, `api-key`, `apikey`, `credential`, or `private`
-are excluded, without regard to case.
+hard links are not supported.
 
-Names with a dot-separated component matching `backup`, `backups`, `cache`,
-`reports`, `execution-results`, `execution-stages`, `archive`, `archives`,
-`operations`, `tmp`, `temp`, `drafts`, `bak`, `swp`, or `orig` are excluded,
-without regard to case. `summary.md` and `memory-learning.md` are also excluded.
-A disallowed directory excludes its contents. See [project memory](../guides/project-memory.md)
-for editing and recovery.
+### Excluded filenames and paths
+
+- Path components cannot end in a dot or space, use Windows device names, or
+  contain control characters or `< > : " \ | ? *`.
+- Components starting with `.`, `~`, or `#`, or ending with `~` or `#`, are
+  excluded.
+- Case-insensitive names containing `secret`, `token`, `password`, `passwd`,
+  `api_key`, `api-key`, `apikey`, `credential`, or `private` are excluded.
+- Case-insensitive dot-separated components matching `backup`, `backups`,
+  `cache`, `reports`, `execution-results`, `execution-stages`, `archive`,
+  `archives`, `operations`, `tmp`, `temp`, `drafts`, `bak`, `swp`, or `orig`
+  are excluded.
+- `summary.md` and `memory-learning.md` are excluded.
+- Excluding a directory excludes all files inside it.
+
+### File locations
 
 | Location | Contents |
 | --- | --- |
 | `.crewplane/memory/MEMORY.md` and allowed topic Markdown | Current editable project lessons |
-| `.crewplane/cache/memory-index.sqlite3` | Disposable derived search data |
-| `.crewplane/memory-state/permissions.json` | Private local permissions for current revisions |
-| `.crewplane/execution-stages/<run>/preflight/` | Frozen context, source fingerprints and selection receipts |
-| `.crewplane/execution-stages/<run>/manifests/completion.json` | Completion evidence |
-| `.crewplane/execution-stages/<run>/manifests/memory/` | Retained evidence and extraction attempt bookkeeping |
-| `.crewplane/execution-stages/<run>/logs/summary.md` | Execution summary, complete proposals and their dispositions |
-| `.crewplane/execution-results/<run>/memory-learning.json` | Learning outcome and delivery counts for successful or skipped extraction |
-| `.crewplane/execution-results/<run>/memory-write.json` | Expected and observed publication fingerprints for this attempt |
+| `.crewplane/cache/memory-index.sqlite3` | Disposable derived local search cache |
+| `.crewplane/memory-state/permissions.json` | Private local permissions for current automatic-edit revisions |
+| `.crewplane/execution-stages/<run>/preflight/memory-selection.json` | Frozen recall selections and completion status |
+| `.crewplane/execution-stages/<run>/manifests/completion.json` | Completion proof for participating and selector runs |
+| `.crewplane/execution-stages/<run>/manifests/memory/` | Retained run evidence (`evidence.json`) and extraction attempt bookkeeping |
+| `.crewplane/execution-stages/<run>/logs/summary.md` | Execution summary, complete proposals, and dispositions |
+| `.crewplane/execution-results/<run>/memory-learning.json` | Learning receipt: proposals, save outcomes, counts, and permission issues |
+| `.crewplane/execution-results/<run>/memory-write.json` | Write journal of expected and observed publication digests for this attempt |
 
-The permission file holds one active checkout scope, the memory directory
-identity and current entries. Each records the observed relative path, a
-digest of the authored bullet with its scope, headings and bound references,
-a unique issuance ID and an optional topic. A replacement can also retain
-one digest identifying the replaced snapshot and target for reporting a
-concurrent result. Line numbers locate bullets within a snapshot. A line
-shift alone preserves permission.
+### Limits and automatic filing thresholds
 
-This local file is limited to 1 MiB. Crewplane first removes permissions for
-lost or ambiguous revisions. If new permissions do not fit, it keeps the
-remaining entries and reports the omitted grants. The file must be a regular,
-single-link file in a real directory. Never commit it or copy an old version
-back. Restoring old permission state is unsupported. See the
-[project memory guide](../guides/project-memory.md#local-permissions-and-filing)
-for checkout scope and recovery.
+| Scope | Limit or threshold |
+| --- | --- |
+| Source Markdown corpus | 16 MiB total source bytes; 32 MiB expanded preparation budget |
+| Per-file Markdown parser bounds | 65,536 lines; 131,072 inline markup units; 4,096 HTML attributes per tag |
+| Compiled plan (`preflight/execution-plan.json`) | 16 MiB for memory-enabled workflows, even when memory is empty |
+| Recall request and delivery | Up to 32,000 characters per static file input; 32,000 serialized candidate characters before local shortlisting; 128,000 total prompt characters; up to 5 bullets and 8,000 rendered characters per role by default |
+| Local permissions file (`permissions.json`) | 1 MiB regular, single-link file in a real directory |
+| Automatic topic filing (root `MEMORY.md`) | Moves permitted bullets with a verified topic to an unambiguous existing topic file at any size; splits into a new topic file when `MEMORY.md` has at least 20 bullets or more than 12,000 characters and at least 4 bullets share the topic |
+| Automatic topic filing (non-root topic file) | Moves bullets only when the file exceeds 28,000 characters (creating a new topic file also requires at least 4 bullets sharing the verified topic) |
+| Retained evidence sources | Up to 16 MiB per verified UTF-8 invocation output; 64 KiB node-state metadata cap |
 
-Learning receipt format 2 records proposal IDs, add or update operations,
-comparisons, exact targets, observed permission IDs, file fingerprints,
-preparation and delivery revisions, save outcomes and permission problems.
-The journal records the order of this attempt's file operations, expected
-digests and observed readbacks. They support reporting and immediate
-inspection of interrupted writes. Earlier runs never authorize a new edit or
-filing operation. Crewplane never replays their writes.
+### Local permissions, receipts, and journals
 
-The receipt and pending summary must both fit their read limits and be written
-before a canonical write. A confirmed write remains confirmed if later summary
-delivery or organization fails. A pending historical receipt records the state
-before write confirmation. The `memory report` command reads these artifacts
-without changing them, the canonical Markdown, the index or permissions.
+`.crewplane/memory-state/permissions.json` stores one active checkout scope,
+the memory directory identity, and entries for exact bullet revisions Crewplane
+is permitted to update or file. Line shifts alone preserve permission; editing
+the bullet, its enclosing heading, or introductory prose makes the revision
+stop matching, and Crewplane permanently retires the entry once an enabled
+learning pass observes and persists that loss (restoring the original text
+before a pass confirms the loss can leave the entry active; deleting
+`permissions.json` protects all existing bullets from automatic guidance
+replacements and moves immediately, though filing another newly permitted
+bullet can still repair incoming Markdown link targets). If new entries
+exceed the 1 MiB limit after retiring lost or ambiguous entries, Crewplane
+keeps existing valid entries and reports omitted grants. Never commit this file
+or restore an older copy; see
+[Local permissions and filing](../guides/project-memory.md#local-permissions-and-filing).
+
+`memory-learning.json` (format 2) records proposal IDs, add or update actions,
+comparisons, exact targets, save outcomes, verification source (`independent`,
+`agent_reported`, or omitted for policy decisions without required checks), and
+permission issues. `crewplane memory report` reads the retained receipt
+(`memory-learning.json`) and run summary (`logs/summary.md`) strictly
+read-only, and earlier runs never authorize new edits. `memory-write.json`
+records per-operation file digests and observed readbacks; `crewplane memory
+report` does not read it, so inspect `memory-write.json` directly on disk when
+investigating interrupted writes.
 
 ## Manifests
 
@@ -231,116 +246,39 @@ Run and node manifests record status, artifact descriptors, workflow identity,
 `workflow_signature`, resumed nodes, the source of reused review checkpoints,
 and Workspace descriptors when applicable.
 
-A successful memory-enabled node can also retain `memory_outputs`. Each
-descriptor identifies an actual invocation by task, role, audit and local
-round, including an initial review at round zero. It records the stage-relative
-Markdown path, `size_bytes`, SHA-256 digest and whether finalization selected it.
-For reviewers, `size_bytes` counts the normalized Markdown used by execution.
-`raw_size_bytes` and `raw_sha256` bind the original `.raw.txt` answer used by
-learning. Recovery copies, seeds, restored work and synthetic failures
-supply no new answers. The 64 KiB node-state limit still applies. Missing
-eligible history or omitted descriptors prevent extraction. A successful run
-requires state for every fresh memory-enabled node, even when invocation
-logs are unavailable. Crewplane uses the same node state to verify the run
-identity and the result files.
+A successful memory-enabled node also retains `memory_outputs` descriptors in
+its node state for each executed invocation (task, role, audit and local round,
+path, size, SHA-256 digest, and whether finalization selected it). For
+reviewers, the descriptor binds both the normalized Markdown used by execution
+and the original `.raw.txt` answer used by learning. Recovery copies, seeds,
+restored work, and synthetic failures supply no new answers. Missing eligible
+history or omitted descriptors prevent extraction.
 
 ### Memory evidence
 
-`preflight/memory-selection.json` records the final workflow signature,
-`memory_recall_completed` and each frozen selection, including empty ones.
-Literal collection roles include their zero-based `item_index`. Generated
-collections retain one selection per template role. Completed empty recall
-and failed recall have distinct signatures. Execution, duplicate lookup and
-resume verify this receipt against the frozen plan. The selector is a separate
-memory-disabled workflow. Reuse requires its successful manifest, matching
-inputs and verified output, and its own `manifests/completion.json` proof.
-
-The selector receives `memory_tasks` with a shared `inputs` array and one
-`targets` entry per eligible task and role. Each target lists its input
-indexes in order. The `memory_candidates` array uses short section IDs local
-to the request. A target without `candidate_ids` may use every supplied
-lesson. An explicit empty list permits none. The frozen parent selections
-use the original Markdown identities.
-
-Selector history lookup rejects manifests over 16 MiB and node states over
-64 KiB before decoding. These limits apply from the first discovery read.
-Ordinary workflows retain their existing history limits.
-
-`manifests/memory/evidence.json` retains the parent identity, task scope,
-recalled revisions, execution qualifications, review status, selected and
-unselected answers, checks, omissions and packet digest. Receipts follow
-expanded-plan order, then audit, round, executor before reviewer and provider
-declaration order. Each verified UTF-8 invocation source is limited to 16 MiB.
-The packet can exceed 64 KiB. Crewplane verifies consolidated output and
-declared findings separately and rechecks sources before reusing the packet.
-The reconstructed evidence determines the saved packet's read limit. For
-recall and extraction, Crewplane bounds the child plan read using the dispatched
-inputs, the bounded manifest configuration and space for plan metadata. The
-manifest and plan must agree on the runtime configuration snapshot. Its
-effective signature must match both records and the compiled configuration.
-The render plans and resolved token catalog must match the compiled inputs,
-including each variable's value, ownership and number of occurrences.
-
-Each `agent_output` includes the complete answer, coordinates, accepted
-attempt when available, path and digest. Null `quote_spans` permits the
-whole answer. Otherwise a replacement quotation must fit a single Unicode
-range with an exclusive end. Only uniquely mapped verbatim review section
-bodies qualify. Generated headings, verdicts, empty sections and unstructured
-feedback cannot authorize a change.
-
-The extraction child retains `memory_evidence` as an ordered JSON array of
-`evidence_id` and `answer` pairs and `memory_context` as complete current
-lessons with section IDs and paths. A recalled revision gets priority when its
-path and authored revision digest match a unique current section. An unrelated
-line shift preserves this priority and the child receives the current section ID.
-Host observations and source bindings stay outside the prompt. Proposals
-reference evidence by ID and binding so the learning receipt need not repeat
-long answers.
-
-An `invocation_finished` event in `logs/events.ndjson` can include `checks`
-from the accepted attempt. The Codex adapter examines up to 8 MiB of structured
-output with a 256 KiB limit per event. It retains up to eight observations
-within 10 KiB. Each includes a result, aggregate test counts, up to eight
-normalized test identifiers, the attempt and observation order. A single
-focused selector can also supply `target_sha256`, a digest of the relative
-path, class and test name. The adapter normalizes redundant separators and
-`.` directories. Module, filtered, parameterized, multiple and unresolved
-selectors cannot establish a focused pass. The `captured_check` receipt
-binds each observation to the accepted invocation and event log digest.
-It contains no commands, parameter values, diagnostics or approval spans.
-
-The extractor identifies which checks support a fix or condition an approval.
-Each `required_checks` entry cites an `answer_id` and, for tests, the exact
-`target` in that answer. A `result_quote` must appear verbatim in one quotable
-span of the answer. For new compatible fixes, it can document a direct
-observation without a test or supplement missing, incomplete or grouped
-test results. The learning receipt records `verification` as `agent_reported`
-if any check relies on a quote or `independent` if all checks pass independently.
-Decisions without required checks omit this field.
-
-Independent verification requires an exact match to a captured test.
-A qualified reference must match the captured digest. A bare
-name must identify a single focused target. The cited invocation must have
-one passing test in a focused observation, with no skips. A failure or skip
-remains unresolved across review rounds until a later focused pass of the
-same test. A pass in another class with the same method name cannot clear it.
-A later reviewer’s focused pass can clear an earlier failure while the
-executor’s quoted group result remains `agent_reported`.
-
-When a citation omits the file, includes a `..` path component or uses an
-absolute path outside the project, a failure or skip with the same test
-name can block a quoted result.
-When it names only a module or class, any unresolved failure or skip on the
-same node can block it because the digest hides the enclosing module and class.
-
-Only observations within one invocation have a reliable order. Concurrent
-or later rechecks on the same node can block the claim, including negative
-aggregate results whose scope is uncertain.
-
-When the adapter loses observations, the answer records
-`check_capture_incomplete`. Its observations cannot verify a check or rule
-out a contradiction of an earlier pass. A later execution phase can provide
-fresh verification.
+- **`preflight/memory-selection.json`** records the final `workflow_signature`,
+  whether recall completed (`memory_recall_completed`), and each frozen
+  selection (including empty ones). Literal `foreach` roles include their
+  zero-based `item_index`; runtime-generated collections share template-role
+  selections. Completed empty recall and failed recall produce distinct
+  signatures, and execution, duplicate lookup, and resume verify this receipt
+  against the frozen plan.
+- **`manifests/memory/evidence.json`** records the parent run identity, frozen
+  task scope, recalled revisions, execution qualifications, review status,
+  selected and unselected agent answers, captured check observations, omissions,
+  and packet digest. Answers are ordered by expanded-plan order, audit round,
+  local round, executor before reviewer, and provider declaration order.
+  Crewplane reverifies retained sources before reusing a packet.
+- **Captured checks in `logs/events.ndjson`:** For supported providers (such as
+  the built-in Codex CLI integration), `invocation_finished` events can include
+  captured test observations (result, aggregate counts, and normalized test
+  identifiers) from the accepted attempt. Crewplane uses focused passing
+  observations to verify test-backed replacements independently; unresolved
+  failures, skips, or incomplete capture (`check_capture_incomplete`) block
+  independent verification until a later phase records a clean focused pass.
+  When a new compatible fix relies on an agent’s quoted outcome instead of an
+  independent captured test, the learning receipt marks `verification` as
+  `agent_reported`.
 
 Terminal fields in `manifests/run.json` depend on the run status. Failed and
 cancelled runs include a nonblank reason, while successful runs include neither

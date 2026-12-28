@@ -175,9 +175,13 @@ Options:
 
 `output_mode` is one of `lorem`, `echo`, and `file`. `fail_when[]` selectors
 support `node_id`, `task_id`, `provider`, `role`, `audit_round_num`, and
-`round_num`. In `lorem` and `echo` modes, the built-in project memory extraction
-task returns an empty lesson list. Use a file fixture for the `extract` node to
-exercise a proposed lesson.
+`round_num`. In `lorem` and `echo` modes—and in `file` mode when no matching
+fixture exists and `strict_file_mode` is `false`—the internal project memory
+`recall` task returns empty selections for every target and the `extract` task
+returns an empty lesson list. With `strict_file_mode: true`, missing fixtures
+fail instead of falling back. Supply `file` fixtures for `recall` and `extract`
+to exercise recalled lessons or proposed saves. See
+[Project Memory in Mock Mode](../guides/mock-validation.md#project-memory-in-mock-mode).
 
 ## UI
 

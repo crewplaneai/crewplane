@@ -51,44 +51,97 @@ Two repetitions of the coding and review tasks used the warm-phase contexts, wit
 
 Lexical, hybrid and bounded reranking matched the overlap reference on both paired gates. Both controls missed line 3 in both reviews and failed both coding trials. Every paired trial made zero tool calls. Token counts include provider-reported cached input. Subscription billing did not expose a per-trial charge. [Responses, usage and grading](markdown-trial-results.json)
 
-### Extraction and publication
+### Extraction and batched-recall workload
 
 The [workload](extraction-workload.json) exercises 32 extraction cases and four
-batched recall cases. The runner uses the packaged prompts and production input
-projection. Extraction receives complete ordered answers with their IDs and
-current lessons. Captured checks stay local. Cases include late approvals,
-combined answers above 64 KiB, incidental implementation details, non-code
-decisions, review qualifications and contradictory evidence.
+batched recall cases. The runner (`extraction_trials.py`) uses the packaged
+prompts and production input projection. Extraction receives complete ordered
+answers with their IDs and current lessons. Captured checks stay local. Cases
+include late approvals, combined answers above 64 KiB, incidental
+implementation details, non-code decisions, review qualifications, and
+contradictory evidence.
 
 `structural_pass` checks comparison, basis, supplied sections, answer citations,
-named checks, verification sources and approval quotes. Abstention rejects even
+named checks, verification sources, and approval quotes. Abstention rejects even
 unsupported proposals. For matching responses the runner checks publication
-in an isolated project, including Markdown bytes, reports and local search.
+in an isolated project, including Markdown bytes, reports, and local search.
 Recall compares exact ordered selections by task, including empty selections.
-The four cases use the file objects and shared and role-specific instructions
-from the December 21 two-file refactor. Each relevant lesson appears alone
-with distractors, both appear together, and one case has only distractors.
-The tasks contain no extra hints about which lessons apply.
+The four recall cases use the file objects and shared and role-specific
+instructions from the December 21 two-file refactor. Each relevant lesson
+appears alone with distractors, both appear together, and one case has only
+distractors. The tasks contain no extra hints about which lessons apply.
 
-The following results used the earlier prompts and two recall cases with
-explicit task hints. They do not measure the revised workload.
-On 2026-12-22, two Codex trials per case with `gpt-6.2-sol` on WSL2 produced
-56 valid responses without tool calls. All four recall trials and 50 of
-52 extraction trials passed the workload checks. One saved invoice lesson
-preserved the account preference and PDF fallback but missed local lexical
-retrieval. One response flagged a conflict over an unapproved batch limit
-when the case required abstention. The proposed change was unsaved. These
-trials do not establish a quality improvement.
+Committed trial results for the current 36-case workload are not yet checked
+in. The tracked [extraction-trial-results.json](extraction-trial-results.json)
+file is an archived eight-record run (four earlier cases—`new`, `duplicate`,
+`conflict`, and `unsupported`—with two repetitions each) recorded under an
+earlier prompt and result schema; it does not measure the current 36-case
+workload. Run `extraction_trials` below to generate fresh results for the
+current workload, and inspect each response and `saved_markdown` against the
+case’s `semantic_expectation` (scope, exceptions, limit direction, and approval
+conditions). Structural passes alone do not establish semantic correctness.
 
-Review the response and `saved_markdown` against each case's
-`semantic_expectation`. Check scope, exceptions, the direction of limits,
-and whether approval conditions are satisfied. Compare the two prerequisite
-cases for the same guidance. The structural result alone cannot establish
-that a lesson is correct.
+### Archived local retrieval benchmarks vs. production selector acceptance
 
-### Reproduce the comparison
+Keep two evaluation scopes distinct:
 
-Prepare the optional verified runtime with the project CLI. Use the same local assets and hardware for comparable timings. These opt-in commands write their outputs to the chosen paths. The paired and extraction commands use the authenticated provider named by the trial policy.
+- **Archived local retrieval benchmark (`compare_markdown.py`):** Evaluates
+  local lexical retrieval, hybrid fusion, and optional numerical reranking
+  against the preserved overlap scorer (`876347bedceb`) on
+  [markdown-comparison.json](markdown-comparison.json). Its planning-time loop
+  patches `resolve_recall` to run local lexical or numerical selection instead
+  of calling the production provider selector.
+- **Production provider-selector acceptance:** The four batched recall cases in
+  `extraction-workload.json` exercise the packaged provider selector prompt on
+  a separate workload, not on `markdown-comparison.json`. Comparing the
+  production provider selector directly against the preserved overlap scorer on
+  `markdown-comparison.json` requires more than removing the
+  `evaluate_captured_roles` patch (the helper `memory_config()` still selects
+  the `mock` invoker):
+  1. **Authenticated CLI config:** Configure
+     `settings.integrations.invoker.implementation: "cli"` with an
+     authenticated agent profile (matching the trial provider policy, plus
+     `settings.memory.extractor` if separate from the first executor), and
+     compile through the real `resolve_recall` path without patching it.
+  2. **Cold, changed, and warm phases:** Run the eight-query workflow against
+     the cold snapshot (`write_facts(..., initial=True)`), update the Markdown
+     to the changed snapshot (`write_facts(..., initial=False)`), and repeat on
+     the unchanged changed-phase snapshot for warm runs (distinguishing
+     verified historical selector reuse from uncached selector latency).
+  3. **Full gate evaluation:** Grade per-query deliveries with `measure_row`
+     (injected precision and recall, irrelevant abstention, corrected version
+     assertions, and preserved qualifications). Because model-selected
+     `MemorySelection` results leave `ranks` empty, compute
+     `candidates_relevant` (and candidate recall against
+     `candidate_recall_min`) from the selector’s offered candidates for each
+     target (`request.membership[target_id]` mapped through
+     `request.section_ids` and `role.corpus.by_id` to fact titles—all checked
+     lessons when they fit the candidate budget, or the per-target locally
+     shortlisted candidates otherwise). Grade the `changed` and `warm`
+     transitions against `cold` with `grade_transition` (v2 correction and XML
+     deletion), and measure cold/changed/warm end-to-end latency (median and
+     inclusive p95 against `cold_prepare_p95_seconds` and
+     `warm_search_p95_seconds`), host/child peak RSS (against `peak_rss_bytes`),
+     and rendered token counts.
+  4. **Paired coding and review trials:** `paired_markdown.py` currently reads
+     the archived `markdown-results.json` deliveries and the `conditions` list
+     from `markdown-trials.json`. To verify `paired_task_success_regression_max`
+     (and review false-positive parity) for the production selector, record its
+     warm-phase rows under a new variant key alongside `original` in a
+     comparison JSON, add that variant key to `conditions` in the trial policy,
+     and run `paired_markdown.run(...)` with those inputs so the selector’s
+     rendered contexts are graded head-to-head against `original`.
+  Until such a shared-workload provider-selector run is recorded, treat
+  `markdown-results.json` as local lexical/numerical benchmark evidence only,
+  not production selector parity.
+
+### Reproduce the benchmarks and trials
+
+Prepare the optional verified runtime with `crewplane memory init --yes` (or
+`--yes --from-dir PATH`) before running `compare_markdown`. Use the same local
+assets and hardware for comparable timings. These opt-in commands write their
+outputs to the chosen paths. The paired and extraction commands call the
+authenticated provider named by the trial policy.
 
 ```sh
 .venv/bin/python -m tests.experiments.memory.compare_markdown --output /tmp/markdown-results.json
@@ -96,11 +149,11 @@ Prepare the optional verified runtime with the project CLI. Use the same local a
 .venv/bin/python -m tests.experiments.memory.extraction_trials --output /tmp/markdown-extraction.json
 ```
 
-The comparison computes the `original` condition on each workload phase using
-the preserved overlap scorer. The paired runner reads the committed comparison
-deliveries and reverses condition order for the second repetition. The historical
-record-window capture requires the separate source snapshot identified by its
-file hashes.
+`compare_markdown` computes the `original` condition on each workload phase
+using the preserved overlap scorer. `paired_markdown` reads the committed
+comparison deliveries and reverses condition order for the second repetition.
+The historical record-window capture requires the separate source snapshot
+identified by its file hashes.
 
 ## Capacity and source fidelity
 

@@ -10,56 +10,111 @@ Accepted
 
 ## Context
 
-Project lessons can change during a workflow. Reading them at invocation
-could give runs with the same signature different instructions. Using the
-preflight copy for learning would overlook edits made during the run.
+Multi-agent workflows often repeat the same mistakes across runs or rediscover
+project conventions that earlier runs already established. Teams need a way to
+carry durable project guidance—called **lessons**—from one run to the next
+without locking knowledge inside a vendor-specific memory store.
 
-Run evidence can include both approved and rejected proposals. Even explicit
-approval to change a rule cannot establish which copy Crewplane may edit.
+Adding mutable project memory to Crewplane creates four design tensions:
+
+1. **Deterministic reuse vs. fresh edits.** Crewplane identifies matching runs
+   by a **workflow signature** (a hash of compiled inputs and configuration) so
+   it can safely skip duplicates and resume interrupted work. If Crewplane read
+   mutable lesson files mid-run, two runs with the same signature could receive
+   different prompts.
+2. **Low-friction adoption vs. unintended provider exposure.** Requiring authors
+   to annotate every workflow makes memory easy to forget, while enabling it
+   broadly sends task inputs and agent answers to an external model provider.
+3. **Relevant selection vs. local-only ranking.** Keyword matching is fast and
+   offline, but misses paraphrases and nuanced conditions. Local neural
+   reranking requires multi-gigabyte model downloads and adds significant CPU
+   latency.
+4. **Automatic learning vs. human authorship.** Waiting for manual review of
+   every new lesson slows learning, yet letting an agent overwrite hand-edited
+   project documentation risks clobbering human intent or acting on rejected
+   review proposals.
+
+This decision extends the compiled-plan and artifact-backed resume contracts in
+[ADR 0012](0012-preflight-compiled-runtime-execution-plan.md) and
+[ADR 0014](0014-artifact-backed-node-boundary-resume.md).
 
 ## Decision
 
-Keep project lessons in editable Markdown. Freeze recall in the compiled plan
-and run learning separately after the parent workflow finishes.
+Store project lessons as editable Markdown under `.crewplane/memory/`, one
+lesson per top-level list item. Freeze recalled lessons into the compiled plan
+during preflight, and run learning in a separate isolated workflow after the
+parent run finishes.
 
-| Record | Purpose |
+```mermaid
+flowchart LR
+    md["Editable Markdown (.crewplane/memory/)"] --> recall["1. Preflight recall (frozen snapshot + batched selector)"]
+    recall --> plan["Compiled plan + workflow signature"]
+    plan --> parent["2. Parent workflow run"]
+    parent --> evidence["Verified local evidence packet"]
+    evidence --> learn["3. Post-run learning (isolated extractor)"]
+    md -. "Fresh snapshot" .-> learn
+    learn --> pub["Guarded publication + local permissions"]
+    pub --> md
+    pub --> report["Run summary + learning receipt"]
+```
+
+| Durable record | Responsibility |
 | --- | --- |
-| Markdown under `.crewplane/memory/` | Source of truth for current lessons, one per top-level list item. |
-| Plan and selection receipts | Exact text and source locations selected for each provider role. |
-| `.crewplane/memory-state/permissions.json` | Bounded local record of the revisions Crewplane may edit or move. |
-| Run evidence, learning receipt and write journal | Proposal sources, attempted writes and confirmed saves. |
+| `.crewplane/memory/*.md` | Single source of truth for current project lessons. |
+| Compiled plan and `preflight/memory-selection.json` | Exact frozen text and source locations delivered to each participating role. |
+| `manifests/memory/evidence.json` | Local **evidence packet** binding verified parent answers, frozen task scope, and captured test checks. |
+| `.crewplane/memory-state/permissions.json` | Checkout-scoped **local edit permissions** recording which exact lesson revisions Crewplane may update or file automatically. |
+| `memory-learning.json` and `logs/summary.md` | Auditable learning report showing saved changes, duplicates, warnings, and conflicts for manual review. |
+
+### Directory-based activation and overrides
+
+The presence of `.crewplane/memory/` (created by `crewplane memory init`) opts
+workflows in that checkout into recall and learning by default. Authors can
+override participation per workflow or per provider node (`memory: true/false`),
+and `settings.memory.enabled: false` acts as a global kill switch that
+overrides every workflow and node declaration. Preflight resolves participation
+before reading project memory.
 
 ### Preflight recall
 
-The memory directory opts workflows into recall and learning by default.
-Workflows and provider nodes can override participation.
-`settings.memory.enabled: false` takes precedence over all declarations.
-Preflight resolves participation before reading project memory.
+During preflight, Crewplane captures one consistent **snapshot** (a single
+point-in-time read) of the Markdown files, builds a bounded request covering
+all participating roles and literal `foreach` items, and runs one internal,
+memory-disabled **selector** workflow using the configured memory provider
+(defaulting to the first participating executor). When the lesson collection
+is large, a local keyword index shortlists candidates before calling the
+selector; local `crewplane memory search` uses that same offline keyword index.
 
-Artifacts capture a single Markdown generation. Core prepares static role
-inputs and a bounded collection of complete lessons. A local lexical index
-can narrow large collections and support offline search. The CLI runs one
-packaged, memory-disabled selector before parent identity is final. Only IDs
-offered to each target are accepted. Core renders the corresponding Markdown
-locally, preserving conditions and exceptions.
-
-The ordinary workflow signature identifies reusable selector runs. The CLI
-verifies their retained inputs, output and completion proof and permits one
-fresh run if verification fails. Read-only previews can leave recall pending.
-Cancellation or unconfirmed cleanup stops execution. Ordinary selection failure
-leaves the parent with empty selections and an incomplete recall flag.
-
-Role and item ownership, delivered lesson identities, literal text, limits
-and completion contribute to the parent signature. Unselected candidates and
-child run keys do not. Artifacts verify selection receipts before execution
-or reuse. Literal `foreach` items have individual frozen selections. Generated
-items inherit template selections without consulting current Markdown.
+The selector returns lesson IDs only; Crewplane validates those IDs and renders
+the actual Markdown locally so conditions and exceptions stay intact. Delivered
+lessons and recall completion contribute to the parent workflow signature so
+duplicate skip and resume remain sound. Verified selector runs can be reused
+when inputs match; an ordinary selection failure warns and lets the parent run
+without recalled lessons, while cancellation or unconfirmed cleanup stops the
+command.
 
 ### Post-run learning
 
-The CLI starts learning after it records and displays the parent result,
-confirms cleanup and verifies execution lock release. It records completion
-in `manifests/completion.json` for participating runs.
+After the parent workflow records its terminal result, completes cleanup, and
+releases its execution lock, Crewplane starts learning as a separate,
+memory-disabled **extractor** workflow. Both successful and failed parent runs
+can supply evidence. Because learning runs after parent finalization, an
+extraction failure never alters the parent run’s outcome or summary.
+
+Crewplane builds a verified local evidence packet from accepted invocations
+that published outputs—including earlier workflow rounds (such as earlier
+review or remediation rounds) alongside final selected outputs, while excluding
+discarded provider retry attempts. For reviewers, Crewplane binds both the
+normalized review used during execution and the original unedited answer so
+reviewer qualifications are preserved.
+
+The extractor prompt receives only answer IDs, complete agent answers, and
+current lessons from a fresh Markdown snapshot for comparison. Frozen task
+scope, host lifecycle context, and captured test observations stay in the local
+evidence packet rather than entering the extractor prompt. The model evaluates
+demonstrated fixes and adopted decisions; Crewplane then validates answer
+citations, verbatim approval quotes, and (when required for test-backed
+replacements) independent focused test passes captured by the provider adapter.
 
 ```mermaid
 flowchart TD
@@ -75,47 +130,18 @@ flowchart TD
     batch -.->|Duplicates and conflicts| report
 ```
 
-Successful and failed runs can supply evidence. The packaged extraction
-workflow uses standard invocation, retry and quota policies with recall and
-learning disabled. It considers demonstrated fixes and adopted decisions
-within the frozen task scope. The model evaluates causality, contradictions,
-adoption and approval conditions for each claim. An assertion alone cannot
-establish a fix. A successful pass may yield no proposals.
-
-Runtime binds individual agent outputs to their published bytes, including
-earlier attempts and selected final work. The normalized review establishes
-execution provenance and the bound original preserves qualifications.
-Artifacts reverify all eligible sources and retain one ordered evidence packet.
-Incomplete eligible answers prevent extraction. The child receives complete
-answers with IDs and current comparison lessons from a fresh snapshot.
-Recalled lessons inform comparison and supply no new authority.
-
-Invoker adapters own observation capture. Runtime associates observations
-with accepted attempts. Core validates answer citations, contiguous approval
-quotes and quoted outcomes. The extractor judges whether a quoted outcome
-supports a new compatible fix. Replacements based on fixes and approvals
-conditioned on tests require independent focused passes. Host-only checks
-and lifecycle information remain outside the extraction prompt. Execution
-warnings accompany affected proposals in run reports and stay out of newly
-saved guidance.
-
-Core evaluates the whole batch regardless of proposal order.
-
-- Save compatible additions and verified replacements automatically.
-- Report equivalent advice as already present.
-- Leave disputed rules unchanged. A blocked replacement also blocks a
-  matching addition. For an unresolved conflict, report both rules, the file
-  and line, and the decision needed for a manual edit.
-
-Failed extraction leaves memory and the parent summary unchanged. The CLI
-retains the attempt records and publishes no learning receipt. Unconfirmed
-cleanup fails the command.
-
 ### Publication and filing
 
-The CLI saves a preliminary receipt and summary before publication. The
-writer and topic organizer acquire the same lock in separate phases. Each
-rechecks its own snapshot against all eligible files.
+Crewplane evaluates all proposals from an extraction pass together before
+writing:
+
+- **Automatic saves:** Compatible new lessons and verified, explicitly approved
+  same-scope replacements save automatically under a writer lock.
+- **Duplicates:** Equivalent advice is reported as already present rather than
+  duplicated.
+- **Manual review:** Unresolved conflicts, ambiguous targets, duplicate copies
+  elsewhere in memory, and changes that would break incoming links stay unsaved
+  in the run report with both rules, file and line, and the decision needed.
 
 ```mermaid
 flowchart TD
@@ -133,30 +159,21 @@ flowchart TD
     end
 ```
 
-Crewplane issues a grant only after reading back and verifying the written
-bytes. Each grant covers one exact bullet, its path, enclosing guidance and
-reference definitions.
-If extraction, preparation or filing observes a changed, missing or ambiguous
-revision, the writer retires that grant even if the text returns before
-locking. This check runs even if the snapshot is stale or the batch is empty.
-Using the grant ID preserves any newer permission for identical text.
-
-Replacement requires explicit approval for the same scope. Under lock, the
-writer verifies the original target and grant ID, the evidence ID, a
-contiguous verbatim quote and the source digest. An equivalent copy anywhere
-in memory blocks replacement. Recall and publication share matching rules
-for Markdown formatting and resolved links.
-
-After a confirmed save, the organizer can copy a lesson to a topic file.
-It repairs links and confirms source removal before granting permission at
-the destination. Each intermediate revision must preserve incoming links
-and fit the byte limits for source Markdown and expanded lessons.
-
-### Interrupted writes
-
-Before unlocking, both phases use a final snapshot to reconcile permissions
-and verify current locations. A confirmed save stands even if its location
-can no longer be verified.
+Crewplane replaces a lesson’s guidance or moves a lesson only when it holds a
+valid local edit permission in `.crewplane/memory-state/permissions.json` for
+that exact checkout and lesson revision. Crewplane grants a permission only
+after verifying a write it performed itself, and permanently retires a
+permission once an enabled learning pass observes a manual edit, removal, or
+ambiguity and successfully persists that removal—even on a pass that saves
+nothing (if persisting retirement fails, retirement could not be confirmed:
+Crewplane reports a warning and the old permission may remain active until a
+later pass confirms retirement or `permissions.json` is deleted).
+After a confirmed save, Crewplane may also file permitted lessons into topic
+files while enforcing file limits and repairing incoming links across memory
+files; repairing an incoming link inside a hand-written (unpermitted) bullet
+updates only the link target and never grants permission to replace or move
+that bullet. Reopening a historical report with `crewplane memory report` is
+strictly read-only and never replays writes or restores permissions.
 
 ```mermaid
 flowchart TD
@@ -170,61 +187,83 @@ flowchart TD
     partial --> report
 ```
 
-Current Markdown can confirm a change another writer applied. Reports
-distinguish verified locations from those recorded at extraction and flag
-failed permission retirement even on empty passes. Reopening a report
-never replays writes or restores permissions.
-
 ## Rationale
 
-Separate snapshots preserve execution identity and let extraction account
-for intervening edits. The writer lock serializes file changes while leaving
-provider calls outside the lock.
-
-A maintainer can restore an earlier bullet word for word. A replacement
-requires the same grant observed before extraction. Matching text, run
-history and the index cannot restore a retired grant.
-
-A new commit invalidates a prepared write. An unchanged revision retains its
-grant across commits on the same named branch in the same worktree. With
-detached HEAD, both checks require the same commit.
+- **Editable Markdown over a database or provider memory.** Plain Markdown lets
+  engineers review, diff, version-control, and delete lessons with normal Git
+  and editor workflows, without vendor lock-in.
+- **Directory-based activation over per-workflow opt-in.** Teams that run
+  `crewplane memory init` expect project lessons to apply across workflows
+  without editing every `.task.md` file, while `settings.memory.enabled: false`
+  and node/workflow `memory: false` provide clear, auditable opt-outs.
+- **Provider-guided selection over local-only retrieval.** Local keyword search
+  works well for offline lookup (`crewplane memory search`) and shortlisting,
+  but misses semantic matches and nuanced rule conditions; local neural
+  reranking required multi-gigabyte downloads and exceeded latency budgets in
+  evaluation. Running one batched preflight selector workflow per participating
+  run balances selection accuracy, zero mandatory model downloads, and
+  predictable cost.
+- **Automatic publication with checkout-scoped local permissions over
+  manual-only review.** Requiring human approval for every compatible addition
+  creates review friction that stalls adoption. Limiting automatic guidance
+  replacements and topic moves to exact revisions with verified local
+  permissions—never reconstructed from run history or matching text (with
+  incoming Markdown link target repairs as the narrow exception when filing
+  another permitted bullet)—ensures human-authored guidance is never silently
+  overwritten, while leaving real conflicts for human judgment.
+- **Separate preflight and post-run snapshots.** Freezing recall in preflight
+  keeps workflow signatures and resume deterministic; taking a fresh snapshot
+  after the run lets learning account for edits made while the workflow ran
+  without holding a writer lock during provider calls.
 
 ## Rejected Alternatives
 
-- **Retrieve lessons at invocation time.** Edits could change prompts without
-  invalidating reuse.
-- **Store lessons in a revision database or provider-native memory.** Direct
-  edits would require special tooling or depend on the provider.
-- **Reconstruct permissions from history.** Restoring old run records could
-  reinstate a permission invalidated by a manual edit.
-- **Require review of every proposal.** Independent additions would also
-  have to wait for approval.
-- **Make learning a final parent node.** Extraction failure could change the
-  parent outcome.
+- **Retrieve lessons dynamically at each node invocation.** Mid-run Markdown
+  edits would change prompts without invalidating workflow signatures or
+  duplicate-skip reuse.
+- **Use local neural reranking as the default recall path.** Evaluation showed
+  that local CPU reranking missed warm-latency and precision gates while
+  requiring ~4.6 GB of model downloads.
+- **Require explicit `memory: true` on every workflow.** Easy to overlook when
+  adding new workflows to a memory-enabled repository, fragmenting recall and
+  learning.
+- **Require manual approval for every proposed lesson.** Forces human triage on
+  routine compatible additions instead of reserving manual review for conflicts
+  and unpermitted edits.
+- **Derive edit permissions from run history or matching lesson text.**
+  Restoring old run artifacts or pasting earlier text back could silently
+  re-authorize edits to human-owned Markdown.
+- **Run learning as a final node inside the parent workflow.** Extraction
+  failures or timeouts would fail otherwise successful parent workflows and
+  entangle learning writes with parent execution locks.
 
 ## Consequences
 
 ### Positive
 
-- A fresh checkout can recall lessons without run history. Versioning the
-  Markdown makes direct edits and automatic saves reviewable.
-- Maintainers can audit what each role received and resolve disputed rules
-  without delaying independent saves.
+- Fresh checkouts can recall shared Markdown lessons immediately without run
+  history or mandatory model downloads.
+- Workflow runs remain deterministic and auditable: plans record exact frozen
+  lessons, and reports separate confirmed saves from manual conflict decisions.
+- Hand-edited Markdown is protected from automatic overwrites without blocking
+  automatic capture of compatible new guidance.
 
 ### Negative
 
-- Shortlisting and model selection can miss relevant advice. Runtime inputs
-  cannot influence the frozen selection.
-- Recall can send tasks, inputs and lessons to a provider.
-  Learning can also send complete answers. Incorrect
-  advice or malicious instructions can enter future prompts. Earlier plans
-  and logs can retain deleted text.
-- External edits can escape the final write check. Changes reversed between
-  observations are invisible. If retirement fails, restoring old text can
-  reactivate a permission.
-- There is no multi-file rollback. An interrupted move can leave two copies.
-  Failed revocation stops the affected write. Failed grants leave confirmed
-  saves intact.
+- **Cost and latency:** Batched preflight recall and post-run extraction add
+  two internal workflow stages per participating run. In the nominal path each
+  stage makes one provider call (and matching verified recall runs can be
+  reused), but actual provider calls can be higher because both stages run as
+  ordinary workflows subject to configured error retries and quota retries—and
+  recall runs one fresh selector workflow if a matched historical recall fails
+  verification.
+- **Selection and trust limits:** Shortlisting or model judgment can still miss
+  relevant lessons, runtime-generated outputs cannot influence frozen recall,
+  and inaccurate or malicious text in Markdown can enter future prompts.
+- **No multi-file transactions:** Internal memory runs write directly to the
+  project root outside managed worktrees (which can dirty tracked memory files
+  before workspace runs), and an interrupted topic move can leave duplicate
+  copies requiring manual cleanup.
 
 ## Related Decisions
 

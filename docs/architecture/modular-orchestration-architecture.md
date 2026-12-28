@@ -183,13 +183,33 @@ are not the authority for reconstruction. See
 
 ## Project Memory Boundary
 
-Artifact services capture project Markdown and guard writes against concurrent
-edits. The CLI coordinates a batched selector before parent history lookup.
-Core validates selected IDs and freezes locally rendered lessons by role
-and known item. Runtime binds original answers to published bytes. After
-the parent result, cleanup and lock release, the CLI coordinates extraction
-and reporting. Core verifies citations and independent check support.
-See [ADR 0021](adr/0021-project-memory.md).
+Project memory spans the existing architectural layers without introducing
+hidden cross-node state or vendor-specific runtime paths:
+
+- **Artifacts (`artifacts/memory/`):** Capture consistent Markdown snapshots,
+  maintain the disposable local keyword index, build and verify local run
+  evidence packets, manage checkout-scoped local edit permissions under a
+  writer lock (retiring permissions for any observed edit, removal, or
+  ambiguity before writing and granting new permissions only after verified
+  readback), perform link-safe topic filing, and persist learning receipts and
+  write journals.
+- **Core (`core/memory/` and `core/preflight/`):** Resolve participation
+  precedence, shortlist large lesson sets, validate selector IDs, render frozen
+  role and literal `foreach` selections locally, classify complete extraction
+  batches regardless of proposal order, and verify answer citations, verbatim
+  approval quotes, and independent focused test checks.
+- **Runtime and invokers (`runtime/` and `adapters/invokers/`):** Bind
+  published invocation outputs (including earlier workflow rounds and original
+  reviewer answers) to node state, and capture provider-specific test check
+  observations behind the invoker adapter boundary.
+- **CLI (`cli/memory/` and `cli/run/`):** Coordinate the isolated,
+  memory-disabled and workspace-disabled recall and extraction workflows from
+  the project root, verify reusable selector runs, keep parent outcomes
+  unchanged when extraction fails, and expose read-only historical report
+  inspection.
+
+See [ADR 0021](adr/0021-project-memory.md) for the architectural decisions,
+rejected alternatives, and tradeoffs.
 
 ## Extending This Architecture
 ### LLM API invoker adapter (future)
