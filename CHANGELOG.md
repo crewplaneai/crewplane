@@ -4,6 +4,8 @@ All notable user-facing changes are recorded here.
 
 ## [Unreleased]
 
+## [0.4.6] - 2026-12-27
+
 ### Added
 
 - Added Google Antigravity (`agy`) as a built-in provider.
