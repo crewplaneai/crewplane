@@ -324,7 +324,11 @@ def print_manual_fallback(
         f"Manual {provider_display_name(', '.join(providers))} config snippet:"
     )
     console.print("```yaml")
-    console.print(manual_config_snippet(rendered_default_config(), providers))
+    console.print(
+        manual_config_snippet(rendered_default_config(), providers),
+        markup=False,
+        soft_wrap=True,
+    )
     console.print("```")
     console.print("")
     console.print(
@@ -337,7 +341,11 @@ def print_manual_fallback(
     console.print("")
     console.print("Workflow provider switch:")
     console.print("```yaml")
-    console.print(manual_workflow_snippet(rendered_default_workflow(), providers))
+    console.print(
+        manual_workflow_snippet(rendered_default_workflow(), providers),
+        markup=False,
+        soft_wrap=True,
+    )
     console.print("```")
     print_provider_setup_link(console, "Provider setup guide:")
 

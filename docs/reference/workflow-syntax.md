@@ -332,7 +332,7 @@ Provider object fields:
 | --- | --- |
 | `provider` | Agent name from `.crewplane/config.yml`. Required. |
 | `model` | Optional model override for this provider use. |
-| `reasoning` | Optional provider-native reasoning request for the built-in CLI invoker with `provider_kind: codex` or `claude`; also accepted and ignored by the built-in mock invoker. |
+| `reasoning` | Optional reasoning request for the built-in `cli` invoker with `provider_kind` set to `codex`, `claude`, or `antigravity`. |
 | `role` | `executor` or `reviewer`. Defaults to `executor`. |
 
 Roles are `executor` and `reviewer`. Parallel nodes do not allow reviewers.
@@ -354,6 +354,9 @@ control. With the built-in CLI invoker, direct reasoning selectors in `cli_cmd`,
 and fail preflight. For Claude, that includes `effortLevel` and
 `env.CLAUDE_CODE_EFFORT_LEVEL` in explicit `--settings` JSON or files.
 Unrelated Claude settings remain valid.
+
+For [Antigravity](configuration.md#antigravity-options), `--effort` is reserved
+even when `reasoning` is omitted.
 
 The built-in mock invoker accepts valid reasoning tokens for any provider kind.
 See [Mock Validation](../guides/mock-validation.md#provider-reasoning) for its

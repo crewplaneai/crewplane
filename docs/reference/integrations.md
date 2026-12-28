@@ -63,9 +63,10 @@ leading or trailing spaces; additional fields are rejected. Crewplane adds the
 installed package `version` to its saved records. Do not set `version` yourself.
 
 The entry name is the `provider_kind` used in agent profiles. It must match
-`[a-z][a-z0-9_-]*` and cannot reuse a built-in name: `claude`, `codex`, `copilot`,
-`gemini`, `kilo`, `pi`, `deepseek`, `opencode`, or `generic`. Every agent profile
-must name a built-in or registered provider, even if the workflow does not use it.
+`[a-z][a-z0-9_-]*` and cannot reuse a
+[built-in provider kind](../getting-started/provider-setup.md#choose-a-provider-kind).
+Every agent profile must name a built-in or registered provider, even if the
+workflow does not use it.
 
 The official Ollama plugin is installed with Crewplane. Install additional
 plugins in Crewplane's Python environment before configuring them.

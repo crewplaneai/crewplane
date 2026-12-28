@@ -35,7 +35,8 @@ def transition_from_structured_output(
     | RaiseRetryExhaustedAttemptTransition
     | FinalizeSuccessAttemptTransition
 ):
-    if attempt_result.extracted_output is None:
+    output = attempt_result.successful_output
+    if output is None:
         return ContinueAttemptTransition(
             retry_count=cursor.retry_count,
             quota_retry_count=cursor.quota_retry_count,
@@ -48,7 +49,7 @@ def transition_from_structured_output(
             quota_retry_count=cursor.quota_retry_count,
             quota_retry_started_at=cursor.quota_retry_started_at,
             retry_delay_seconds=failure_retry_decision.wait_seconds,
-            extracted_output=attempt_result.extracted_output,
+            extracted_output=output,
             attempt_output_for_usage=attempt_result.usage_output,
             notice=failure_retry_decision.notice,
         )
@@ -58,13 +59,13 @@ def transition_from_structured_output(
                 retry_count=failure_retry_decision.retry_count,
                 quota_retry_count=cursor.quota_retry_count,
                 quota_retry_started_at=cursor.quota_retry_started_at,
-                extracted_output=attempt_result.extracted_output,
+                extracted_output=output,
             )
         return FinalizeSuccessAttemptTransition(
             retry_count=failure_retry_decision.retry_count,
             quota_retry_count=cursor.quota_retry_count,
             quota_retry_started_at=cursor.quota_retry_started_at,
-            extracted_output=attempt_result.extracted_output,
+            extracted_output=output,
         )
     raise RuntimeError("Structured output transition requires a retry decision.")
 
@@ -101,6 +102,7 @@ def transition_from_quota_retry(
             quota_retry_started_at=quota_retry_decision.quota_retry_started_at,
             message=quota_retry_decision.message,
             attempt_output_for_usage=attempt_result.usage_output,
+            extracted_output=attempt_result.extracted_output,
         )
     assert_never(quota_retry_decision)
 
@@ -157,6 +159,7 @@ def transition_from_terminal_failure(
             retry_count=cursor.retry_count,
             quota_retry_count=cursor.quota_retry_count,
             quota_retry_started_at=cursor.quota_retry_started_at,
+            extracted_output=attempt_result.extracted_output,
             attempt_output_for_usage=attempt_result.usage_output,
         )
     return ContinueAttemptTransition(

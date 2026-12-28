@@ -105,9 +105,9 @@ executor. An agent's name does not assign its role.
 Provider objects accept `provider`, optional `model`, optional `reasoning`, and
 `role` (`executor` by default). Reviewer objects are valid only in multi-provider
 sequential review loops, never parallel or reviewer-only nodes. `reasoning` is an
-opaque invoker-specific token, not a portable effort scale. The built-in CLI
-supports it for Codex/Claude; mock acceptance does not prove live support, and
-other invokers require their actual capability contract. Omit unneeded overrides.
+opaque provider-native token. The built-in CLI supports it for Codex, Claude,
+and Antigravity. Check other invokers' capabilities separately. Mock validation
+cannot verify live support. Omit unneeded overrides.
 
 Use advanced fields only after reading the corresponding contract:
 

@@ -354,7 +354,9 @@ def test_reasoning_request_rejects_unsupported_provider_kind() -> None:
         requested_reasoning="high",
     )
 
-    with pytest.raises(ValueError, match="provider_kind 'codex' or 'claude'"):
+    with pytest.raises(
+        ValueError, match="Remove 'reasoning' for provider_kind 'generic'"
+    ):
         build_cli_invocation_plan(
             AgentConfig(cli_cmd=["provider"], provider_kind="generic"),
             model=None,

@@ -61,7 +61,7 @@ def select_attempt_transition(
         return transition
     cursor = transition.cursor()
 
-    extracted_output = extract_invocation_output(
+    extracted_output = attempt_result.extracted_output or extract_invocation_output(
         output_extractor=plan.output_extractor,
         cmd=plan.cmd,
         result=attempt_result.result,
@@ -82,7 +82,7 @@ def _select_structured_output_transition(
     built_in_retry_used: bool,
 ) -> InvocationAttemptTransition:
     retry_decision: FailureRetryDecision | None = None
-    if attempt_result.extracted_output is not None:
+    if attempt_result.successful_output is not None:
         retry_decision = evaluate_failure_retry(
             config=config,
             cmd=plan.cmd,

@@ -253,7 +253,7 @@ def test_plan_output_is_owned_during_runtime_setup(
 
 @pytest.mark.parametrize("owned", [False, True])
 @pytest.mark.parametrize(
-    "outcome", ["success", "publication_failure", "retry", "cancel"]
+    "outcome", ["success", "provider_error", "publication_failure", "retry", "cancel"]
 )
 def test_extracted_file_lifetime_across_attempt_and_outer_cleanup(
     tmp_path, monkeypatch, owned, outcome
@@ -294,7 +294,7 @@ def test_extracted_file_lifetime_across_attempt_and_outer_cleanup(
         assert structured_file == (None if owned else extracted_path)
         return OutputExtractionResult(
             "",
-            "success",
+            "provider_error" if outcome == "provider_error" else "success",
             extracted_path,
             len(extracted_path.read_text(encoding="utf-8")),
             owned,
@@ -333,6 +333,10 @@ def test_extracted_file_lifetime_across_attempt_and_outer_cleanup(
     if outcome == "cancel":
         with pytest.raises(asyncio.CancelledError):
             asyncio.run(invocation)
+    elif outcome == "provider_error":
+        with pytest.raises(InvocationFailureError, match="invocation failed"):
+            asyncio.run(invocation)
+        assert not output_file.exists()
     elif outcome == "publication_failure":
         with pytest.raises((IsADirectoryError, PermissionError, ValueError)):
             asyncio.run(invocation)

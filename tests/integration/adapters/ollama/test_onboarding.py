@@ -278,6 +278,40 @@ def test_failed_readiness_can_remove_ollama_and_finish_other_provider(
     assert len(command_receipts(ollama.receipts, "check")) == 1
 
 
+@pytest.mark.parametrize("scenario", ["both", "cancel", "readiness"])
+def test_ollama_recovery_keeps_builtin_antigravity(
+    ollama, onboarding_project, tmp_path, monkeypatch, scenario
+):
+    _, console = onboarding_project
+    answers = ["1", "1,2"]
+    if scenario == "cancel":
+        answers.extend(["0", "1", "y"])
+    else:
+        answers.extend(["1", "1", "y"])
+    if scenario == "readiness":
+        monkeypatch.setenv("CREWPLANE_FAKE_SCENARIO", "empty")
+        answers.extend(["1", "y"])
+    run_setup(
+        tmp_path,
+        console,
+        ollama.executable,
+        answers,
+        commands={
+            "agy": str(ollama.executable),
+            "ollama-agent": str(ollama.executable),
+        },
+    )
+    config = load_config(tmp_path / ".crewplane/config.yml")
+    plugins = config.settings.integrations.invoker.options.get("providers", {})
+    assert set(plugins) == ({"ollama"} if scenario == "both" else set())
+    assert ("local" in config.agents) == (scenario == "both")
+    assert "antigravity" in config.agents
+    assert (
+        "antigravity"
+        in (tmp_path / ".crewplane/workflows/single-agent-review.task.md").read_text()
+    )
+
+
 def test_failed_ollama_only_readiness_can_restore_mock_settings(
     ollama, onboarding_project, tmp_path, monkeypatch
 ):

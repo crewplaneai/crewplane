@@ -28,21 +28,28 @@ def build_invocation_attempt_result(
     plan: InvocationPlan,
     result: CommandResult,
 ) -> InvocationAttemptResult:
-    extracted_output = _extract_successful_structured_output(
-        output_extractor=plan.output_extractor,
-        cmd=plan.cmd,
-        result=result,
-        structured_output_file=plan.structured_output_file,
-    )
-    if extracted_output is not None:
-        return InvocationAttemptResult(
-            result=_retry_result_from_extracted_output(extracted_output, result),
-            extracted_output=extracted_output,
-            usage_output=extracted_output.result.output_text,
+    extracted_output = None
+    if plan.output_extractor is not None and result.returncode == 0:
+        extracted_output = extract_invocation_output(
+            output_extractor=plan.output_extractor,
+            cmd=plan.cmd,
+            result=result,
+            structured_output_file=plan.structured_output_file,
         )
+        status = extracted_output.result.output_extraction_status
+        if status == "success":
+            return InvocationAttemptResult(
+                result=_retry_result_from_extracted_output(extracted_output, result),
+                extracted_output=extracted_output,
+                usage_output=extracted_output.result.output_text,
+            )
+        # Retry classifiers borrow raw captures. Release incomplete files first
+        # and keep only the status so a terminal failure never runs extraction twice.
+        cleanup_extracted_invocation_output(extracted_output)
+        extracted_output = ExtractedInvocationOutput(OutputExtractionResult("", status))
     return InvocationAttemptResult(
         result=result,
-        extracted_output=None,
+        extracted_output=extracted_output,
         usage_output=output_text_for_usage(result),
     )
 
@@ -60,26 +67,6 @@ def extract_invocation_output(
     return _extract_visible_output(cmd=cmd, result=result)
 
 
-def _extract_successful_structured_output(
-    output_extractor: OutputExtractor | None,
-    cmd: list[str],
-    result: CommandResult,
-    structured_output_file: Path | None,
-) -> ExtractedInvocationOutput | None:
-    if output_extractor is None or result.returncode != 0:
-        return None
-    extracted_output = extract_invocation_output(
-        output_extractor=output_extractor,
-        cmd=cmd,
-        result=result,
-        structured_output_file=structured_output_file,
-    )
-    if extracted_output.result.output_extraction_status != "success":
-        cleanup_extracted_invocation_output(extracted_output)
-        return None
-    return extracted_output
-
-
 def _retry_result_from_extracted_output(
     extracted_output: ExtractedInvocationOutput,
     result: CommandResult,
@@ -90,6 +77,7 @@ def _retry_result_from_extracted_output(
         stderr_text=result.stderr_text,
         stdout_path=extracted_output.result.output_path,
         stderr_path=result.stderr_path,
+        stdout_is_extracted=True,
     )
 
 
@@ -97,6 +85,7 @@ def _extract_visible_output(
     cmd: list[str],
     result: CommandResult,
 ) -> ExtractedInvocationOutput:
+    """Borrow command captures for a plain-text invocation after retries."""
     output_text, output_path, output_char_count = _visible_stream_output(
         result.stdout_text,
         result.stdout_path,

@@ -112,6 +112,10 @@ def record_transition_outputs(
                 extracted_output=ExtractedInvocationOutput() as extracted_output,
                 attempt_output_for_usage=attempt_output_for_usage,
             )
+            | RaiseQuotaFailureAttemptTransition(
+                extracted_output=ExtractedInvocationOutput() as extracted_output,
+                attempt_output_for_usage=attempt_output_for_usage,
+            )
             | RaiseOutputExtractionFailureAttemptTransition(
                 extracted_output=extracted_output,
                 attempt_output_for_usage=attempt_output_for_usage,

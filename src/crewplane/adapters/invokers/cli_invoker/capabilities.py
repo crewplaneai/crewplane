@@ -16,6 +16,7 @@ from crewplane.core.config import AgentConfig
 from . import command_strategy
 from .capability import CliInvocationRequest, CliProviderCapability
 from .providers import (
+    antigravity,
     claude,
     codex,
     copilot,
@@ -36,6 +37,7 @@ CAPABILITIES: dict[str, CliProviderCapability] = {
     ProviderKind.PI: pi.PI,
     ProviderKind.DEEPSEEK: deepseek.DEEPSEEK,
     ProviderKind.OPENCODE: opencode.OPENCODE,
+    ProviderKind.ANTIGRAVITY: antigravity.ANTIGRAVITY,
     ProviderKind.GENERIC: generic.GENERIC,
 }
 

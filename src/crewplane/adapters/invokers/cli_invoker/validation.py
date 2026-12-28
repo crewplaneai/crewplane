@@ -7,8 +7,8 @@ from .env_command import EnvCommandContext, parse_env_command_context
 def reject_unsupported_reasoning(request: CliInvocationRequest) -> None:
     if request.requested_reasoning is not None:
         raise ValueError(
-            "First-class reasoning requires the built-in CLI invoker with "
-            "provider_kind 'codex' or 'claude'."
+            "First-class reasoning requires a supported CLI provider. "
+            f"Remove 'reasoning' for provider_kind '{request.config.provider_kind}'."
         )
 
 

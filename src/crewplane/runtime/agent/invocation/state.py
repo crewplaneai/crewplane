@@ -57,6 +57,13 @@ class InvocationAttemptResult:
     extracted_output: ExtractedInvocationOutput | None
     usage_output: str
 
+    @property
+    def successful_output(self) -> ExtractedInvocationOutput | None:
+        output = self.extracted_output
+        if output is None or output.result.output_extraction_status != "success":
+            return None
+        return output
+
 
 @dataclass(frozen=True)
 class InvocationRetryCursor:
@@ -112,6 +119,7 @@ class RaiseFailedExitAttemptTransition(AttemptTransitionState):
 class RaiseQuotaFailureAttemptTransition(AttemptTransitionState):
     message: str
     attempt_output_for_usage: str | None = None
+    extracted_output: ExtractedInvocationOutput | None = None
 
 
 @dataclass(frozen=True)

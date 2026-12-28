@@ -24,6 +24,7 @@ from crewplane.core.config import (
     load_config,
 )
 from crewplane.core.preflight import load_workflow_source_for_preflight
+from crewplane.core.provider_names import known_provider_names
 from crewplane.core.workflow.loading import load_tasks_with_sources
 from crewplane.core.workflow.validation import validate_workflow_plan
 from crewplane.core.yaml_loader import load_yaml_unique
@@ -96,7 +97,7 @@ class ExampleTemplateTests(unittest.TestCase):
         )
         payload = load_yaml_unique(snippet)
         assert isinstance(payload, dict)
-        config = AgentConfig.model_validate(payload["codex"])
+        config = AgentConfig.model_validate(payload["agents"]["codex"])
         usage = decode_codex_usage(
             CommandResult(
                 returncode=0,
@@ -185,22 +186,21 @@ class ExampleTemplateTests(unittest.TestCase):
         )
 
 
-@pytest.mark.parametrize(
-    "provider",
-    ["claude", "codex", "gemini", "copilot", "kilo", "pi", "deepseek", "opencode"],
-)
+@pytest.mark.parametrize("provider", known_provider_names())
 def test_onboarding_provider_config_is_valid_without_generic_model_arg(
     provider: str,
 ) -> None:
     payload = load_yaml_unique(
         manual_config_snippet(rendered_default_config(), (provider,))
     )
-    assert set(payload) == {provider, "settings"}
-    assert not LEGACY_PROMPT_FIELDS.intersection(payload[provider])
-    config = AgentConfig.model_validate(payload[provider])
+    assert set(payload) == {"agents", "settings"}
+    assert set(payload["agents"]) == {provider}
+    agent = payload["agents"][provider]
+    assert not LEGACY_PROMPT_FIELDS.intersection(agent)
+    config = AgentConfig.model_validate(agent)
     assert config.cli_cmd
     if config.provider_kind != "generic":
-        assert "model_arg" not in payload[provider]
+        assert "model_arg" not in agent
 
 
 TEMPLATE_ROOT = templates.TEMPLATE_DIR

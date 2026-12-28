@@ -6,6 +6,7 @@ import typer
 
 import crewplane.cli.app as cli
 import crewplane.cli.templates as templates
+from crewplane.core.config import load_config
 from tests.helpers.working_directory import temporary_project_cwd
 from tests.integration.cli.cli_workflow_helpers import (
     write_basic_config,
@@ -22,7 +23,13 @@ class CliWorkflowDiscoveryAndInitTests(unittest.TestCase):
         with temporary_project_cwd(self.tmp_path) as tmp_path:
             cli.init()
 
-            self.assertTrue((tmp_path / ".crewplane" / "config.yml").is_file())
+            config_path = tmp_path / ".crewplane" / "config.yml"
+            config = load_config(config_path)
+            self.assertEqual(set(config.agents), {"mock"})
+            self.assertEqual(
+                config.settings.integrations.invoker.implementation, "mock"
+            )
+            self.assertIn('  #   cli_cmd: ["agy"]', config_path.read_text())
             workflows_dir = tmp_path / ".crewplane" / "workflows"
             self.assertTrue((workflows_dir / "single-agent-review.task.md").is_file())
             library_dir = workflows_dir / "example-templates"

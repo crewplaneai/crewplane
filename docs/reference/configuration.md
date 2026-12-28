@@ -48,9 +48,9 @@ Generated config from `crewplane init` starts with one active `mock` agent and
 `crewplane validate` and `crewplane run` work without a provider. Mock runs use
 repeatable sample output and make no model calls.
 
-The generated config includes examples for Claude, Codex, Gemini, Copilot, Kilo,
-Pi, DeepSeek, and OpenCode. To enable a provider, remove the leading `#` from its
-example and review its settings before switching the invoker to `cli`.
+The generated config includes commented provider profiles. Uncomment the
+profiles you want to use and review their settings before switching the
+invoker to `cli`.
 
 ```yaml
 version: "1.0"
@@ -81,7 +81,8 @@ When switching from the generated mock config to real providers:
 - confirm each provider CLI works directly
 - change workflow `providers` values to those agent names
 - set `settings.integrations.invoker.implementation: "cli"`
-- replace generated mock invoker options with `options: {}`
+- replace the mock options with `options: {}` for built-in providers or
+  [register plugins](integrations.md#cli) under `options.providers`
 
 ![Provider setup diagram showing the matching agent name in `.crewplane/config.yml`, the matching workflow provider name, and the invoker switch from mock to cli.](../images/providers/provider-setup-two-files.png)
 
@@ -113,7 +114,7 @@ filesystem's limit.
 | --- | --- |
 | `cli_cmd` | Provider command and its arguments, as a non-empty list. |
 | `environment` | String-to-string environment overrides for this agent's CLI. Defaults to `{}`. Applied during validation and execution; changes affect reuse of saved results. |
-| `provider_kind` | A lowercase ASCII identifier matching `[a-z][a-z0-9_-]*`. Built-ins are `claude`, `codex`, `copilot`, `gemini`, `kilo`, `pi`, `deepseek`, `opencode`, and `generic` (default). External identifiers require an explicit CLI capability registration. |
+| `provider_kind` | A lowercase ASCII identifier matching `[a-z][a-z0-9_-]*`. Choose a [built-in provider kind](../getting-started/provider-setup.md#choose-a-provider-kind) or a [registered plugin](integrations.md#cli). Defaults to `generic`. |
 | `default_model` | Model to use when the workflow provider omits `model`. Leave both fields unset for DeepSeek and choose its model in DeepSeek's settings. |
 | `model_arg` | Model flag for `provider_kind: generic`. Defaults to `--model`; set it to `null` to send no model flag. The built-in CLI invoker ignores it for other provider kinds and warns before the run. |
 | `prompt_transport` | `stdin` sends the prompt through standard input; `argv` passes it as a command argument. Defaults to `stdin`. |
@@ -196,6 +197,33 @@ of those fields are unset.
 Crewplane supplies `--format` and `--dir` automatically. Other options and extra
 prompt text are rejected, including options for continuing sessions, connecting
 to a server, or attaching files. Keep `run` immediately after the executable.
+
+### Antigravity Options
+
+For [Antigravity](../getting-started/provider-setup.md#google-antigravity),
+set `cli_cmd` to the executable name or path alone. Use `prompt_transport: stdin`
+and omit `prompt_transport_arg`. Crewplane sets the stream format and disables
+slash commands. Use `default_model` or the workflow's `model` field for
+`--model` and the workflow's `reasoning` field for `--effort`.
+
+You can use each of these [CLI options](https://antigravity.google/docs/cli/reference/)
+once in `extra_args`. Other flags are rejected.
+
+| Option | Accepted values |
+| --- | --- |
+| `--agent` | An agent name from `agy agents` |
+| `--mode` | `accept-edits`, `auto`, or `plan` |
+| `--sandbox` | `--sandbox`, `--sandbox=true`, or `--sandbox=false`. Has no effect if the sandbox is unavailable. |
+
+For example, use `extra_args: ["--agent", "helper", "--mode=plan"]`.
+
+On failed attempts, `quota_reached_on_contains` matches only Antigravity's
+error details and standard error. Successful turns never trigger quota retries.
+
+Crewplane includes cache reads in the input count and preserves
+[Antigravity's reported total](https://antigravity.google/docs/cli/headless/),
+which excludes cache reads. The total can therefore be lower than the sum of
+input and output.
 
 ## `agents.<name>.pricing`
 
