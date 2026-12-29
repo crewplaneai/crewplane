@@ -1,12 +1,37 @@
 from __future__ import annotations
 
+import errno
+import os
 import selectors
 import subprocess
 import sys
 from contextlib import contextmanager
 from pathlib import Path
+from unittest.mock import Mock, mock_open
 
+import pytest
+
+from crewplane.artifacts import atomic_posix
 from tests.helpers.processes import kill_process_group
+
+
+def simulate_rename_failure(
+    monkeypatch: pytest.MonkeyPatch,
+    device: int,
+    failure: int = errno.EINVAL,
+    drvfs: bool = True,
+) -> None:
+    """Simulate a failed Linux renameat2 and the mount containing the destination."""
+    native = Mock()
+    native.CDLL.return_value.renameat2.return_value = -1
+    native.get_errno.return_value = failure
+    monkeypatch.setattr(atomic_posix, "ctypes", native)
+    monkeypatch.setattr(atomic_posix, "sys", Mock(platform="linux"))
+    number = f"{os.major(device)}:{os.minor(device)}" if drvfs else "0:99999"
+    mounts = f"1 0 {number} / /mnt/c rw - 9p C: rw,aname=drvfs;path=C:\n"
+    monkeypatch.setattr(
+        atomic_posix, "open", mock_open(read_data=mounts.encode()), raising=False
+    )
 
 
 @contextmanager

@@ -13,13 +13,19 @@ from pydantic import model_validator
 from crewplane.architecture.safe_file_paths import is_single_link_regular_file
 from crewplane.architecture.safe_file_reads import read_contained_bytes
 from crewplane.artifacts.atomic import guarded_write_bytes
+from crewplane.artifacts.atomic_posix import is_drvfs
 from crewplane.core.memory.lesson_comparison import revision_digest
 from crewplane.core.memory.models import Digest, FrozenModel, Nonempty, digest_payload
 from crewplane.core.memory.project import canonical_markdown
 from crewplane.core.memory.sections import MarkdownSection
 
 from .publication_journal import WriteJournal
-from .snapshot import SourceSnapshot, capture_snapshot, directory_identity
+from .snapshot import (
+    SourceSnapshot,
+    capture_snapshot,
+    directory_identity,
+    discard_empty_directory,
+)
 
 LIMIT = 1024 * 1024
 _DIRECTORY = "memory-state"
@@ -133,6 +139,7 @@ def _unique_object(pairs: list[tuple[str, object]]) -> dict[str, object]:
 def _state_directory(project: Path, create: bool) -> Iterator[int | None]:
     flags = os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW
     parent = os.open(project / ".crewplane", flags)
+    created = False
     try:
         try:
             fd = os.open(_DIRECTORY, flags, dir_fd=parent)
@@ -141,8 +148,13 @@ def _state_directory(project: Path, create: bool) -> Iterator[int | None]:
                 yield None
                 return
             os.mkdir(_DIRECTORY, mode=0o700, dir_fd=parent)
+            created = True
             fd = os.open(_DIRECTORY, flags, dir_fd=parent)
         try:
+            if create and os.fstat(fd).st_mode & 0o077 and (created or is_drvfs(fd)):
+                if created:
+                    discard_empty_directory(parent, _DIRECTORY, fd)
+                raise PermissionError("Memory permissions require a private directory.")
             yield fd
         finally:
             os.close(fd)

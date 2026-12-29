@@ -169,6 +169,50 @@ def test_memory_store_cannot_be_read_through_file_tokens(
     assert "runtime-owned" in result.diagnostics[0].message
 
 
+@pytest.mark.parametrize(
+    ("directory", "filename"),
+    [("Memory", "MEMORY.md"), ("Memory-State", "permissions.json")],
+)
+def test_file_token_rejects_allowlisted_case_alias_of_memory(
+    tmp_path: Path, directory: str, filename: str
+) -> None:
+    variant = tmp_path / ".crewplane" / directory
+    variant.mkdir(parents=True)
+    canonical = variant.with_name(directory.lower())
+    if not canonical.exists():
+        # Keep the requested spelling after resolve() on case-sensitive hosts.
+        symlink_or_skip(canonical, variant, target_is_directory=True)
+    assert variant.samefile(canonical)
+    (variant / filename).write_bytes(b"private")
+
+    result = resolve_static_file(
+        f".crewplane/{directory}/{filename}", tmp_path, tmp_path, (variant,)
+    )
+
+    assert result.resource is None
+    assert result.payload is None
+    assert [item.code for item in result.diagnostics] == ["FILE-POLICY"]
+    assert "runtime-owned" in result.diagnostics[0].message
+
+
+def test_file_token_allows_distinct_case_sensitive_memory_directory(
+    tmp_path: Path,
+) -> None:
+    memory = tmp_path / ".crewplane/memory"
+    memory.mkdir(parents=True)
+    variant = memory.with_name("Memory")
+    if variant.exists():
+        pytest.skip("Distinct directories require a case-sensitive filesystem")
+    variant.mkdir()
+    (memory / "MEMORY.md").write_bytes(b"private")
+    (variant / "MEMORY.md").write_bytes(b"public")
+
+    result = resolve_static_file(".crewplane/Memory/MEMORY.md", tmp_path, tmp_path, ())
+
+    assert result.payload == b"public"
+    assert not result.diagnostics
+
+
 @requires_workspace_support
 @pytest.mark.usefixtures("isolated_git")
 @pytest.mark.parametrize("allowlisted", [False, True])

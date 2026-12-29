@@ -1,5 +1,6 @@
 """Protected capture of the editable project memory corpus."""
 
+import errno
 import hashlib
 import os
 import stat
@@ -7,7 +8,7 @@ import subprocess
 import unicodedata
 from codecs import BOM_UTF8
 from collections.abc import Generator, Iterator
-from contextlib import closing, contextmanager, suppress
+from contextlib import ExitStack, closing, contextmanager, suppress
 from dataclasses import dataclass
 from functools import cached_property
 from pathlib import Path
@@ -73,22 +74,39 @@ def memory_directory(project_root: Path, create: bool = False) -> Iterator[int]:
             "Markdown memory requires supported POSIX directory and lock operations."
         )
     flags = os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW
-    fd = os.open(project_root, flags)
-    try:
+    with ExitStack() as stack:
+        fd = os.open(project_root, flags)
+        stack.callback(os.close, fd)
         for component in MEMORY_ROOT.split("/"):
-            if create:
-                _create_memory_component(fd, component)
-            child = os.open(component, flags, dir_fd=fd)
-            os.close(fd)
-            fd = child
-        yield fd
-    finally:
-        os.close(fd)
+            parent = fd
+            created = create and _create_memory_component(parent, component)
+            fd = os.open(component, flags, dir_fd=parent)
+            stack.callback(os.close, fd)
+        try:
+            yield fd
+        except BaseException:
+            if created:
+                discard_empty_directory(parent, component, fd)
+            raise
 
 
-def _create_memory_component(fd: int, component: str) -> None:
-    with suppress(FileExistsError):
+def _create_memory_component(fd: int, component: str) -> bool:
+    try:
         os.mkdir(component, mode=0o700, dir_fd=fd)
+    except FileExistsError:
+        return False
+    return True
+
+
+def discard_empty_directory(parent: int, name: str, fd: int) -> None:
+    """Roll back only our own empty directory, keeping concurrent additions."""
+    try:
+        current = os.stat(name, dir_fd=parent, follow_symlinks=False)
+        if os.path.samestat(current, os.fstat(fd)):
+            os.rmdir(name, dir_fd=parent)
+    except OSError as error:
+        if error.errno not in {errno.ENOENT, errno.ENOTEMPTY, errno.EEXIST}:
+            raise
 
 
 def markdown_encoding(data: bytes) -> str:

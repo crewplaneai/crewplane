@@ -76,6 +76,19 @@ free disk space in Crewplane’s external cache).
 - For noninteractive offline installation of those assets, pass both flags:
   `crewplane memory init --yes --from-dir PATH`.
 
+On WSL2, some mounted Windows drives reject Linux's no-replace rename.
+On these drives, creating a new memory or permissions file requires WSL
+interoperability and `/mnt/c/Windows/System32/cmd.exe`. Crewplane uses the
+Windows `ren` command to publish the complete file without overwriting an
+existing one. If setup fails before creating the file, Crewplane removes
+the empty memory directory it created.
+
+Some Windows mounts give other WSL users access even when Crewplane requests
+owner-only permissions. If the mount cannot protect `.crewplane/memory-state/`,
+Crewplane keeps confirmed Markdown saves and reports that it could not grant
+automatic edits. Use a checkout on the WSL Linux filesystem for private local
+edit permissions.
+
 ### 2. Add a lesson in bullet format
 
 Write one top-level Markdown bullet per lesson in `.crewplane/memory/MEMORY.md`

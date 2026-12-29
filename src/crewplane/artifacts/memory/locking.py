@@ -14,8 +14,8 @@ from crewplane.architecture.safe_file_reads import open_regular_file
 @asynccontextmanager
 async def memory_lock(
     path: Path, exclusive: bool = True, timeout_seconds: float = 10.0
-) -> AsyncIterator[None]:
-    """Own one persistent lock descriptor, including while cancelled waiting."""
+) -> AsyncIterator[int]:
+    """Lend the locked descriptor until the context exits."""
     if os.name == "nt":
         raise ValueError(
             "Project memory requires supported Linux, macOS, or WSL flock semantics."
@@ -44,6 +44,6 @@ async def memory_lock(
                 raise ValueError(
                     "Project memory lock identity changed while acquiring it."
                 )
-            yield
+            yield descriptor
         finally:
             fcntl.flock(descriptor, fcntl.LOCK_UN)
