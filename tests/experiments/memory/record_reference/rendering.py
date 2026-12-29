@@ -31,7 +31,7 @@ def render_record(record_id: str, revision: MemoryRevision) -> str:
         )
     for evidence in revision.evidence:
         lines.append(
-            f"Evidence: {evidence.kind}; {evidence.source_locator}; SHA256 {evidence.source_sha256}"
+            f"Evidence: {evidence.source_locator}; SHA256 {evidence.source_sha256}"
         )
         lines.extend(
             f"Evidence limitation: {value}" for value in evidence.qualifications

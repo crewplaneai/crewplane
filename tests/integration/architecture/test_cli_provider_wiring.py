@@ -94,8 +94,8 @@ def test_authored_and_supplied_canonical_construction_preserve_identity(
 
 @requires_project_memory
 @pytest.mark.parametrize("log_cli_output", [False, True])
-@pytest.mark.parametrize("mode", ["focused", "broad", "overflow"])
-def test_codex_command_checks_reach_memory_without_raw_diagnostics(
+@pytest.mark.parametrize("mode", ["silent", "passed", "renamed", "failed"])
+def test_codex_command_activity_does_not_change_memory_publication(
     tmp_path, log_cli_output, mode
 ):
     import json
@@ -114,7 +114,7 @@ def test_codex_command_checks_reach_memory_without_raw_diagnostics(
 
     memory = initialize_memory(tmp_path)
     answer = tmp_path / "extract.md"
-    script = Path(__file__).resolve().parents[2] / "fixtures/providers/codex_checks.py"
+    script = Path(__file__).resolve().parents[2] / "fixtures/providers/codex_memory.py"
     config = provider_config(
         AgentConfig(
             cli_cmd=[
@@ -143,40 +143,23 @@ def test_codex_command_checks_reach_memory_without_raw_diagnostics(
         )
     )
     packet = capture_evidence(parent.plan, parent.stages_dir, parent.results_dir)
-    agent, first, last, *rechecks = packet.evidence
-    assert agent.excerpt == "Corrected prerequisite validation. Ran test_prerequisites."
-    assert agent.attempt == first.attempt == last.attempt == 1
-    assert first.kind == last.kind == "captured_check"
-    assert first.quote_spans == last.quote_spans == ()
-
-    failure = json.loads(first.excerpt)
-    assert failure["failed"] == 16
-    assert failure["incomplete"] and failure["targets"] == []
-    passing = json.loads(last.excerpt)
-    assert passing["passed"] == (48 if mode == "broad" else 1)
-    assert passing["targets"] == ["test_prerequisites"]
-    assert failure["target_sha256"] is None
-    assert passing["target_sha256"] and not passing["incomplete"]
-    assert agent.check_capture_incomplete is (mode == "broad")
-    if mode == "overflow":
-        (recheck,) = rechecks
-        failed = json.loads(recheck.excerpt)
-        assert failed["failed"] == 1 and failed["incomplete"]
-        assert failed["targets"] == [f"test_{i}" for i in range(8)]
-        assert failed["target_sha256"] is None
-    else:
-        assert not rechecks
-    assert "private-" not in packet.model_dump_json()
-    assert "pytest tests/" not in packet.model_dump_json()
-    assert "check capture incomplete" in " ".join(packet.omissions)
+    (agent,) = packet.evidence
+    assert agent.excerpt == (
+        "Emphasis hid prerequisites until we switched to visible Markdown text."
+    )
+    assert agent.attempt == 1
+    events = (parent.stages_dir / "logs/events.ndjson").read_text().splitlines()
+    (finished,) = [
+        event
+        for event in map(json.loads, events)
+        if event["event_type"] == "invocation_finished"
+    ]
+    assert finished["provider_tokens"]["total"] == 30
+    assert "checks" not in finished
     lesson = compatible_lesson(
         title="Prerequisites",
         body="Validate prerequisites in visible Markdown text.",
-        basis="demonstrated_fix",
         evidence_ids=(agent.evidence_id,),
-        required_checks=(
-            {"answer_id": agent.evidence_id, "target": "test_prerequisites"},
-        ),
     )
     document = lesson_document(lesson)
     answer.write_bytes(
@@ -185,16 +168,15 @@ def test_codex_command_checks_reach_memory_without_raw_diagnostics(
     outcome = asyncio.run(learn_from_run(config, parent, quiet_console()))
     prompt = answer.with_suffix(".prompt").read_text()
     assert packet.answer_input() in prompt
-    assert first.evidence_id not in prompt and last.evidence_id not in prompt
-    assert "private-diagnostic" not in prompt
-    focused = mode == "focused"
-    assert outcome.counts()["saved_count"] == int(focused)
+    assert outcome.counts()["saved_count"] == 1
     receipt = read_outcome(parent.results_dir)
     assert receipt.proposals[0].evidence == (agent.binding(),)
     assert receipt.evidence_omissions == packet.omissions
-    assert (lesson.body in memory.read_text()) is focused
-    for secret in ("private-", "pytest tests/", "aggregated_output", "test_private"):
-        assert secret not in receipt.model_dump_json()
+    assert memory.read_text().count(lesson.body) == 1
+    for material in (packet.model_dump_json(), prompt, receipt.model_dump_json()):
+        assert "private-diagnostic" not in material
+        assert "pytest tests/" not in material
+        assert "aggregated_output" not in material
 
 
 def test_invoker_maps_are_isolated_and_bound_at_construction(plugin, monkeypatch):

@@ -56,20 +56,25 @@ Lexical, hybrid and bounded reranking matched the overlap reference on both pair
 The [workload](extraction-workload.json) exercises 32 extraction cases and four
 batched recall cases. The runner (`extraction_trials.py`) uses the packaged
 prompts and production input projection. Extraction receives complete ordered
-answers with their IDs and current lessons. Captured checks stay local. Cases
-include late approvals, combined answers above 64 KiB, incidental
-implementation details, non-code decisions, review qualifications, and
-contradictory evidence.
+answers with their IDs and current lessons. Cases include late corrections,
+combined answers above 64 KiB, incidental implementation details, non-code
+decisions, review qualifications and contradictory accounts. Conditional
+approvals cover pending, partially fulfilled, confirmed and waived conditions.
+One case requires both the original approval and a later answer confirming
+that the proposed export limit fits the team's memory budget.
 
-`structural_pass` checks comparison, basis, supplied sections, answer citations,
-named checks, verification sources, and approval quotes. Abstention rejects even
-unsupported proposals. For matching responses the runner checks publication
-in an isolated project, including Markdown bytes, reports, and local search.
+`structural_pass` checks the comparison decision, disposition, supplied
+sections, answer citations and approval quotes. Abstention requires an empty
+lesson list. The rejected policy case also accepts one cited `unsupported`
+proposal. Both outcomes must leave memory unchanged. For matching responses
+the runner checks publication in an isolated project, including Markdown bytes,
+reports and local search.
 Recall compares exact ordered selections by task, including empty selections.
-The four recall cases use the file objects and shared and role-specific
-instructions from the December 21 two-file refactor. Each relevant lesson
-appears alone with distractors, both appear together, and one case has only
-distractors. The tasks contain no extra hints about which lessons apply.
+The four recall cases pair Markdown link handling with event reading and use
+the shared and role-specific instructions from the December 21 two-file
+refactor. Each relevant lesson appears alone with distractors, both appear
+together, and one case has only distractors. The tasks contain no extra hints
+about which lessons apply.
 
 Committed trial results for the current 36-case workload are not yet checked
 in. The tracked [extraction-trial-results.json](extraction-trial-results.json)

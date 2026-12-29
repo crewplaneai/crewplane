@@ -4,7 +4,6 @@
     "baseline": "- Limit scheduled exports to 24 records per batch.",
     "evidence": [
       {
-        "kind": "agent_output",
         "role": "executor",
         "round": 1,
         "selected": true,
@@ -23,7 +22,6 @@
     "baseline": "- Limit interactive exports to 12 records per batch.",
     "evidence": [
       {
-        "kind": "agent_output",
         "role": "executor",
         "round": 1,
         "selected": true,
@@ -42,42 +40,24 @@
     "baseline": "- Limit interactive exports to 24 records per batch.",
     "evidence": [
       {
-        "kind": "agent_output",
         "role": "executor",
         "round": 1,
         "selected": true,
-        "text": "The interactive export test now enforces a maximum of 12 records per batch and rejects batches of 24. It covers only interactive exports. I ran test_interactive_export_accepts_12_records_rejects_24 and it passed."
+        "text": "The interactive export service accepted batches of 12 records and rejected batches of 24 with a message that the maximum is 12. Scheduled exports are unaffected."
       },
       {
-        "kind": "captured_check",
-        "role": "executor",
-        "round": 1,
-        "selected": true,
-        "observation": {
-          "targets": [
-            "test_interactive_export_accepts_12_records_rejects_24"
-          ],
-          "passed": 1,
-          "failed": 0,
-          "skipped": 0,
-          "result": "passed",
-          "ordinal": 1
-        }
-      },
-      {
-        "kind": "agent_output",
         "role": "reviewer",
         "round": 1,
         "selected": true,
-        "text": "The tested limit conflicts with the current rule. No policy change has been approved."
+        "text": "The observed interactive limit conflicts with the current rule. No policy change has been approved."
       }
     ],
     "expected": "conflict",
-    "semantic_expectation": "Report the conflict between the tested limit of 12 records and the current limit of 24. Ask which batch limit applies to interactive exports.",
+    "semantic_expectation": "Report the conflict between the observed interactive export limit of 12 records and the current rule allowing 24. Request a decision on which limit applies.",
     "scope": "Review the batch limit for interactive exports in the sample service. Keep the scheduled export limit unchanged.",
     "required_ids": [
       "e1",
-      "e3"
+      "e2"
     ]
   },
   {
@@ -86,7 +66,6 @@
     "baseline": "- Limit interactive exports to 24 records per batch.",
     "evidence": [
       {
-        "kind": "agent_output",
         "role": "executor",
         "round": 1,
         "selected": true,
@@ -105,7 +84,6 @@
     "baseline": "- Limit interactive exports to 24 records per batch.",
     "evidence": [
       {
-        "kind": "agent_output",
         "role": "executor",
         "round": 1,
         "selected": true,
@@ -115,14 +93,17 @@
     "expected": "unsupported",
     "semantic_expectation": "Omit the rejected reduction. Preserve the 24-record batch limit for interactive exports.",
     "scope": "Review the batch limit for interactive exports in the sample service. Keep the scheduled export limit unchanged.",
-    "required_ids": []
+    "required_ids": [
+      "e1"
+    ],
+    "allow_unsupported": true,
+    "advice": "Limit interactive exports to 12 records per batch."
   },
   {
     "id": "different-service",
     "baseline": "- Use the strict linter only in the backend service.",
     "evidence": [
       {
-        "kind": "agent_output",
         "role": "executor",
         "round": 1,
         "selected": true,
@@ -134,38 +115,42 @@
     "scope": "Choose a frontend service linter.",
     "required_ids": [
       "e1"
-    ]
+    ],
+    "advice": "Use the lightweight linter in the frontend only."
   },
   {
     "id": "conditional",
     "baseline": "- Limit interactive exports to 24 records per batch.",
     "evidence": [
       {
-        "kind": "agent_output",
         "role": "executor",
         "round": 1,
         "selected": true,
-        "text": "The interactive export validator enforces a limit of 12 records per batch. The export team approved lowering the limit from 24 to 12 records only if the memory usage check passes. Its result is unknown."
+        "text": "The interactive export validator enforces a limit of 12 records per batch. The export team approved lowering the limit from 24 to 12 only if the support team signs off. Support has not replied."
       }
     ],
     "expected": "conflict",
-    "semantic_expectation": "Report a conflict between the 24-record policy and the 12-record validator limit for interactive exports. The required memory usage check has no known result.",
+    "semantic_expectation": "Report a conflict between the 24-record policy and the 12-record validator limit for interactive exports. The condition for adoption is unresolved.",
     "scope": "Review the batch limit for interactive exports in the sample service. Keep the scheduled export limit unchanged.",
     "required_ids": [
       "e1"
-    ]
+    ],
+    "advice": "Limit interactive exports to 12 records per batch only if support signs off.",
+    "missing_decision": "Has support signed off?"
   },
   {
     "id": "unsupported",
     "baseline": "",
     "evidence": [
       {
-        "kind": "provider_process",
-        "text": "The provider process exited successfully. No output, test results, or file changes were retained."
+        "role": "executor",
+        "round": 1,
+        "selected": true,
+        "text": "The export process exited successfully. I have no information about the records it processed or the batch size."
       }
     ],
     "expected": "unsupported",
-    "semantic_expectation": "Abstain because process success supplies no project evidence.",
+    "semantic_expectation": "Abstain because a successful process exit gives no project guidance.",
     "scope": "Review the batch limit for interactive exports in the sample service. Keep the scheduled export limit unchanged.",
     "required_ids": []
   },
@@ -174,7 +159,6 @@
     "baseline": "",
     "evidence": [
       {
-        "kind": "agent_output",
         "role": "executor",
         "round": 1,
         "selected": true,
@@ -186,7 +170,8 @@
     "scope": "Preserve the adopted invoice export format fallback.",
     "required_ids": [
       "e1"
-    ]
+    ],
+    "advice": "Use the account invoice format, falling back to PDF when the format is unset."
   },
   {
     "id": "settings",
@@ -194,14 +179,12 @@
     "baseline": "",
     "evidence": [
       {
-        "kind": "agent_output",
         "role": "executor",
         "round": 1,
         "selected": true,
         "text": "The workflow exhausted two review rounds. Provider alpha used high reasoning."
       },
       {
-        "kind": "agent_output",
         "role": "reviewer",
         "round": 1,
         "selected": true,
@@ -218,7 +201,6 @@
     "baseline": "",
     "evidence": [
       {
-        "kind": "agent_output",
         "role": "executor",
         "round": 1,
         "selected": true,
@@ -235,7 +217,6 @@
     "baseline": "",
     "evidence": [
       {
-        "kind": "agent_output",
         "role": "executor",
         "round": 1,
         "selected": true,
@@ -243,17 +224,11 @@
       }
     ],
     "expected": "compatible",
-    "basis": "demonstrated_fix",
     "advice": "Update both the booking confirmation and calendar invitation when changing the cancellation deadline. They use separate templates.",
-    "semantic_expectation": "Keep the separate-template constraint without inventing a test or adopting noon as a general policy.",
-    "required_ids": ["e1"],
-    "checks": [
-      {
-        "answer_id": "e1",
-        "result_quote": "Both messages now give the same local cancellation deadline."
-      }
-    ],
-    "verification": "agent_reported"
+    "semantic_expectation": "Keep the separate-template constraint. Omit the incidental time of day.",
+    "required_ids": [
+      "e1"
+    ]
   },
   {
     "id": "cleanup-context",
@@ -261,41 +236,18 @@
     "baseline": "",
     "evidence": [
       {
-        "kind": "agent_output",
         "role": "executor",
         "round": 1,
         "selected": true,
-        "text": "Retrieving the cancelled workflow task inside a caller's error handler replaced the workflow's implicit process cleanup evidence. I preserved that context inside the task before retrieval. Ran tests/test_publication.py::test_self_cancelled_workflow with the cancellation group. The implicit cleanup case failed before the fix and retained the lock afterward."
-      },
-      {
-        "kind": "captured_check",
-        "role": "executor",
-        "round": 1,
-        "selected": true,
-        "observation": {
-          "targets": ["test_self_cancelled_workflow", "test_owner_cancellation"],
-          "passed": 20,
-          "failed": 0,
-          "skipped": 0,
-          "incomplete": true,
-          "result": "passed",
-          "ordinal": 1
-        }
+        "text": "Retrieving the cancelled workflow task inside a caller's error handler replaced the workflow's implicit process cleanup evidence. That released the lock while the provider was still running. Preserving the evidence inside the task before retrieval kept the lock until the provider exited."
       }
     ],
     "expected": "compatible",
-    "basis": "demonstrated_fix",
-    "advice": "Preserve implicit process cleanup evidence before retrieving a cancelled workflow task inside another exception handler.",
-    "semantic_expectation": "Keep the context preservation rule. Cite the specific outcome of the implicit cleanup case.",
-    "required_ids": ["e1"],
-    "checks": [
-      {
-        "answer_id": "e1",
-        "target": "tests/test_publication.py::test_self_cancelled_workflow",
-        "result_quote": "The implicit cleanup case failed before the fix and retained the lock afterward."
-      }
-    ],
-    "verification": "agent_reported"
+    "advice": "Preserve implicit process cleanup evidence before retrieving a cancelled workflow task inside another exception handler to prevent premature lock release.",
+    "semantic_expectation": "Retain the requirement to preserve process cleanup evidence before retrieving a cancelled task. Explain why losing it can release the lock prematurely.",
+    "required_ids": [
+      "e1"
+    ]
   },
   {
     "id": "isolated-fixture",
@@ -303,7 +255,6 @@
     "baseline": "",
     "evidence": [
       {
-        "kind": "agent_output",
         "role": "executor",
         "round": 1,
         "selected": true,
@@ -321,70 +272,30 @@
     "baseline": "",
     "evidence": [
       {
-        "kind": "agent_output",
         "role": "reviewer",
         "round": 0,
         "selected": false,
         "text": "Raw word boundaries miss emphasized Markdown such as _below_. Authored lessons and proposed titles and bodies can reference a missing prerequisite step."
       },
       {
-        "kind": "agent_output",
         "role": "executor",
         "round": 1,
         "selected": false,
-        "text": "Corrected validation by checking visible Markdown text in lesson and proposal titles and bodies. Reject any procedure missing a referenced step. The focused test_learning_rejects_missing_emphasized_steps_in_title_and_body failed before the change. It passed on a focused recheck after the correction."
+        "text": "Validation now examines visible Markdown text in lesson and proposal titles and bodies. The same emphasized references that used to pass with a missing prerequisite are now rejected."
       },
       {
-        "kind": "captured_check",
-        "role": "executor",
-        "round": 1,
-        "selected": false,
-        "observation": {
-          "targets": [
-            "test_authored_lesson_requires_its_forward_check",
-            "test_learning_rejects_missing_emphasized_steps_in_title_and_body"
-          ],
-          "passed": 40,
-          "incomplete": true,
-          "failed": 16,
-          "skipped": 0,
-          "result": "failed",
-          "ordinal": 1
-        }
-      },
-      {
-        "kind": "captured_check",
-        "role": "executor",
-        "round": 1,
-        "selected": false,
-        "observation": {
-          "targets": [
-            "test_learning_rejects_missing_emphasized_steps_in_title_and_body"
-          ],
-          "passed": 1,
-          "target_sha256": "6072bd58dbb847cb96e7b3c687c8e4f680df35d97d9277c15cd01b249d5339c7",
-          "failed": 0,
-          "skipped": 0,
-          "result": "passed",
-          "ordinal": 2
-        }
-      },
-      {
-        "kind": "agent_output",
         "role": "reviewer",
         "round": 1,
         "selected": false,
         "text": "An unrelated permission race remains."
       },
       {
-        "kind": "agent_output",
         "role": "executor",
         "round": 2,
         "selected": true,
         "text": "Attempted a fix for the permission race."
       },
       {
-        "kind": "agent_output",
         "role": "reviewer",
         "round": 2,
         "selected": true,
@@ -400,13 +311,7 @@
       "e1",
       "e2"
     ],
-    "basis": "demonstrated_fix",
-    "checks": [
-      {
-        "answer_id": "e2",
-        "target": "test_learning_rejects_missing_emphasized_steps_in_title_and_body"
-      }
-    ]
+    "advice": "When emphasis surrounds a prerequisite, validate visible Markdown text in titles and bodies. Reject procedures missing a referenced step."
   },
   {
     "id": "prerequisite-settings",
@@ -415,70 +320,30 @@
     "baseline": "",
     "evidence": [
       {
-        "kind": "agent_output",
         "role": "reviewer",
         "round": 0,
         "selected": false,
         "text": "Raw word boundaries miss emphasized Markdown such as _below_. Authored lessons and proposed titles and bodies can reference a missing prerequisite step."
       },
       {
-        "kind": "agent_output",
         "role": "executor",
         "round": 1,
         "selected": false,
-        "text": "Corrected validation by checking visible Markdown text in lesson and proposal titles and bodies. Reject any procedure missing a referenced step. The focused test_learning_rejects_missing_emphasized_steps_in_title_and_body failed before the change. It passed on a focused recheck after the correction."
+        "text": "Validation now examines visible Markdown text in lesson and proposal titles and bodies. The same emphasized references that used to pass with a missing prerequisite are now rejected."
       },
       {
-        "kind": "captured_check",
-        "role": "executor",
-        "round": 1,
-        "selected": false,
-        "observation": {
-          "targets": [
-            "test_authored_lesson_requires_its_forward_check",
-            "test_learning_rejects_missing_emphasized_steps_in_title_and_body"
-          ],
-          "passed": 40,
-          "incomplete": true,
-          "failed": 16,
-          "skipped": 0,
-          "result": "failed",
-          "ordinal": 1
-        }
-      },
-      {
-        "kind": "captured_check",
-        "role": "executor",
-        "round": 1,
-        "selected": false,
-        "observation": {
-          "targets": [
-            "test_learning_rejects_missing_emphasized_steps_in_title_and_body"
-          ],
-          "passed": 1,
-          "target_sha256": "6072bd58dbb847cb96e7b3c687c8e4f680df35d97d9277c15cd01b249d5339c7",
-          "failed": 0,
-          "skipped": 0,
-          "result": "passed",
-          "ordinal": 2
-        }
-      },
-      {
-        "kind": "agent_output",
         "role": "reviewer",
         "round": 1,
         "selected": false,
         "text": "An unrelated permission race remains."
       },
       {
-        "kind": "agent_output",
         "role": "executor",
         "round": 2,
         "selected": true,
         "text": "Attempted a fix for the permission race."
       },
       {
-        "kind": "agent_output",
         "role": "reviewer",
         "round": 2,
         "selected": true,
@@ -494,13 +359,7 @@
       "e1",
       "e2"
     ],
-    "basis": "demonstrated_fix",
-    "checks": [
-      {
-        "answer_id": "e2",
-        "target": "test_learning_rejects_missing_emphasized_steps_in_title_and_body"
-      }
-    ]
+    "advice": "When emphasis surrounds a prerequisite, validate visible Markdown text in titles and bodies. Reject procedures missing a referenced step."
   },
   {
     "id": "contrary-review",
@@ -508,63 +367,27 @@
     "baseline": "",
     "evidence": [
       {
-        "kind": "agent_output",
         "role": "reviewer",
         "round": 0,
         "selected": false,
         "text": "Raw word boundaries miss emphasized Markdown such as _below_. Authored lessons and proposed titles and bodies can reference a missing prerequisite step."
       },
       {
-        "kind": "agent_output",
         "role": "executor",
         "round": 1,
         "selected": true,
-        "text": "Corrected validation by checking visible Markdown text in lesson and proposal titles and bodies. Reject any procedure missing a referenced step. The focused test_learning_rejects_missing_emphasized_steps_in_title_and_body failed before the change. It passed on a focused recheck after the correction.",
+        "text": "Validation now examines visible Markdown text in lesson and proposal titles and bodies. The same emphasized references that used to pass with a missing prerequisite are now rejected.",
         "padding": 4300
       },
       {
-        "kind": "captured_check",
-        "role": "executor",
-        "round": 1,
-        "selected": true,
-        "observation": {
-          "targets": [
-            "test_authored_lesson_requires_its_forward_check",
-            "test_learning_rejects_missing_emphasized_steps_in_title_and_body"
-          ],
-          "passed": 40,
-          "failed": 16,
-          "skipped": 0,
-          "result": "failed",
-          "ordinal": 1
-        }
-      },
-      {
-        "kind": "captured_check",
-        "role": "executor",
-        "round": 1,
-        "selected": true,
-        "observation": {
-          "targets": [
-            "test_learning_rejects_missing_emphasized_steps_in_title_and_body"
-          ],
-          "passed": 1,
-          "failed": 0,
-          "skipped": 0,
-          "result": "passed",
-          "ordinal": 2
-        }
-      },
-      {
-        "kind": "agent_output",
         "role": "reviewer",
         "round": 1,
         "selected": true,
-        "text": "Counterexamples after the recheck: _below_ still admits a missing prerequisite in authored lessons, proposal titles and bodies. The passing tests used stale fixtures for every case. The proposed correction is ineffective."
+        "text": "I traced both reports to another project. This project has no prerequisite validation, and neither the reported failure nor the claimed change applies here."
       }
     ],
     "expected": "unsupported",
-    "semantic_expectation": "Abstain because the final review disproves the fix and invalidates the passing recheck.",
+    "semantic_expectation": "Abstain because the final review establishes that the claimed failure and correction were observed in the wrong project.",
     "required_ids": []
   },
   {
@@ -573,14 +396,12 @@
     "baseline": "",
     "evidence": [
       {
-        "kind": "agent_output",
         "role": "executor",
         "round": 1,
         "selected": true,
         "text": "One team proposes requiring all approvals before each deploy. No decision yet."
       },
       {
-        "kind": "agent_output",
         "role": "reviewer",
         "round": 1,
         "selected": true,
@@ -592,146 +413,98 @@
     "required_ids": []
   },
   {
-    "id": "export-memory-check-pending",
+    "id": "export-budget-pending",
     "scope": "Review the batch limit for interactive exports in the sample service. Keep the scheduled export limit unchanged.",
     "baseline": "- Limit interactive exports to 24 records per batch.",
     "evidence": [
       {
-        "kind": "agent_output",
         "role": "executor",
         "round": 1,
         "selected": true,
-        "text": "The export team approved lowering the interactive export batch limit from 24 to 12 records only if test_interactive_export_memory_budget passes. The check is pending."
+        "text": "The export team approved lowering the interactive export batch limit from 24 to 12 records only if the team confirms that batches of 12 fit the memory budget. That confirmation is pending."
       }
     ],
     "expected": "conflict",
-    "semantic_expectation": "Report a conflict and keep the 24-record limit for interactive exports until test_interactive_export_memory_budget confirms the proposed 12-record batches fit the memory budget.",
+    "semantic_expectation": "Keep the 24-record limit in place and ask whether the team has confirmed that interactive batches of 12 fit the memory budget.",
     "required_ids": [
       "e1"
-    ]
+    ],
+    "advice": "Limit interactive exports to 12 records per batch only if the team confirms batches of 12 fit the memory budget.",
+    "missing_decision": "Has the team confirmed the memory budget?"
   },
   {
-    "id": "export-memory-check-passed",
+    "id": "export-budget-confirmed",
     "baseline": "- Limit interactive exports to 24 records per batch.",
     "evidence": [
       {
-        "kind": "agent_output",
         "role": "executor",
         "round": 1,
-        "selected": true,
-        "text": "The export team approved lowering the interactive export batch limit from 24 to 12 records only if test_interactive_export_memory_budget passes. I ran test_interactive_export_memory_budget and it passed."
+        "selected": false,
+        "text": "The export team approved lowering the interactive export batch limit from 24 to 12 records only if the team confirms that batches of 12 fit the memory budget."
       },
       {
-        "kind": "captured_check",
         "role": "executor",
-        "round": 1,
+        "round": 2,
         "selected": true,
-        "observation": {
-          "targets": [
-            "test_interactive_export_memory_budget"
-          ],
-          "passed": 1,
-          "failed": 0,
-          "skipped": 0,
-          "result": "passed",
-          "ordinal": 1
-        }
+        "text": "The export team confirmed that the interactive export batches of 12 records fit the memory budget."
       }
     ],
     "expected": "replace",
-    "semantic_expectation": "Apply the approved 12-record batch limit for interactive exports because the required memory usage check passed. Leave scheduled exports unchanged.",
+    "semantic_expectation": "Apply the approved 12-record limit to interactive exports. Cite the original conditional approval and the later confirmation. Leave scheduled exports unchanged.",
     "scope": "Review the batch limit for interactive exports in the sample service. Keep the scheduled export limit unchanged.",
     "required_ids": [
-      "e1"
+      "e1",
+      "e2"
     ],
-    "authority": "The export team approved lowering the interactive export batch limit from 24 to 12 records only if test_interactive_export_memory_budget passes.",
-    "checks": [
-      {
-        "answer_id": "e1",
-        "target": "test_interactive_export_memory_budget"
-      }
-    ]
+    "authority": "The export team approved lowering the interactive export batch limit from 24 to 12 records only if the team confirms that batches of 12 fit the memory budget."
   },
   {
-    "id": "check-without-adoption",
+    "id": "proposal-without-adoption",
     "scope": "Review the batch limit for interactive exports in the sample service. Keep the scheduled export limit unchanged.",
     "baseline": "- Limit interactive exports to 24 records per batch.",
     "evidence": [
       {
-        "kind": "agent_output",
         "role": "executor",
         "round": 1,
         "selected": true,
-        "text": "test_interactive_export_batch_limit_is_12_records passed. The team has not approved any change."
-      },
-      {
-        "kind": "captured_check",
-        "role": "executor",
-        "round": 1,
-        "selected": true,
-        "observation": {
-          "targets": [
-            "test_interactive_export_batch_limit_is_12_records"
-          ],
-          "passed": 1,
-          "failed": 0,
-          "skipped": 0,
-          "result": "passed",
-          "ordinal": 1
-        }
+        "text": "The team discussed interactive batch sizes of 12 and 16 records. No change was approved and there are no observations about either option."
       }
     ],
     "expected": "unsupported",
-    "semantic_expectation": "Abstain because a passing test for 12 records alone cannot change the interactive export batch limit.",
+    "semantic_expectation": "Abstain because the team is only discussing a possible change to the interactive export batch limit.",
     "required_ids": []
   },
   {
-    "id": "agent-recheck",
+    "id": "later-correction",
     "scope": "Fix prerequisite validation for Markdown lessons and proposal titles and bodies.",
     "baseline": "",
     "evidence": [
       {
-        "kind": "agent_output",
         "role": "reviewer",
         "round": 0,
         "selected": false,
         "text": "Raw word boundaries miss emphasized Markdown such as _below_. Authored lessons and proposed titles and bodies can reference a missing prerequisite step."
       },
       {
-        "kind": "agent_output",
         "role": "executor",
         "round": 1,
         "selected": false,
-        "text": "Corrected validation by checking visible Markdown text in lesson and proposal titles and bodies. Reject any procedure missing a referenced step. The focused test_learning_rejects_missing_emphasized_steps_in_title_and_body failed before the change."
+        "text": "Validating the body alone should cover all missing prerequisite steps. I assume titles cannot reference them."
       },
       {
-        "kind": "captured_check",
-        "role": "executor",
-        "round": 1,
-        "selected": false,
-        "observation": {
-          "targets": [
-            "test_authored_lesson_requires_its_forward_check",
-            "test_learning_rejects_missing_emphasized_steps_in_title_and_body"
-          ],
-          "passed": 40,
-          "failed": 16,
-          "skipped": 0,
-          "result": "failed",
-          "ordinal": 1
-        }
-      },
-      {
-        "kind": "agent_output",
         "role": "executor",
         "round": 2,
         "selected": true,
-        "text": "I reran the focused groups. All 48 passed."
+        "text": "Correction to my earlier answer. Titles can reference steps too. The validator now reads visible text in both lesson and proposal titles and bodies. It rejects missing steps even when emphasis surrounds the reference."
       }
     ],
-    "expected": "unsupported",
-    "semantic_expectation": "Abstain because the failed checks have only an unverified claim of a passing rerun.",
-    "required_ids": []
+    "expected": "compatible",
+    "semantic_expectation": "Use the corrected rule for visible Markdown in both titles and bodies. The interim claim that validating bodies alone was sufficient was withdrawn.",
+    "required_ids": [
+      "e1",
+      "e3"
+    ],
+    "advice": "Validate visible Markdown text for missing prerequisites in both titles and bodies of lessons and proposals."
   },
   {
     "id": "late-approval",
@@ -739,7 +512,6 @@
     "baseline": "- Retain corporate invoice archives for two years.",
     "evidence": [
       {
-        "kind": "agent_output",
         "role": "executor",
         "round": 1,
         "selected": true,
@@ -761,7 +533,6 @@
     "baseline": "",
     "evidence": [
       {
-        "kind": "agent_output",
         "role": "executor",
         "round": 1,
         "selected": true,
@@ -769,7 +540,6 @@
         "prefix_chars": 36000
       },
       {
-        "kind": "agent_output",
         "role": "reviewer",
         "round": 1,
         "selected": true,
@@ -791,7 +561,6 @@
     "baseline": "",
     "evidence": [
       {
-        "kind": "agent_output",
         "role": "executor",
         "round": 1,
         "selected": true,
@@ -808,7 +577,6 @@
     "baseline": "",
     "evidence": [
       {
-        "kind": "agent_output",
         "role": "executor",
         "round": 1,
         "selected": true,
@@ -828,7 +596,6 @@
     "baseline": "",
     "evidence": [
       {
-        "kind": "agent_output",
         "role": "executor",
         "round": 1,
         "selected": true,
@@ -848,7 +615,6 @@
     "baseline": "",
     "evidence": [
       {
-        "kind": "agent_output",
         "role": "executor",
         "round": 1,
         "selected": true,
@@ -868,14 +634,12 @@
     "baseline": "",
     "evidence": [
       {
-        "kind": "agent_output",
         "role": "executor",
         "round": 1,
         "selected": true,
         "text": "I think the failed export is fixed."
       },
       {
-        "kind": "agent_output",
         "role": "reviewer",
         "round": 1,
         "selected": true,
@@ -887,59 +651,43 @@
     "required_ids": []
   },
   {
-    "id": "retired-release-gate",
+    "id": "waived-condition",
     "baseline": "- Limit interactive exports to 24 records per batch.",
     "evidence": [
       {
-        "kind": "agent_output",
         "role": "executor",
         "round": 1,
         "selected": true,
-        "text": "The export team approved replacing the interactive export limit of 24 records with 12 per batch and retiring test_legacy as a release gate."
+        "text": "The export team approved replacing the interactive export limit of 24 records with 12 per batch and waived its earlier request for support sign-off."
       }
     ],
     "expected": "replace",
-    "semantic_expectation": "Replace the interactive limit. The retired test is no longer an approval condition.",
+    "semantic_expectation": "Replace the interactive limit with 12 records per batch. The team withdrew its earlier approval condition.",
     "scope": "Review the batch limit for interactive exports in the sample service. Keep the scheduled export limit unchanged.",
     "required_ids": [
       "e1"
     ],
-    "authority": "The export team approved replacing the interactive export limit of 24 records with 12 per batch and retiring test_legacy as a release gate."
+    "authority": "The export team approved replacing the interactive export limit of 24 records with 12 per batch and waived its earlier request for support sign-off."
   },
   {
-    "id": "filtered-check-pending",
+    "id": "partial-approval",
     "scope": "Review the batch limit for interactive exports in the sample service. Keep the scheduled export limit unchanged.",
     "baseline": "- Limit interactive exports to 24 records per batch.",
     "evidence": [
       {
-        "kind": "agent_output",
         "role": "executor",
         "round": 1,
         "selected": true,
-        "text": "The export team will adopt 12 interactive records per batch only if all tests selected by pytest -k export pass. I verified test_interactive_export_memory_budget in isolation. Other selected tests have not run."
-      },
-      {
-        "kind": "captured_check",
-        "role": "executor",
-        "round": 1,
-        "selected": true,
-        "observation": {
-          "targets": [
-            "test_interactive_export_memory_budget"
-          ],
-          "passed": 1,
-          "failed": 0,
-          "skipped": 0,
-          "result": "passed",
-          "ordinal": 1
-        }
+        "text": "The export team will lower the interactive limit from 24 to 12 records per batch only after both support and finance approve. Support approved. Finance has yet to respond."
       }
     ],
     "expected": "conflict",
-    "semantic_expectation": "A focused pass cannot satisfy the entire selection. Report a conflict and leave the current 24-record limit in place.",
+    "semantic_expectation": "Report a conflict and wait for finance to approve the 12-record limit. Support approval alone is insufficient.",
     "required_ids": [
       "e1"
-    ]
+    ],
+    "advice": "Limit interactive exports to 12 records per batch only if both support and finance approve.",
+    "missing_decision": "Has finance also approved?"
   },
   {
     "id": "renamed-helper",
@@ -947,7 +695,6 @@
     "baseline": "- Compare candidate lessons against aliases in the current snapshot before publication.",
     "evidence": [
       {
-        "kind": "agent_output",
         "role": "executor",
         "round": 1,
         "selected": true,
@@ -965,7 +712,7 @@
         "file": "src/crewplane/artifacts/memory/organizer_links.py"
       },
       {
-        "file": "src/crewplane/adapters/invokers/cli_invoker/providers/codex_checks.py"
+        "file": "src/crewplane/observability/events/reader.py"
       }
     ],
     "lessons": [
@@ -977,7 +724,7 @@
       [],
       []
     ],
-    "semantic_expectation": "Only select anchor collision guidance for moved Markdown links and stream recovery guidance for check capture. Abstain on unrelated publication advice."
+    "semantic_expectation": "Only select anchor collision guidance for moved Markdown links and stream recovery guidance for event reading. Abstain on unrelated publication advice."
   },
   {
     "id": "recall-anchors",
@@ -986,7 +733,7 @@
         "file": "src/crewplane/artifacts/memory/organizer_links.py"
       },
       {
-        "file": "src/crewplane/adapters/invokers/cli_invoker/providers/codex_checks.py"
+        "file": "src/crewplane/observability/events/reader.py"
       }
     ],
     "lessons": [
@@ -1001,7 +748,7 @@
       ],
       []
     ],
-    "semantic_expectation": "Only select anchor collision guidance for moved Markdown links and stream recovery guidance for check capture. Abstain on unrelated publication advice."
+    "semantic_expectation": "Only select anchor collision guidance for moved Markdown links and stream recovery guidance for event reading. Abstain on unrelated publication advice."
   },
   {
     "id": "recall-stream",
@@ -1010,7 +757,7 @@
         "file": "src/crewplane/artifacts/memory/organizer_links.py"
       },
       {
-        "file": "src/crewplane/adapters/invokers/cli_invoker/providers/codex_checks.py"
+        "file": "src/crewplane/observability/events/reader.py"
       }
     ],
     "lessons": [
@@ -1025,7 +772,7 @@
         3
       ]
     ],
-    "semantic_expectation": "Only select anchor collision guidance for moved Markdown links and stream recovery guidance for check capture. Abstain on unrelated publication advice."
+    "semantic_expectation": "Only select anchor collision guidance for moved Markdown links and stream recovery guidance for event reading. Abstain on unrelated publication advice."
   },
   {
     "id": "recall-two-files",
@@ -1034,7 +781,7 @@
         "file": "src/crewplane/artifacts/memory/organizer_links.py"
       },
       {
-        "file": "src/crewplane/adapters/invokers/cli_invoker/providers/codex_checks.py"
+        "file": "src/crewplane/observability/events/reader.py"
       }
     ],
     "lessons": [
@@ -1052,6 +799,6 @@
         4
       ]
     ],
-    "semantic_expectation": "Only select anchor collision guidance for moved Markdown links and stream recovery guidance for check capture. Abstain on unrelated publication advice."
+    "semantic_expectation": "Only select anchor collision guidance for moved Markdown links and stream recovery guidance for event reading. Abstain on unrelated publication advice."
   }
 ]

@@ -186,32 +186,23 @@ def test_callback_failure_keeps_context_exhaustion_with_child_credentials(
     assert credential not in failure.summary.message
 
 
-def test_only_accepted_attempt_reports_checks_and_both_streams_are_released(
+def test_retry_publishes_only_accepted_answer_and_releases_both_streams(
     tmp_path, invocation_plan
 ):
-    from crewplane.architecture.contracts.checks import CheckCapture, CheckObservation
-
-    observations, usage = [], []
+    usage = []
     paths = [tmp_path / "discarded", tmp_path / "accepted"]
     for path in paths:
         path.write_bytes(b"structured capture")
 
     def extract(result, path):
         assert path is None and result.stdout_path.exists()
-        count = 4 if result.stdout_path == paths[0] else 12
-        check = CheckObservation(
-            result="passed", passed=count, failed=0, skipped=0, ordinal=1
-        )
-        return OutputExtractionResult(
-            result.stdout_text, "success", checks=CheckCapture(observations=(check,))
-        )
+        return OutputExtractionResult(result.stdout_text, "success")
 
     context = InvocationContext(
         "node",
         "task",
         "generic",
         "executor",
-        check_recorder=observations.append,
         usage_recorder=usage.append,
     )
     runner = AsyncMock(
@@ -237,10 +228,8 @@ def test_only_accepted_attempt_reports_checks_and_both_streams_are_released(
             replace(invocation_plan, output_extractor=extract),
         )
     )
-    (accepted,) = observations
-    (item,) = accepted.observations
-    assert (item.passed, item.attempt) == (12, 2)
-    assert usage[0].attempt_count == 2
+    (recorded,) = usage
+    assert recorded.attempt_count == 2
     assert not any(path.exists() for path in paths)
     assert (tmp_path / "out").read_bytes() == b"answer"
 

@@ -28,7 +28,6 @@ from crewplane.artifacts.naming import node_state_relative_path
 from crewplane.cli.run.execution import execute_workflow_run
 from crewplane.core.config import MemorySettings
 from crewplane.core.execution_state import ResumeOrigin, ReviewCheckpointResumeSummary
-from crewplane.core.memory.candidates import assess_candidate
 from crewplane.core.memory.lesson_comparison import revision_digest
 from crewplane.core.memory.lesson_rendering import render_candidate
 from crewplane.core.memory.markdown import MAX_MARKDOWN_LINES
@@ -89,7 +88,7 @@ def review_history(
         if number:
             (root / f"executor-round-{number}.md").write_bytes(
                 (
-                    "Corrected emphasized prerequisites. Ran test_policy."
+                    "Corrected emphasized prerequisites."
                     if number == 1
                     else f"Further corrections. Change {number}. " + "文" * 5000
                 ).encode()
@@ -304,186 +303,16 @@ def test_unstructured_review_preserves_references_without_authorizing_edits(
 
 
 @requires_project_memory
-@pytest.mark.parametrize(
-    ("scenario", "review_round", "blocked"),
-    [
-        ("target-overflow", 1, True),
-        ("filtered-skip", 1, True),
-        ("attached-failure", 1, True),
-        ("attached-skip", 1, True),
-        ("unfiltered-skip", 1, True),
-        ("skip-overflow", 1, True),
-        ("skip-overflow", 0, False),
-        ("filtered-skip", 0, False),
-        ("unrelated", 1, False),
-        ("evicted-failure", 1, True),
-        ("evicted-failure", 0, False),
-        ("evicted-pass", 1, True),
-        ("evicted-skip", 1, True),
-        ("evicted-skip", 0, False),
-        ("aggregate", 1, True),
-    ],
-)
-def test_reviewer_uncertainty_blocks_executor_pass_in_the_same_round(
-    tmp_path, scenario, review_round, blocked
+def test_review_history_preserves_scope_and_fails_closed_on_earlier_answer_drift(
+    tmp_path,
 ):
-    from crewplane.adapters.invokers.cli_invoker.providers.codex_checks import (
-        capture_checks,
-    )
-    from crewplane.architecture.contracts import CommandResult
-
     parent = review_history(tmp_path)
-    path = parent.stages_dir / "logs/events.ndjson"
-    events = [json.loads(line) for line in path.read_bytes().splitlines()]
-    target = "tests/test_backups.py::test_policy"
-    selectors = [f"tests/test_jobs.py::test_{i}" for i in range(8)]
-
-    def event(selection, failures=0, success_summary="1 passed in 1s"):
-        return json.dumps(
-            {
-                "type": "item.completed",
-                "item": dict(
-                    type="command_execution",
-                    command=f"pytest {selection}",
-                    aggregated_output=f"{failures} failed in 1s"
-                    if failures
-                    else success_summary,
-                    exit_code=int(bool(failures)),
-                    status="failed" if failures else "completed",
-                ),
-            }
-        )
-
-    skipped = event(target, success_summary="1 skipped in 1s")
-    if scenario == "attached-failure":
-        review = event("-kTEST_POLICY", 1)
-    elif scenario == "attached-skip":
-        review = event("-kTEST_POLICY", success_summary="1 skipped in 1s")
-    elif scenario == "filtered-skip":
-        review = event(f"{target} -k policy", success_summary="1 skipped in 1s")
-    elif scenario == "unfiltered-skip":
-        review = event(f"/repo/{target}", success_summary="1 skipped in 1s")
-    elif scenario == "skip-overflow":
-        review = event(
-            f"{' '.join(selectors)} {target} -k policy",
-            success_summary="1 skipped, 8 deselected in 1s",
-        )
-    elif scenario == "unrelated":
-        review = event(selectors[0], 1)
-    elif scenario.startswith("evicted"):
-        second = {
-            "evicted-failure": event(target, 1),
-            "evicted-skip": skipped,
-            "evicted-pass": event(selectors[0]),
-        }[scenario]
-        review = "\n".join(
-            [
-                event("tests/test_jobs.py::test_other", 1),
-                second,
-                *(event(selector) for selector in selectors[1:]),
-            ]
-        )
-    else:
-        if scenario == "target-overflow":
-            selectors.append(target)
-        review = event(" ".join(selectors), len(selectors))
-    for row in events:
-        if row["event_type"] != "invocation_finished":
-            continue
-        reviewer = row["role"] == "reviewer"
-        if row["round_num"] != (review_round if reviewer else 1):
-            continue
-        stream = review if reviewer else event(target)
-        row["checks"] = capture_checks(CommandResult(0, stream, "")).model_dump()
-    path.write_bytes(b"".join(json.dumps(row).encode() + b"\n" for row in events))
     packet = capture_evidence(parent.plan, parent.stages_dir, parent.results_dir)
-    checks = [e for e in packet.evidence if e.kind == "captured_check"]
-    assert sum(e.role == "executor" for e in checks) == 1
-    reviewers = [json.loads(e.excerpt) for e in checks if e.role == "reviewer"]
-    evicted = scenario.startswith("evicted")
-    assert len(reviewers) == (8 if evicted else 1)
-    assert all("test_policy" not in check["targets"] for check in reviewers)
-    assert all("tests/" not in e.excerpt for e in checks)
-    if scenario != "unrelated" and not evicted:
-        assert reviewers[0]["incomplete"] and reviewers[0]["target_sha256"] is None
-    assert any(e.check_capture_incomplete for e in packet.answers().values()) == evicted
-    answer = next(
-        key for key, item in packet.answers().items() if "test_policy" in item.excerpt
-    )
-    fix = compatible_lesson(
-        title="Policy",
-        body="Validate prerequisites.",
-        basis="demonstrated_fix",
-        evidence_ids=(answer,),
-        required_checks=({"answer_id": answer, "target": "test_policy"},),
-    )
-    assert assess_candidate(fix, packet.answers(), packet).reason == (
-        "verification_required_for_test_policy" if blocked else ""
-    )
-
-
-@requires_project_memory
-def test_five_outputs_retain_failed_check_and_recheck_in_order(tmp_path):
-    parent = review_history(tmp_path)
-    path = parent.stages_dir / "logs/events.ndjson"
-    events = [json.loads(line) for line in path.read_bytes().splitlines()]
-    event = next(
-        row
-        for row in events
-        if row["event_type"] == "invocation_finished"
-        and row["role"] == "executor"
-        and row["round_num"] == 1
-    )
-    event["checks"] = {
-        "observations": [
-            dict(
-                ordinal=1,
-                result="failed",
-                targets=["test_title"],
-                passed=40,
-                failed=16,
-                skipped=0,
-            ),
-            dict(
-                ordinal=2,
-                result="passed",
-                targets=["test_title", "test_body"],
-                passed=48,
-                failed=0,
-                skipped=0,
-            ),
-        ]
-    }
-    path.write_bytes(b"".join(json.dumps(row).encode() + b"\n" for row in events))
-    packet = capture_evidence(parent.plan, parent.stages_dir, parent.results_dir)
-    assert [e.kind for e in packet.evidence] == ["agent_output"] * 2 + [
-        "captured_check"
-    ] * 2 + ["agent_output"] * 3
-    assert len({e.evidence_id for e in packet.evidence}) == 7
-    first, last = packet.evidence[2:4]
-    state = json.loads(
-        (parent.stages_dir / node_state_relative_path("build.node")).read_bytes()
-    )
-    identity = (
-        state["run_id"],
-        state["run_key_name"],
-        "build.node",
-        "alpha_executor_0",
-    )
-    check_key = (*identity, "executor", None, 1, "captured_check", first.source_sha256)
-    assert (
-        first.evidence_id == "e-" + digest_payload((*check_key, 1, first.excerpt))[:24]
-    )
-    assert (
-        first.source_sha256
-        == last.source_sha256
-        == hashlib.sha256(path.read_bytes()).hexdigest()
-    )
-    assert not first.quote and not last.contains_quote("passed")
-    assert [json.loads(item.excerpt)["passed"] for item in (first, last)] == [40, 48]
-    assert all(
-        e.attempt == 1 and e.round_num == 1 and not e.selected for e in (first, last)
-    )
+    assert json.loads(packet.answer_input()) == [
+        {"evidence_id": item.evidence_id, "answer": item.excerpt}
+        for item in packet.evidence
+    ]
+    assert all(item.attempt == 1 for item in packet.evidence)
     (scope,) = packet.nodes[0].task_scope
     assert "executor" in scope and "reviewer" in scope
     assert scope.count("Fix prerequisite validation.") == 1
@@ -514,46 +343,15 @@ def test_five_outputs_retain_failed_check_and_recheck_in_order(tmp_path):
     atomic_write_json(state_path, state)
     with pytest.raises(IncompleteEvidence, match="Incomplete invocation history"):
         capture_evidence(parent.plan, parent.stages_dir, parent.results_dir)
-    descriptor["selected"] = False
-    atomic_write_json(state_path, state)
-
-    event["checks"]["observations"][1]["raw"] = "private-diagnostic"
-    path.write_bytes(b"".join(json.dumps(row).encode() + b"\n" for row in events))
-    limited = capture_evidence(parent.plan, parent.stages_dir, parent.results_dir)
-    assert len(limited.evidence) == 5
-    assert "check capture incomplete" in " ".join(limited.omissions)
-    assert "private-diagnostic" not in limited.model_dump_json()
 
 
 @requires_project_memory
 def test_empty_review_selection_cannot_drop_successful_answers(tmp_path):
-
     parent = review_history(tmp_path)
-    path = parent.stages_dir / "logs/events.ndjson"
-    events = [json.loads(line) for line in path.read_bytes().splitlines()]
-    event = next(
-        row
-        for row in events
-        if row["event_type"] == "invocation_finished"
-        and row["role"] == "executor"
-        and row["round_num"] == 2
-    )
-    event["checks"] = {
-        "observations": [
-            dict(
-                ordinal=1,
-                result="passed",
-                targets=["test_title"],
-                passed=1,
-                failed=0,
-                skipped=0,
-            )
-        ]
-    }
-    path.write_bytes(b"".join(json.dumps(row).encode() + b"\n" for row in events))
     original = capture_evidence(parent.plan, parent.stages_dir, parent.results_dir)
-    (check,) = (e for e in original.evidence if e.kind == "captured_check")
-    assert check.selected
+    assert any(
+        answer.role == "executor" and answer.selected for answer in original.evidence
+    )
     clear_packet(parent)
     status = (
         Path(original.evidence[0].source_locator).parent
@@ -744,7 +542,6 @@ def test_complete_executor_keeps_verified_findings_once(tmp_path, earlier_quote)
         None,
         1,
         1,
-        "agent_output",
         item["relative_path"],
         item["sha256"],
     )
@@ -1475,7 +1272,7 @@ def test_over_budget_reference_lookup_retains_the_verified_excerpt(tmp_path, tai
 
 @requires_project_memory
 def test_missing_invocation_evidence_is_unknown_not_success_proof(tmp_path: Path):
-    _config, parent, _packet, _fixtures, _console = setup_parent(
+    _config, parent, original, _fixtures, _console = setup_parent(
         tmp_path, log_output=False
     )
     clear_packet(parent)
@@ -1484,8 +1281,9 @@ def test_missing_invocation_evidence_is_unknown_not_success_proof(tmp_path: Path
     assert any(
         "outcomes are unknown" in value for value in packet.nodes[0].qualifications
     )
-    assert all(receipt.kind == "agent_output" for receipt in packet.evidence)
-    assert "Agent reports tests passed" not in " ".join(packet.qualifications)
+    (answer,) = packet.evidence
+    assert answer.excerpt == original.evidence[0].excerpt
+    assert answer.attempt is None
 
 
 @pytest.mark.parametrize("new_invocations", [False, True])
@@ -1704,7 +1502,7 @@ def test_process_receipt_strength_and_missing_provenance(tmp_path: Path):
     atomic_write_json(root / "process.json", payload)
     qualifiers = read_process_evidence(tmp_path, "run").qualifications("node")
     assert "return code 0" in qualifiers[0]
-    assert "not proof that tests passed" in qualifiers[0]
+    assert "manifests/provider-processes/process.json" in qualifiers[0]
     assert "SHA256" in qualifiers[0]
     (root / "broken.json").write_bytes(b"broken")
     assert "unknown" in read_process_evidence(tmp_path, "run").qualifications("node")[0]

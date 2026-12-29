@@ -56,8 +56,6 @@ def _advice_references(
     definitions: dict[str, tuple[str, str]] = {}
     ambiguous: set[str] = set()
     for item in evidence:
-        if item.kind != "agent_output":
-            continue
         env: dict[str, object] = {}
         parse_markdown(item.excerpt, env)
         relative_target = (

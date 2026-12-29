@@ -137,7 +137,7 @@ class _CollectedNodeEvidence:
     def seal(
         self, plan: PreflightExecutionPlan, outcome: _CompletedOutcome
     ) -> EvidencePacket:
-        if not any(item.kind == "agent_output" for item in self.evidence):
+        if not self.evidence:
             raise NoEligibleEvidence(
                 "No new usable retained evidence from memory-enabled nodes. "
                 + " ".join(self.omissions)
@@ -149,8 +149,8 @@ class _CollectedNodeEvidence:
             parent_outcome=outcome,
             captured_at=self.captured_at,
             qualifications=(
-                f"Parent workflow outcome: {outcome}. Success does not prove a lesson correct or tests passed.",
-                "Agent-reported claims require support. Captured checks record provider observations. Framework lifecycle and process outcomes are context only.",
+                f"Parent workflow outcome: {outcome}.",
+                "Only agent answers support lessons. Workflow and process outcomes provide context.",
             ),
             nodes=tuple(self.nodes),
             evidence=tuple(self.evidence),

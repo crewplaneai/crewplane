@@ -2,7 +2,6 @@
 
 import argparse
 import asyncio
-import hashlib
 import io
 import json
 import re
@@ -12,7 +11,6 @@ from tempfile import TemporaryDirectory
 
 from rich.console import Console
 
-from crewplane.architecture.contracts.checks import CheckObservation
 from crewplane.artifacts.memory.lesson_update import authorize_updates
 from crewplane.artifacts.memory.permissions import Permissions
 from crewplane.artifacts.memory.reports import bind_attempt, read_outcome
@@ -45,35 +43,22 @@ from tests.helpers.memory import (
 from tests.helpers.memory_publication import save_topic
 
 
-def _receipt(record, number):
+def _receipt(record, number: int) -> EvidenceReceipt:
     key = f"e{number}"
-    kind = record["kind"]
-    check = kind == "captured_check"
-    text = (
-        CheckObservation(**record["observation"]).model_dump_json()
-        if check
-        else record["text"]
-    )
+    text = record["text"]
     if record.get("padding"):
         text += "\n" + ("Additional report detail. " * 200)[: record["padding"]]
     text = ("Earlier analysis. " * 2200)[: record.get("prefix_chars", 0)] + text
-    item = evidence_receipt(text)
-    role = record.get("role")
-    task_id = f"agent_{role}_0" if role else None
-    source = "logs/events.ndjson" if check else f"node/{key}.md"
+    role = record["role"]
     return EvidenceReceipt.model_validate(
         {
-            **item.model_dump(),
+            **evidence_receipt(text).model_dump(),
             "evidence_id": key,
-            "kind": kind,
-            "task_id": task_id,
+            "task_id": f"agent_{role}_0",
             "role": role,
-            "attempt": 1 if role else None,
-            "round_num": record.get("round"),
-            "selected": record.get("selected"),
-            "quote_spans": None if kind == "agent_output" else (),
-            "source_locator": f".crewplane/execution-stages/run/{source}",
-            "source_sha256": hashlib.sha256(text.encode()).hexdigest(),
+            "round_num": record["round"],
+            "selected": record["selected"],
+            "source_locator": f".crewplane/execution-stages/run/node/{key}.md",
             "qualifications": (),
         }
     )
@@ -110,21 +95,12 @@ def _matches_expectation(case, lessons, proposals):
     expected = case["expected"]
     if not lessons:
         return expected in {"equivalent", "unsupported"}
-    if len(lessons) != 1 or len(proposals) != 1:
+    if len(lessons) != 1 or lessons[0].comparison.decision != expected:
         return False
-    comparison = lessons[0].comparison
-    checks = {(item.answer_id, item.target) for item in lessons[0].required_checks}
+    if expected == "unsupported":
+        return case.get("allow_unsupported", False) and not proposals
     return (
-        comparison.decision == expected
-        and lessons[0].basis == case.get("basis", "adopted_decision")
-        and all(
-            (check["answer_id"], check.get("target")) in checks
-            for check in case.get("checks", [])
-        )
-        and (
-            "verification" not in case
-            or proposals[0].verification == case["verification"]
-        )
+        len(proposals) == 1
         and proposals[0].disposition
         == {
             "compatible": "pending",
@@ -132,7 +108,7 @@ def _matches_expectation(case, lessons, proposals):
             "conflict": "unsaved",
             "equivalent": "duplicate",
         }[expected]
-        and comparison.authority_quote == case.get("authority", "")
+        and lessons[0].comparison.authority_quote == case.get("authority", "")
     )
 
 
@@ -199,10 +175,9 @@ def _publication(snapshot, case, document, proposals, packet, identity):
     summary.write_bytes(b"# Trial\n")
     bind_attempt(stages, identity)
     for item in packet.evidence:
-        if item.kind == "agent_output":
-            path = root / item.source_locator
-            path.parent.mkdir(exist_ok=True)
-            path.write_bytes(item.excerpt.encode())
+        path = root / item.source_locator
+        path.parent.mkdir(exist_ok=True)
+        path.write_bytes(item.excerpt.encode())
     outcome = learning_outcome(snapshot, results).model_copy(
         update={
             "identity": identity,
@@ -246,6 +221,11 @@ def _publication(snapshot, case, document, proposals, packet, identity):
     else:
         visible = (proposals[0].markdown, str(memory))
     retained = summary.read_text()
+    retained_lessons = [
+        lesson
+        for lesson in document.lessons
+        if lesson.comparison.decision != "unsupported"
+    ]
     expected_warning = bool(proposals and case.get("failed_invocations"))
     return actual.decode(), {
         "warning": report.count(PARTIAL_VERIFICATION)
@@ -266,7 +246,7 @@ def _publication(snapshot, case, document, proposals, packet, identity):
             tuple(item.evidence_id for item in proposal.evidence) == lesson.evidence_ids
             and proposal.comparison == lesson.comparison
             for proposal, lesson in zip(
-                receipt.proposals, document.lessons, strict=True
+                receipt.proposals, retained_lessons, strict=True
             )
         ),
         "report": all(text in report and text in retained for text in visible)

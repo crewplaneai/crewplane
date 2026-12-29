@@ -3,11 +3,10 @@
 from __future__ import annotations
 
 from pathlib import Path
-from typing import Literal, Self, TypedDict
+from typing import Final, Literal, Self, TypedDict
 
 from pydantic import Field, model_validator
 
-from .candidates import LessonBasis, RequiredCheck, VerificationSource
 from .lesson_comparison import (
     LessonComparison,
     PreparedWrite,
@@ -15,6 +14,8 @@ from .lesson_comparison import (
 )
 from .lesson_matcher import LessonMatcher
 from .models import Digest, EvidenceBinding, FrozenModel
+
+LEARNING_REPORT_VERSION: Final = 3
 
 
 class LearningIdentity(FrozenModel):
@@ -34,9 +35,6 @@ class Proposal(FrozenModel):
     markdown: str
     qualifications: tuple[str, ...]
     evidence: tuple[EvidenceBinding, ...]
-    basis: LessonBasis = "adopted_decision"
-    required_checks: tuple[RequiredCheck, ...] = ()
-    verification: VerificationSource | None = None
     intended_path: str
     actual_paths: tuple[str, ...] = ()
     topic: str | None = None
@@ -146,7 +144,7 @@ type PermissionIssue = Literal[
 class LearningOutcome(FrozenModel):
     """A run's extraction, saving, organization and report-delivery record."""
 
-    format_version: Literal[2] = 2
+    format_version: Literal[3] = LEARNING_REPORT_VERSION
     identity: LearningIdentity
     summary_path: str
     receipt_path: str
@@ -304,7 +302,6 @@ class LearningOutcome(FrozenModel):
                         "duplicate_of",
                         "equivalent_section_digest",
                         "verification_group_id",
-                        "verification",
                     )
                     if getattr(proposal, field) is None
                 }
@@ -318,8 +315,4 @@ class LearningOutcome(FrozenModel):
         if not self.delivery_revision:
             exclude["delivery_revision"] = True
         payload = self.model_dump(mode="json", exclude=exclude)
-        for proposal in payload["proposals"]:
-            for check in proposal["required_checks"]:
-                if not check["result_quote"]:
-                    del check["result_quote"]
         return {**payload, **self.counts()}

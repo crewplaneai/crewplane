@@ -34,7 +34,7 @@ from crewplane.artifacts.memory.selections import read_memory_execution_plan
 from crewplane.artifacts.naming import run_summary_relative_path
 
 from .learning_rendering import display_markdown
-from .learning_report import emit, render_learning
+from .learning_report import REPORT_FORMAT_MARKER, emit, render_learning
 
 if TYPE_CHECKING:
     from rich.console import Console
@@ -215,9 +215,7 @@ async def _select_summary(
         return None
 
     path, remainder = summary
-    body = remainder.partition("<!-- report format 2 -->\n")[2].removesuffix(
-        LEARNING_END
-    )
+    body = remainder.partition(REPORT_FORMAT_MARKER)[2].removesuffix(LEARNING_END)
     if not remainder.endswith(LEARNING_END) or not body.strip():
         if outcome is None:
             raise ValueError("The retained learning summary is incomplete.")

@@ -146,7 +146,6 @@ class ProviderInvocationLifecycleState:
                 EventType.INVOCATION_FINISHED,
                 self.invocation_metadata,
                 duration_ms=duration_ms,
-                checks=self.event_capture.checks,
                 usage=resolve_invocation_usage(
                     capture=self.event_capture,
                     agent_config=self.agent_config,

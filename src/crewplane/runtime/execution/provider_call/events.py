@@ -11,7 +11,6 @@ from crewplane.architecture.contracts import (
     LogLevel,
     RuntimeLogValue,
 )
-from crewplane.architecture.contracts.checks import CheckCapture
 from crewplane.architecture.ports import (
     ArtifactStorePort,
     ProviderProcessInvocation,
@@ -53,9 +52,6 @@ def build_invocation_context(
 ) -> tuple[InvocationContext, InvocationEventCapture]:
     capture = InvocationEventCapture()
     diagnostics = None
-
-    def record_checks(checks: CheckCapture) -> None:
-        capture.checks = checks
 
     def record_usage(usage: InvocationUsage) -> None:
         capture.usage = usage
@@ -114,7 +110,6 @@ def build_invocation_context(
             findings_enabled=metadata.findings_enabled,
             diagnostics=diagnostics,
             usage_recorder=record_usage,
-            check_recorder=record_checks,
             console_message_sink=provider_console_message_sink(display),
             process_event_sink=process_event_sink,
         ),

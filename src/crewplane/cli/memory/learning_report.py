@@ -11,7 +11,7 @@ from rich.console import Console
 
 from crewplane.architecture.contracts.run_summary import LEARNING_END, LEARNING_START
 from crewplane.artifacts.memory.reports import merge_summary, save_outcome
-from crewplane.core.memory.learning import LearningOutcome
+from crewplane.core.memory.learning import LEARNING_REPORT_VERSION, LearningOutcome
 from crewplane.observability.log_presentation.limits import (
     DEFAULT_MAX_DISPLAY_CHARS_PER_RECORD,
 )
@@ -20,6 +20,7 @@ from crewplane.observability.log_presentation.sanitize import sanitize_text
 from .learning_rendering import render_body
 from .rendering import terminal_text
 
+REPORT_FORMAT_MARKER = f"<!-- report format {LEARNING_REPORT_VERSION} -->\n"
 _RECEIPT_METADATA_FAILURE = "receipt delivery metadata"
 
 
@@ -40,7 +41,7 @@ def render_learning(outcome: LearningOutcome, for_summary: bool = False) -> str:
             if outcome.delivery_revision
             else ""
         )
-        + "<!-- report format 2 -->\n"
+        + REPORT_FORMAT_MARKER
         + body
         + LEARNING_END
     )

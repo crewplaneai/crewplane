@@ -886,7 +886,7 @@ def test_literal_file_recall_uses_one_shared_batch_for_both_roles(
     project.config["settings"]["max_concurrent_nodes"] = 2
     files = [
         "src/crewplane/artifacts/memory/organizer_links.py",
-        "src/crewplane/adapters/invokers/cli_invoker/providers/codex_checks.py",
+        "src/crewplane/observability/events/reader.py",
     ]
     project.workflow["description"] = "Refactor each file independently."
     project.workflow["nodes"] = [

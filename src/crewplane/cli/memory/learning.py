@@ -189,7 +189,6 @@ async def _prepare_extraction(
         sections=sections,
         target=target,
         identity=outcome.identity,
-        project_root=parent.project_root,
         resolve_alias=baseline.link_target_uri,
         supplied_section_ids=supplied,
     )

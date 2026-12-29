@@ -33,7 +33,6 @@ from ..usage_decoders import (
     MalformedUsageError,
 )
 from ..validation import reasoning_command_context
-from .codex_checks import capture_checks
 
 CODEX_REASONING_KEY = "model_reasoning_effort"
 CODEX_MODEL_CAPACITY_MESSAGE = (
@@ -118,7 +117,7 @@ def _codex_tokens(
 
 
 def extract_codex_output(
-    result: CommandResult,
+    result: CommandResult,  # noqa: ARG001 - OutputExtractor contract.
     structured_output_file: Path | None,
 ) -> OutputExtractionResult:
     if structured_output_file is None or not structured_output_file.exists():
@@ -128,7 +127,6 @@ def extract_codex_output(
     return OutputExtractionResult(
         output_text="",
         output_extraction_status="success",
-        checks=capture_checks(result),
         output_path=structured_output_file,
         output_char_count=path_decoded_character_count(structured_output_file),
     )

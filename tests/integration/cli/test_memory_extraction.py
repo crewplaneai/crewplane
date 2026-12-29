@@ -10,7 +10,6 @@ from typer.testing import CliRunner
 
 from crewplane.adapters.invokers.cli_invoker.capabilities import CAPABILITIES
 from crewplane.adapters.invokers.mock_invoker.invoker import MockAgentInvoker
-from crewplane.architecture.contracts.checks import CheckObservation
 from crewplane.artifacts.memory import snapshot
 from crewplane.artifacts.memory.receipts import read_extraction
 from crewplane.artifacts.memory.reports import read_outcome
@@ -256,57 +255,31 @@ def test_verified_extraction_and_distinct_per_run_results(tmp_path, monkeypatch,
 
 
 @pytest.mark.parametrize("disposition", ["saved", "unsaved", "duplicate"])
-def test_learning_reports_direct_observations_and_preserves_blocked_test_names(
-    tmp_path, disposition
-):
+def test_learning_reports_correction_from_the_answer_alone(tmp_path, disposition):
     result = "Both publications now show the corrected title."
-    target = "tests/test_access_rules.py::test_protected_reads"
+    advice = "Correct both the speaker index and the transcript."
     config, parent, packet, fixtures, console = setup_parent(
-        tmp_path, evidence_link=f"{result} Ran {target}."
+        tmp_path, evidence_link=f"{advice} The publications are independent. {result}"
     )
     memory_path = tmp_path / ".crewplane/memory/MEMORY.md"
-    advice = "Correct both the speaker index and the transcript."
     if disposition == "unsaved":
         memory_path.write_bytes(b"# Project memory\n\nEditorial notes.\n")
     elif disposition == "duplicate":
         memory_path.write_bytes(f"# Project memory\n\n- {advice}\n".encode())
-    (answer,) = packet.answers().values()
-    document = lesson_document(
-        compatible_lesson(
-            title="Titles",
-            body=advice,
-            evidence_ids=(answer.evidence_id,),
-            basis="demonstrated_fix",
-            required_checks=(
-                {"answer_id": answer.evidence_id, "result_quote": result},
-            ),
-        ),
-        compatible_lesson(
-            title="Access",
-            body="Preserve protected reads.",
-            evidence_ids=(answer.evidence_id,),
-            basis="demonstrated_fix",
-            required_checks=({"answer_id": answer.evidence_id, "target": target},),
-        ),
-    )
-    (fixtures / "extract.md").write_bytes(
-        f"```crewplane-memory-candidates\n{document.model_dump_json()}\n```".encode()
-    )
+    write_extraction(fixtures, packet, title="Speaker titles", body=advice)
 
     outcome = asyncio.run(learn_from_run(config, parent, console))
 
     assert read_outcome(parent.results_dir) == outcome
-    correction, blocked = outcome.proposals
+    (correction,) = outcome.proposals
     assert correction.disposition == disposition
-    assert correction.verification == "agent_reported"
-    assert blocked.disposition == "unsaved"
+    assert correction.evidence == (packet.evidence[0].binding(),)
     memory = memory_path.read_text()
     assert memory.count(correction.markdown) == int(disposition != "unsaved")
-    assert blocked.markdown not in memory
-    assert result not in memory and "agent-reported" not in memory
+    assert result not in memory
     for report in (console.file.getvalue(), parent.summary_path.read_text()):
-        assert report.count("agent-reported result") == 1
-        assert target in report
+        assert advice in report
+        assert result not in report
 
 
 @pytest.mark.parametrize(
@@ -435,7 +408,6 @@ def test_comparison_prioritizes_current_recalled_revisions_and_uses_only_answers
     monkeypatch,
 ):
     from crewplane.core.memory.lesson_comparison import revision_digest
-    from tests.helpers.memory import evidence_receipt
 
     _, _, packet, _, _ = setup_parent(tmp_path)
     recalled, hidden, relevant = section_markdown(
@@ -452,20 +424,7 @@ def test_comparison_prioritizes_current_recalled_revisions_and_uses_only_answers
             "task_scope": ("Check inventory deadlines.",),
         }
     )
-    observation = CheckObservation(
-        ordinal=1,
-        targets=("test_inventory_deadlines",),
-        passed=1,
-        failed=0,
-        skipped=0,
-        result="passed",
-    )
-    check = evidence_receipt(observation.model_dump_json()).model_copy(
-        update={"kind": "captured_check", "quote_spans": (), "evidence_id": "private"}
-    )
-    packet = packet.model_copy(
-        update={"nodes": (node,), "evidence": (*packet.evidence, check)}
-    )
+    packet = packet.model_copy(update={"nodes": (node,)})
     monkeypatch.setattr(learning, "RELEVANT_LESSON_CHAR_LIMIT", 250)
     context, supplied = learning.baseline_context((relevant, hidden, recalled), packet)
     assert supplied == {recalled.identity, relevant.identity}
@@ -797,7 +756,6 @@ def test_missing_permission_blocks_only_the_replacement(tmp_path):
     (section,) = section_markdown(root.name, original)
     evidence = next(item for item in packet.evidence if decision in item.quote)
     update = LessonProposal(
-        basis="adopted_decision",
         title="Review policy",
         body=new,
         evidence_ids=(evidence.evidence_id,),
@@ -857,7 +815,6 @@ def test_update_is_bound_to_permission_observed_before_extraction(
     evidence = next(item for item in packet.evidence if decision in item.quote)
     document = lesson_document(
         LessonProposal(
-            basis="adopted_decision",
             title="Reviews",
             body=new,
             evidence_ids=(evidence.evidence_id,),
@@ -1096,7 +1053,6 @@ def test_same_title_and_topic_do_not_override_rule_comparison(tmp_path):
     config, parent, packet, fixtures, console = setup_parent(tmp_path)
     lessons = tuple(
         LessonProposal(
-            basis="adopted_decision",
             title="Expiration",
             body=body,
             tags=(topic,),
@@ -1311,7 +1267,6 @@ def test_failed_preparation_rechecks_independent_conflict(
     section = section_markdown(root.name, root.read_bytes())[0]
     evidence = next(item for item in packet.evidence if decision in item.quote)
     update = LessonProposal(
-        basis="adopted_decision",
         title="Review policy",
         body=new,
         evidence_ids=(evidence.evidence_id,),
@@ -1323,7 +1278,6 @@ def test_failed_preparation_rechecks_independent_conflict(
         ),
     )
     conflict = LessonProposal(
-        basis="adopted_decision",
         title="Protected reads",
         body="Keep protected project reads.",
         evidence_ids=(evidence.evidence_id,),
@@ -1426,7 +1380,6 @@ def test_repaired_duplicate_keeps_its_location_and_original_owner(
     evidence_ids = (packet.evidence[0].evidence_id,)
     document = lesson_document(
         LessonProposal(
-            basis="adopted_decision",
             title="Read policy",
             body=f"{verb} [instructions](#read-policy).",
             evidence_ids=evidence_ids,
@@ -1502,7 +1455,6 @@ def test_conflict_report_follows_a_filed_rule_and_a_shifted_root_rule(tmp_path):
     evidence_ids = (packet.evidence[0].evidence_id,)
     document = lesson_document(
         LessonProposal(
-            basis="adopted_decision",
             title="Read policy",
             body="Allow unprotected reads.",
             evidence_ids=evidence_ids,
