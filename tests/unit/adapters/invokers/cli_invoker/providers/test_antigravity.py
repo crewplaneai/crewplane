@@ -118,7 +118,8 @@ def test_invalid_requests_fail_validation_and_planning(options, tmp_path):
         ["--mode", "auto", "--sandbox=true"],
     ],
 )
-def test_supported_extra_args_are_preserved(extra):
+def test_supported_extra_args_are_preserved(extra, monkeypatch):
+    monkeypatch.setenv("PATH", "")
     command = ANTIGRAVITY.build_command(request(extra_args=extra), "prompt")
     assert command.cmd == ["agy", *extra, *STREAM_ARGS]
 

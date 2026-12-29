@@ -8,6 +8,7 @@ from pathlib import Path
 
 from crewplane.architecture.safe_file_reads import read_contained_bytes
 from crewplane.artifacts.atomic import guarded_write_bytes
+from crewplane.artifacts.atomic_posix import publication_lock_fd
 from crewplane.core.memory.markdown import SectionBudgetExceeded
 from crewplane.core.memory.project import MEMORY_ROOT, canonical_markdown
 from crewplane.core.memory.sections import (
@@ -62,10 +63,14 @@ async def writer_lock(snapshot: SourceSnapshot) -> AsyncIterator[int]:
                 )
             )
         path = snapshot.project_root / MEMORY_ROOT / name
-        async with memory_lock(path):
-            # Do not add a cancellation point while the lock is held before yield.
+        async with memory_lock(path) as lock_fd:
+            # complete_memory_io copies this context to the publication worker.
             _verify_writer_identity(snapshot, fd, path)
-            yield fd
+            token = publication_lock_fd.set(lock_fd)
+            try:
+                yield fd
+            finally:
+                publication_lock_fd.reset(token)
 
 
 def _verify_writer_identity(snapshot: SourceSnapshot, fd: int, lock: Path) -> None:

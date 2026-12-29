@@ -32,14 +32,47 @@ def source(tmp_path):
     return snapshot, entry, tmp_path / ".crewplane/memory-state/permissions.json"
 
 
+@pytest.mark.parametrize("existing", [False, True])
+def test_first_grant_requires_private_state_directory(source, monkeypatch, existing):
+    snapshot, entry, path = source
+    if existing:
+        path.parent.mkdir()
+        path.parent.chmod(0o777)
+    state = Permissions.read(snapshot)
+    mkdir = os.mkdir
+
+    def ignore_mode(name, mode, dir_fd):
+        mkdir(name, mode, dir_fd=dir_fd)
+        path.parent.chmod(0o777)
+
+    with monkeypatch.context() as patch:
+        patch.setattr(os, "mkdir", ignore_mode)
+        patch.setattr(permissions, "is_drvfs", Mock(return_value=True), raising=False)
+        with pytest.raises(PermissionError):
+            state.persist(snapshot, [entry], Mock())
+    assert not path.exists()
+    assert path.parent.exists() == existing
+    assert Permissions.read(snapshot) == state
+
+
 def test_missing_is_read_only_and_revisions_ignore_only_line_shifts(source):
     snapshot, entry, path = source
     empty = Permissions.read(snapshot)
     assert not empty.entries and not path.parent.exists()
-    state = empty.persist(snapshot, [entry], Mock())
-    assert Permissions.read(snapshot) == state
-    assert b"Keep logs" not in path.read_bytes()
-    assert path.stat().st_mode & 0o077 == path.parent.stat().st_mode & 0o077 == 0
+    probe = snapshot.project_root / "private"
+    probe.mkdir(mode=0o700)
+    if probe.stat().st_mode & 0o077:
+        with pytest.raises(PermissionError, match="private directory"):
+            empty.persist(snapshot, [entry], Mock())
+        assert not path.parent.exists()
+        assert Permissions.read(snapshot) == empty
+        # Exercise revision matching even when local storage cannot be private.
+        state = replace(empty, entries=(entry,))
+    else:
+        state = empty.persist(snapshot, [entry], Mock())
+        assert Permissions.read(snapshot) == state
+        assert b"Keep logs" not in path.read_bytes()
+        assert path.stat().st_mode & 0o077 == path.parent.stat().st_mode & 0o077 == 0
     root = snapshot.project_root / ".crewplane/memory/MEMORY.md"
     root.write_bytes(b"# Project memory\n\n- Other.\n\n- Keep logs.\n")
     current = capture_snapshot(snapshot.project_root)

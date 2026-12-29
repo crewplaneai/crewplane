@@ -10,14 +10,24 @@ from __future__ import annotations
 import ctypes
 import errno
 import os
+import re
 import stat
+import subprocess
 import sys
 import tempfile
 import uuid
 from collections.abc import Callable
-from contextlib import suppress
+from contextlib import ExitStack, suppress
+from contextvars import ContextVar
 from pathlib import Path
 from typing import BinaryIO
+
+if os.name == "posix":
+    import fcntl
+
+publication_lock_fd: ContextVar[int | None] = ContextVar(
+    "publication_lock_fd", default=None
+)
 
 _RENAME_EXCL = 0x00000004
 _RENAME_NOREPLACE = 1
@@ -148,11 +158,68 @@ def _discard_temporary(temp: Path | None, directory_fd: int | None) -> None:
 def _rename_if_absent(directory_fd: int, source: Path, target: Path) -> None:
     # A hard-link publication can leave two names for a canonical inode after a crash.
     rename, flag = _no_replace_rename(target)
-    if rename(
+    if not rename(
         directory_fd, os.fsencode(source), directory_fd, os.fsencode(target), flag
     ):
-        error = ctypes.get_errno()
-        raise OSError(error, os.strerror(error), target)
+        return
+    error = ctypes.get_errno()
+    if error in {errno.EINVAL, errno.EOPNOTSUPP} and is_drvfs(directory_fd):
+        _rename_on_drvfs(directory_fd, source, target)
+        return
+    raise OSError(error, os.strerror(error), target)
+
+
+def is_drvfs(directory_fd: int) -> bool:
+    """Identify a WSL2 Windows drive by the verified directory's device."""
+    if sys.platform != "linux":
+        return False
+    device = os.fstat(directory_fd).st_dev
+    number = f"{os.major(device)}:{os.minor(device)}".encode()
+    with open("/proc/self/mountinfo", "rb") as mounts:
+        return any(
+            b" - 9p " in line and b"aname=drvfs;" in line and line.split()[2] == number
+            for line in mounts
+        )
+
+
+def _child_fd(fd: int, stack: ExitStack) -> int:
+    """Keep the descriptor clear of subprocess standard stream redirection."""
+    if fd > 2:
+        return fd
+    duplicate = fcntl.fcntl(fd, fcntl.F_DUPFD_CLOEXEC, 3)
+    stack.callback(os.close, duplicate)
+    return duplicate
+
+
+def _rename_on_drvfs(directory_fd: int, source: Path, target: Path) -> None:
+    """Use the Windows no-clobber rename for WSL drives lacking RENAME_NOREPLACE."""
+    # Only literal basenames may reach cmd. The verified directory supplies the
+    # working directory, so no project path is interpolated into the command.
+    if not all(re.fullmatch(r"[\w.-]+", str(name)) for name in (source, target)):
+        raise OSError(errno.ENOTSUP, "Unsupported DrvFS rename operand.", target)
+    command = ["/mnt/c/Windows/System32/cmd.exe", "/d", "/v:off", "/c", "ren"]
+    try:
+        with ExitStack() as stack:
+            cwd = _child_fd(directory_fd, stack)
+            # The WSL relay must retain the flock if the writer dies before ren.
+            lock = publication_lock_fd.get()
+            result = subprocess.run(
+                [*command, str(source), str(target)],
+                cwd=f"/proc/self/fd/{cwd}",
+                pass_fds=() if lock is None else (_child_fd(lock, stack),),
+                stdin=subprocess.DEVNULL,
+                capture_output=True,
+                timeout=10,
+                check=False,
+            )
+    except subprocess.TimeoutExpired as error:
+        raise OSError(errno.ETIMEDOUT, "DrvFS rename timed out.", target) from error
+    if result.returncode:
+        try:
+            os.stat(target, dir_fd=directory_fd, follow_symlinks=False)
+        except FileNotFoundError:
+            raise OSError(errno.EIO, "DrvFS rename failed.", target) from None
+        raise FileExistsError(errno.EEXIST, os.strerror(errno.EEXIST), target)
 
 
 def _no_replace_rename(target: Path) -> tuple[_NativeRename, int]:

@@ -348,12 +348,24 @@ def _path_is_allowed(
 
 
 def _is_reserved_state_resource(path: Path, project_root: Path) -> bool:
-    resolved_project_root = project_root.resolve(strict=False)
-    try:
-        relative_path = path.relative_to(resolved_project_root).as_posix()
-    except ValueError:
-        return False
-    return is_reserved_state_path(relative_path, FILE_TOKEN_EXCLUDED_ROOTS)
+    project = project_root.resolve(strict=False)
+    if path.is_relative_to(project) and is_reserved_state_path(
+        path.relative_to(project).as_posix(), FILE_TOKEN_EXCLUDED_ROOTS
+    ):
+        return True
+
+    # Case-insensitive POSIX mounts can retain the requested spelling in resolve().
+    # Check identity even for an allowlisted case variant of the project itself.
+    for candidate in (path, *path.parents):
+        root = f"{candidate.parent.name}/{candidate.name}".casefold()
+        if root not in FILE_TOKEN_EXCLUDED_ROOTS:
+            continue
+        try:
+            if candidate.samefile(project / root):
+                return True
+        except (FileNotFoundError, NotADirectoryError):
+            continue
+    return False
 
 
 def _file_diagnostic(
