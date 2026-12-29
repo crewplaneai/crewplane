@@ -6,6 +6,7 @@ from collections.abc import Callable
 from contextlib import ExitStack
 from pathlib import Path
 from threading import Event, Timer
+from unittest.mock import Mock
 
 import pytest
 
@@ -62,6 +63,7 @@ from tests.unit.runtime.workspace.service_provider_setup_invocation_support impo
 pytestmark = requires_workspace_support
 
 
+@pytest.mark.race
 def test_workspace_success_finalization_owns_worker_when_fence_write_fails(
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
@@ -121,7 +123,7 @@ async def _run_workspace_success_finalization_owns_worker_when_fence_write_fails
     monkeypatch.setattr(
         provider_invocation_generated_files_module,
         "WORKSPACE_THREAD_CANCELLATION_TIMEOUT_SECONDS",
-        0.01,
+        0.0,
     )
     state_path = tmp_path / "workspace-state.json"
     state_path.write_text("{}", encoding="utf-8")
@@ -152,16 +154,21 @@ async def _run_workspace_success_finalization_owns_worker_when_fence_write_fails
         telemetry=None,
     )
 
-    def fail_state_mutation(
-        failed_state_path: Path,
-        mutation: Callable[[dict[str, object]], None],
-    ) -> dict[str, object]:
-        del failed_state_path, mutation
-        raise OSError("disk full")
+    def failed_fence_write(persist: Callable[[], bool]) -> asyncio.Future[bool]:
+        # Only the finalizer should time out. Deliver the write failure before the wait.
+        with pytest.raises(OSError) as failure:
+            persist()
+        result: asyncio.Future[bool] = asyncio.get_running_loop().create_future()
+        result.set_exception(failure.value)
+        return result
 
     monkeypatch.setattr(
         "crewplane.runtime.workspace.state.mutate_workspace_state",
-        fail_state_mutation,
+        Mock(side_effect=OSError("disk full")),
+    )
+    monkeypatch.setattr(
+        "crewplane.runtime.execution.provider_call.workspace_worker_cancellation.workspace_worker_task",
+        failed_fence_write,
     )
     async with owned_workspace_task(
         finalize_successful_workspace(request, workspace, True, None),
