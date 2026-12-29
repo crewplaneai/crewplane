@@ -70,8 +70,25 @@ def test_observation_capture_and_acceptance_dates_do_not_change_recall_identity(
     second = select_fixture(role_for(changed, "tests"))
     assert first.semantic_payload() == second.semantic_payload()
     assert "Agent reports are claims." in first.rendered
-    assert "agent_output" in first.rendered
-    assert "not captured test evidence" in first.rendered
+    assert evidence.source_locator in first.rendered
+    assert evidence.source_sha256 in first.rendered
+    assert evidence.qualifications[0] in first.rendered
+
+
+@pytest.mark.parametrize("field", ["task_id", "role", "round_num"])
+def test_answer_requires_invocation_identity(field):
+    payload = evidence_receipt().model_dump()
+    del payload[field]
+    with pytest.raises(ValidationError):
+        EvidenceReceipt.model_validate(payload)
+
+
+@pytest.mark.parametrize("field", ["kind", "check_capture_incomplete"])
+def test_answer_rejects_observation_metadata(field):
+    payload = evidence_receipt().model_dump()
+    payload[field] = "provider_process" if field == "kind" else True
+    with pytest.raises(ValidationError):
+        EvidenceReceipt.model_validate(payload)
 
 
 @pytest.mark.parametrize(

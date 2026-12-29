@@ -139,7 +139,7 @@ def node_invocation_outcome(
     finished = sum(item.get("event_type") == "invocation_finished" for item in events)
     started = sum(item.get("event_type") == "invocation_started" for item in events)
     return failed, (
-        f"Framework recorded {finished} successful and {failed} failed invocations for this node, including partial failures; this is not proof that tests passed.",
+        f"Framework recorded {finished} successful and {failed} failed invocations for this node, including partial failures.",
         f"Invocation lifecycle completeness: {started} starts and {finished + failed} terminal events; unmatched events are unknown outcomes.",
     )
 
@@ -205,7 +205,7 @@ def read_review(stages_dir: Path, node: PreflightExecutionNode) -> ReviewEvidenc
         )
         return ReviewEvidence(
             (
-                f"Review consensus reached: {payload['consensus_reached']}; continued after exhaustion: {payload['continued_after_consensus_exhaustion']}; stop reason: {payload.get('stop_reason', 'not recorded')}. Review agreement is not proof that tests passed.",
+                f"Review consensus reached: {payload['consensus_reached']}; continued after exhaustion: {payload['continued_after_consensus_exhaustion']}; stop reason: {payload.get('stop_reason', 'not recorded')}.",
                 *identities,
             ),
             (*canonical, *reviewers),
@@ -238,8 +238,7 @@ class ProcessEvidence:
     Attributes:
         facts: Per-node receipt qualifications in sorted receipt-path order.
             Large inventories are summarized by outcome.
-        limitations: Capture-wide uncertainty retained alongside valid facts;
-            process exits do not establish that tests passed.
+        limitations: Capture-wide uncertainty retained alongside valid facts.
     """
 
     facts: dict[str, tuple[str, ...]]
@@ -326,7 +325,7 @@ def read_process_evidence(stages_dir: Path, run_id: str) -> ProcessEvidence:
         if counts.total() > PROCESS_DETAIL_LIMIT:
             summary = ", ".join(f"{n} {status}" for status, n in sorted(counts.items()))
             facts[node_id] = [
-                f"Provider process outcomes: {summary}. Detailed receipts retained separately. Process exits do not verify tests."
+                f"Provider process outcomes: {summary}. Detailed receipts retained separately."
             ]
     if len(limitations) > PROCESS_DETAIL_LIMIT:
         limitations = [
@@ -368,4 +367,4 @@ def _validate_process_receipt(payload: bytes, run_id: str) -> ProviderProcessSta
 def _process_receipt_qualification(
     state: ProviderProcessState, relative_path: str, payload: bytes
 ) -> str:
-    return f"Provider process {state.task_id}, audit {state.audit_round_num}, round {state.round_num}, attempt {state.attempt}: {state.status}; return code {state.returncode}. Receipt {relative_path}, SHA256 {hashlib.sha256(payload).hexdigest()}. This is process evidence, not proof that tests passed."
+    return f"Provider process {state.task_id}, audit {state.audit_round_num}, round {state.round_num}, attempt {state.attempt}: {state.status}; return code {state.returncode}. Receipt {relative_path}, SHA256 {hashlib.sha256(payload).hexdigest()}."

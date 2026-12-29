@@ -15,7 +15,7 @@ from crewplane.version import SCHEMA_VERSION
 
 compatible_lesson = partial(
     LessonProposal,
-    basis="adopted_decision",
+    evidence_ids=("e1",),
     comparison=LessonComparison(decision="compatible"),
 )
 
@@ -195,14 +195,13 @@ def initialize_memory(root: Path, *lessons: LessonProposal) -> Path:
 
 
 def evidence_receipt(
-    text: str = "An agent said tests passed.",
+    text: str = "The team adopted a new access policy.",
     run_id: str = "run",
     node_id: str = "node",
 ) -> EvidenceReceipt:
     digest = hashlib.sha256(text.encode()).hexdigest()
     return EvidenceReceipt(
         evidence_id="e-source",
-        kind="agent_output",
         task_id="alpha_executor_0",
         role="executor",
         round_num=1,
@@ -216,7 +215,7 @@ def evidence_receipt(
         captured_at="2026-01-02T00:00:00Z",
         run_id=run_id,
         node_id=node_id,
-        qualifications=("Agent-reported, not captured test evidence.",),
+        qualifications=("Applies to the staging environment.",),
     )
 
 

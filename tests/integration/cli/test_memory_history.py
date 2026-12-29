@@ -453,7 +453,7 @@ def test_history_without_a_readable_receipt_checks_the_attempt_before_display(
     record = exact_run(parent.state_dir, parent.plan.run_key_name)
     (parent.results_dir / "memory-learning.json").write_bytes(b"{")
     prefix, marker, _ = parent.summary_path.read_text().partition(
-        "<!-- report format 2 -->\n"
+        "<!-- report format 3 -->\n"
     )
     body = "  Historical headline  \n\n  Details  \n" if state == "complete" else " \n"
     parent.summary_path.write_bytes((prefix + marker + body + LEARNING_END).encode())

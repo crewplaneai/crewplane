@@ -1,10 +1,9 @@
-"""Verify independent work sources and attach only matching terminal observations."""
+"""Verify complete agent answers against their invocation history."""
 
 import hashlib
 from collections import Counter
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Literal, TypedDict
 
 from crewplane.architecture.contracts import JsonObject
 from crewplane.architecture.contracts.artifacts import (
@@ -12,7 +11,6 @@ from crewplane.architecture.contracts.artifacts import (
     VerifiedNodeArtifact,
     review_raw_output_path,
 )
-from crewplane.architecture.contracts.checks import CheckCapture, CheckObservation
 from crewplane.architecture.safe_file_reads import read_contained_bytes
 from crewplane.artifacts.failure_artifacts import is_synthetic_invocation_failure
 from crewplane.artifacts.results.findings import (
@@ -34,18 +32,6 @@ _OMISSION_EXAMPLE_LIMIT = 3
 
 class IncompleteEvidence(ValueError):
     """An accepted invocation cannot be supplied in full."""
-
-
-class _InvocationFields(TypedDict):
-    task_id: str
-    role: Literal["executor", "reviewer"]
-    round_num: int
-    audit_round_num: int | None
-    selected: bool | None
-    observed_at: str
-    captured_at: str
-    run_id: str
-    node_id: str
 
 
 def required_producers(
@@ -111,7 +97,6 @@ class NodeWork:
     ) -> list[EvidenceReceipt]:
         """Return receipts in audit, round, role and provider order.
 
-        Invalid producer identities and optional observations are isolated.
         A missing or changed accepted answer prevents extraction.
         """
         history = self._ordered_history()
@@ -124,20 +109,19 @@ class NodeWork:
         receipts: list[EvidenceReceipt] = []
         missing: dict[str, list[str]] = {}
         for item in history:
-            collected = self._collect_invocation(
+            receipt = self._collect_invocation(
                 item, counts, bool(reviewers), findings, missing
             )
             source = self.stages_dir / item.relative_path
-            if source in required_sources and not any(
-                receipt.kind == "agent_output"
-                and (source not in selected_sources or receipt.selected)
-                for receipt in collected
+            if source in required_sources and (
+                receipt is None or (source in selected_sources and not receipt.selected)
             ):
                 raise IncompleteEvidence(
                     f"Incomplete invocation history for {self.node.id}: "
                     f"unverified producer {_invocation_label(item)}."
                 )
-            receipts.extend(collected)
+            if receipt is not None:
+                receipts.append(receipt)
         _record_missing_reviews(reviewers, receipts, missing)
         for reason, labels in missing.items():
             examples = ", ".join(labels[:_OMISSION_EXAMPLE_LIMIT])
@@ -194,26 +178,20 @@ class NodeWork:
         review_requested: bool,
         findings: VerifiedNodeArtifact | None,
         missing: dict[str, list[str]],
-    ) -> list[EvidenceReceipt]:
+    ) -> EvidenceReceipt | None:
         label = _invocation_label(item)
-        observations: list[EvidenceReceipt] = []
         try:
             event = self._terminal(item, counts)
             selected = self._selection(item, review_requested)
-            disputed = selected is not None and selected != item.selected
-            checks = _accepted_checks(event) if event else None
-            observations = self._check_receipts(
-                item, event, checks, None if disputed else selected, missing
-            )
-            if disputed:
+            if selected is not None and selected != item.selected:
                 reason = f"{item.role} output unavailable due to selection mismatch"
                 missing.setdefault(reason, []).append(label)
-                return observations
+                return None
         except (ValueError, OSError) as exc:
             prefix = "selected " if item.selected else ""
             reason = f"{prefix}{item.role} output unavailable or invalid ({type(exc).__name__})"
             missing.setdefault(reason, []).append(label)
-            return observations
+            return None
 
         try:
             receipt = self._agent_receipt(item, event, selected)
@@ -222,7 +200,7 @@ class NodeWork:
                 f"Incomplete answer for {self.node.id} {label}: {exc}"
             ) from exc
         if receipt is None:
-            return observations
+            return None
         if findings is not None and selected and item.role == "executor":
             try:
                 content = extract_findings_content(
@@ -232,9 +210,7 @@ class NodeWork:
                     raise ValueError("Findings do not match the selected executor.")
             except (ValueError, FindingsExtractionError):
                 missing.setdefault("findings attribution unavailable", []).append(label)
-        if checks and checks.incomplete:
-            receipt = receipt.model_copy(update={"check_capture_incomplete": True})
-        return [receipt, *observations]
+        return receipt
 
     def _terminal(self, item: MemoryOutput, counts: Counter[str]) -> JsonObject | None:
         if counts[item.relative_path] != 1:
@@ -324,16 +300,17 @@ class NodeWork:
             spans = _review_spans(normalized, text)
         attempt = _attempt_count(event)
         return EvidenceReceipt(
-            evidence_id=self._invocation_id(
-                item,
+            evidence_id=_evidence_id(
+                self.state.run_id,
+                self.state.run_key_name,
+                self.node.id,
+                item.task_id,
                 item.audit_round_num,
                 item.round_num,
                 attempt,
-                "agent_output",
                 item.relative_path,
                 item.sha256,
             ),
-            kind="agent_output",
             attempt=attempt,
             source_locator=(self.stages_dir / path).as_posix(),
             source_sha256=digest,
@@ -344,74 +321,6 @@ class NodeWork:
             excerpt=text,
             quote_spans=spans,
             excerpt_sha256=digest,
-            **self._invocation_fields(item, event, selected),
-        )
-
-    def _check_receipts(
-        self,
-        item: MemoryOutput,
-        event: JsonObject | None,
-        checks: CheckCapture | None,
-        selected: bool | None,
-        missing: dict[str, list[str]],
-    ) -> list[EvidenceReceipt]:
-        if not event or not checks:
-            return []
-        if checks.incomplete or any(c.incomplete for c in checks.observations):
-            missing.setdefault("check capture incomplete", []).append(
-                _invocation_label(item)
-            )
-        digest = self.invocations.source_sha256
-        if not digest:
-            return []
-        return [
-            self._check_receipt(item, event, selected, digest, check)
-            for check in checks.observations
-        ]
-
-    def _check_receipt(
-        self,
-        item: MemoryOutput,
-        event: JsonObject,
-        selected: bool | None,
-        digest: str,
-        check: CheckObservation,
-    ) -> EvidenceReceipt:
-        excerpt = check.model_dump_json()
-        return EvidenceReceipt(
-            evidence_id=self._invocation_id(
-                item,
-                item.role,
-                item.audit_round_num,
-                item.round_num,
-                "captured_check",
-                digest,
-                check.ordinal,
-                excerpt,
-            ),
-            kind="captured_check",
-            attempt=check.attempt,
-            source_locator=(self.stages_dir / "logs/events.ndjson").as_posix(),
-            source_sha256=digest,
-            excerpt=excerpt,
-            quote_spans=(),
-            excerpt_sha256=_excerpt_sha256(excerpt),
-            **self._invocation_fields(item, event, selected),
-        )
-
-    def _invocation_id(self, item: MemoryOutput, *details: object) -> str:
-        return _evidence_id(
-            self.state.run_id,
-            self.state.run_key_name,
-            self.node.id,
-            item.task_id,
-            *details,
-        )
-
-    def _invocation_fields(
-        self, item: MemoryOutput, event: JsonObject | None, selected: bool | None
-    ) -> _InvocationFields:
-        return _InvocationFields(
             task_id=item.task_id,
             role=item.role,
             round_num=item.round_num,
@@ -427,11 +336,7 @@ class NodeWork:
 def _record_missing_reviews(
     reviewers: set[str], receipts: list[EvidenceReceipt], missing: dict[str, list[str]]
 ) -> None:
-    verified = {
-        r.task_id
-        for r in receipts
-        if r.kind == "agent_output" and r.role == "reviewer" and r.selected
-    }
+    verified = {r.task_id for r in receipts if r.role == "reviewer" and r.selected}
     if absent := reviewers - verified:
         missing[
             "verified final review unavailable. Earlier claims cannot establish resolution alone"
@@ -449,17 +354,6 @@ def _attempt_count(event: JsonObject | None) -> int | None:
 
 def _evidence_id(*parts: object) -> str:
     return "e-" + digest_payload(parts)[:24]
-
-
-def _excerpt_sha256(excerpt: str) -> str:
-    return hashlib.sha256(excerpt.encode()).hexdigest()
-
-
-def _accepted_checks(event: JsonObject) -> CheckCapture | None:
-    try:
-        return CheckCapture.from_event(event.get("checks"), event.get("attempt_count"))
-    except ValueError:
-        return CheckCapture(incomplete=True)
 
 
 def _review_spans(text: str, original: str) -> QuoteSpans:

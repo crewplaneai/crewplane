@@ -46,31 +46,15 @@ def identity():
     )
 
 
-@pytest.mark.parametrize("kind", ["framework_outcome", "provider_process"])
-def test_metadata_alone_cannot_support_a_lesson(identity, kind):
-    packet = packet_for(identity)
-    packet = packet.model_copy(
-        update={"evidence": (packet.evidence[0].model_copy(update={"kind": kind}),)}
-    )
-    candidate = compatible_lesson(
-        title="Staging", body="Keep backups.", evidence_ids=("e-0",)
-    )
-    with pytest.raises(ValueError, match="work evidence"):
-        classify_candidates(
-            lesson_document(candidate), packet, (), Path("/project/MEMORY.md"), identity
-        )
-
-
-def test_mixed_metadata_and_work_citations_keep_only_contributing_warnings(identity):
+def test_only_cited_answers_contribute_warnings(identity):
     from crewplane.core.memory.packets import NodeEvidenceContext
 
-    packet = packet_for(identity, rounds=3)
-    agent, metadata, unrelated = packet.evidence
+    packet = packet_for(identity, rounds=2)
+    agent, unrelated = packet.evidence
     packet = packet.model_copy(
         update={
             "evidence": (
                 agent,
-                metadata.model_copy(update={"kind": "framework_outcome"}),
                 unrelated.model_copy(update={"node_id": "failed"}),
             ),
             "nodes": (
@@ -85,7 +69,7 @@ def test_mixed_metadata_and_work_citations_keep_only_contributing_warnings(ident
         }
     )
     candidate = compatible_lesson(
-        title="Staging", body="Keep backups.", evidence_ids=("e-0", "e-1")
+        title="Staging", body="Keep backups.", evidence_ids=("e-0", "failed")
     )
     with pytest.raises(ValueError, match="Unknown"):
         classify_candidates(
@@ -99,39 +83,6 @@ def test_mixed_metadata_and_work_citations_keep_only_contributing_warnings(ident
         identity,
     )
     assert PARTIAL_VERIFICATION not in proposal.qualifications
-
-
-def test_check_cannot_authorize_a_replacement_even_with_an_exact_quote(identity):
-    from crewplane.architecture.contracts.checks import CheckObservation
-
-    (section,) = section_markdown("MEMORY.md", b"- Keep one backup.\n")
-    observation = CheckObservation(
-        result="passed", ordinal=1, passed=1, failed=0, skipped=0
-    )
-    packet = packet_for(identity, text=observation.model_dump_json())
-    check = packet.evidence[0].model_copy(
-        update={"kind": "captured_check", "attempt": 1, "quote_spans": ()}
-    )
-    candidate = compatible_lesson(
-        title="Staging",
-        body="Keep two backups.",
-        evidence_ids=("e-0",),
-        comparison=LessonComparison(
-            decision="replace",
-            section_ids=(section.identity,),
-            authority_evidence_id="e-0",
-            authority_quote=check.excerpt,
-        ),
-    )
-    with pytest.raises(ValueError, match="Unknown"):
-        classify_candidates(
-            lesson_document(candidate),
-            packet.model_copy(update={"evidence": (check,)}),
-            (section,),
-            Path("/project/MEMORY.md"),
-            identity,
-            supplied_section_ids=frozenset({section.identity}),
-        )
 
 
 def test_partial_failure_never_changes_saved_advice(identity):
@@ -172,663 +123,70 @@ def packet_for(identity, rounds=1, text=None, first_qualifications=()):
     ).seal()
 
 
-def checked_packet(identity, answer, observations):
-    from crewplane.architecture.contracts.checks import CheckObservation
+def test_architectural_constraint_needs_only_the_contributing_answers(identity):
+    rule = "Keep generated heading fragments distinct from explicit HTML anchors."
+    packet = packet_for(identity, text=rule)
+    lesson = LessonProposal(
+        title="Link targets",
+        body=rule,
+        evidence_ids=("e-0",),
+        comparison=LessonComparison(decision="compatible"),
+    )
 
-    packet = packet_for(identity, text=answer)
-    evidence = list(packet.evidence)
-    for index, (observation, coordinates) in enumerate(observations, 1):
-        check = CheckObservation(
-            **{
-                "targets": ("test_policy",),
-                "result": "passed",
-                "passed": 1,
-                "failed": 0,
-                "skipped": 0,
-                "ordinal": index,
-                **observation,
+    (proposal,) = classify_candidates(
+        lesson_document(lesson), packet, (), Path("/project/MEMORY.md"), identity
+    )
+
+    assert proposal.disposition == "pending"
+    assert proposal.evidence == (packet.evidence[0].binding(),)
+    assert proposal.markdown == f"- {rule}"
+
+
+@pytest.mark.parametrize(
+    "extra", [{"basis": "adopted_decision"}, {"required_checks": []}]
+)
+def test_candidate_rejects_obsolete_fields(extra):
+    with pytest.raises(ValueError, match="Extra inputs"):
+        LessonProposal.model_validate(
+            {
+                "title": "Backups",
+                "body": "Keep two backups.",
+                "evidence_ids": ["e-0"],
+                "comparison": {"decision": "compatible"},
+                **extra,
             }
         )
-        evidence.append(
-            evidence_receipt(check.model_dump_json()).model_copy(
-                update={
-                    "kind": "captured_check",
-                    "evidence_id": f"hidden-{index}",
-                    "quote_spans": (),
-                    "attempt": check.attempt,
-                    **coordinates,
-                }
-            )
-        )
-    return packet.model_copy(update={"evidence": tuple(evidence)})
 
 
-@pytest.mark.parametrize(
-    ("changes", "coordinates", "supported"),
-    [
-        ({}, {}, True),
-        ({"incomplete": True}, {}, False),
-        ({"passed": 2}, {}, False),
-        ({"skipped": 1}, {}, False),
-        ({"targets": ()}, {}, False),
-        ({"targets": ("test_other",)}, {}, False),
-        ({"targets": ("test_policy", "test_other")}, {}, False),
-        ({"attempt": 2}, {}, False),
-        ({}, {"node_id": "other"}, False),
-        ({}, {"task_id": "beta"}, False),
-        ({}, {"round_num": 2}, False),
-        ({}, {"audit_round_num": 2}, False),
-    ],
-)
-def test_fix_without_result_quote_requires_exact_independent_support(
-    identity, changes, coordinates, supported
-):
-    packet = checked_packet(
-        identity,
-        "Corrected the offset error. Ran test_policy.",
-        [(changes, coordinates)],
-    )
-    fix = compatible_lesson(
-        title="Offsets",
-        body="Apply edits in reverse to preserve offsets.",
-        basis="demonstrated_fix",
-        evidence_ids=("e-0",),
-        required_checks=({"answer_id": "e-0", "target": "test_policy"},),
-    )
-    (result,) = classify_candidates(
-        lesson_document(fix), packet, (), Path("/project/MEMORY.md"), identity
-    )
-    assert result.disposition == ("pending" if supported else "unsaved")
-    assert "hidden-1" not in packet.answer_input()
-    with pytest.raises(ValueError, match="work evidence"):
-        classify_candidates(
-            lesson_document(fix.model_copy(update={"evidence_ids": ("hidden-1",)})),
-            packet,
-            (),
-            Path("/project/MEMORY.md"),
-            identity,
-        )
-
-
-@pytest.mark.parametrize(
-    "case", ["no-check", "omitted-target", "invented", "failed-recheck", "later-review"]
-)
-def test_unverified_fix_does_not_block_an_independent_decision(identity, case):
-    observations = [] if case == "no-check" else [({}, {})]
-    if case in {"failed-recheck", "later-review"}:
-        observations.append(
-            (
-                {"result": "failed", "passed": 0, "failed": 1},
-                {"role": "reviewer"} if case == "later-review" else {},
-            )
-        )
-    packet = checked_packet(
-        identity,
-        "Retried test_policy_other" if case == "invented" else "test_policy passed",
-        observations,
-    )
-    fix = compatible_lesson(
-        title="Policy",
-        body="Validate missing steps.",
-        basis="demonstrated_fix",
-        evidence_ids=("e-0",),
-        required_checks=()
-        if case == "omitted-target"
-        else ({"answer_id": "e-0", "target": "test_policy"},),
-    )
-    decision = compatible_lesson(
-        title="Staging", body="Keep backups.", evidence_ids=("e-0",)
-    )
-    rejected, accepted = classify_candidates(
-        lesson_document(fix, decision), packet, (), Path("/project/MEMORY.md"), identity
-    )
-    assert rejected.disposition == "unsaved"
-    assert accepted.disposition == "pending"
-
-
-def test_semantic_guidance_needs_no_test_or_test_reference(identity):
-    result = "Both the transcript and the speaker index now use the corrected title."
-    packet = packet_for(
-        identity, text=f"Editors adopted the dual correction rule. {result}"
-    )
-    decision = compatible_lesson(
-        title="Titles",
-        body="Correct both records when a speaker changes their title.",
-        evidence_ids=("e-0",),
-    )
-    correction = compatible_lesson(
-        title="Index",
-        body="Refresh the speaker index after correcting the transcript.",
-        basis="demonstrated_fix",
-        evidence_ids=("e-0",),
-        required_checks=({"answer_id": "e-0", "result_quote": result},),
-    )
-    adopted, fixed = classify_candidates(
-        lesson_document(decision, correction), packet, (), Path("MEMORY.md"), identity
-    )
-    assert adopted.disposition == fixed.disposition == "pending"
-    assert adopted.verification is None
-    assert fixed.verification == "agent_reported"
-    assert result not in fixed.markdown
-
-
-INITIAL_REVIEW = {"round_num": 0, "role": "reviewer", "task_id": "alpha_reviewer_0"}
-
-
-@pytest.mark.parametrize(
-    ("observations", "incomplete", "expected"),
-    [
-        ([], False, "agent_reported"),
-        ([({"passed": 3}, {})], False, "agent_reported"),
-        (
-            [({"incomplete": True, "targets": (), "passed": 21}, {})],
-            True,
-            "agent_reported",
-        ),
-        ([({}, {})], True, "agent_reported"),
-        ([({}, {})], False, "independent"),
-        ([({"result": "failed", "failed": 1}, {})], True, None),
-        ([({"skipped": 1}, {})], False, None),
-        ([({"targets": (), "result": "failed", "failed": 2}, {})], True, None),
-        (
-            [({"target_sha256": "a" * 64}, {}), ({"target_sha256": "b" * 64}, {})],
-            False,
-            None,
-        ),
-        (
-            [({}, {}), ({"result": "failed", "failed": 1}, {"role": "reviewer"})],
-            True,
-            None,
-        ),
-        ([({"result": "failed", "failed": 1}, {}), ({}, {})], False, "independent"),
-        (
-            [({"result": "failed", "passed": 0, "failed": 1}, INITIAL_REVIEW)],
-            False,
-            None,
-        ),
-        (
-            [
-                ({"skipped": 1}, INITIAL_REVIEW),
-                ({}, {**INITIAL_REVIEW, "task_id": "beta_reviewer_0"}),
-            ],
-            False,
-            None,
-        ),
-        ([({"skipped": 1}, INITIAL_REVIEW), ({"passed": 2}, {})], False, None),
-        (
-            [({"result": "failed", "failed": 1}, INITIAL_REVIEW), ({}, {})],
-            False,
-            "independent",
-        ),
-        (
-            [({"skipped": 1}, INITIAL_REVIEW), ({}, INITIAL_REVIEW)],
-            False,
-            "agent_reported",
-        ),
-    ],
-)
-def test_cited_result_only_supplements_missing_positive_evidence(
-    identity, observations, incomplete, expected
-):
-    result = "The corrected rule preserved the original cancellation."
-    packet = checked_packet(identity, f"Ran test_policy. {result}", observations)
-    answer, *checks = packet.evidence
-    answer = answer.model_copy(update={"check_capture_incomplete": incomplete})
-    packet = packet.model_copy(update={"evidence": (answer, *checks)})
-    fix = compatible_lesson(
-        title="Cancellation",
-        body="Keep the original cancellation during summary printing.",
-        basis="demonstrated_fix",
-        evidence_ids=("e-0",),
-        required_checks=(
-            {"answer_id": "e-0", "target": "test_policy", "result_quote": result},
-        ),
-    )
-    (proposal,) = classify_candidates(
-        lesson_document(fix), packet, (), Path("MEMORY.md"), identity
-    )
-    assert proposal.disposition == ("pending" if expected else "unsaved")
-    assert proposal.verification == expected
-
-
-@pytest.mark.parametrize(
-    ("target", "quote"),
-    [
-        ("test_invented", "The result matched."),
-        ("test_policy", "The invented result matched."),
-        ("test_policy", "The result passed."),
-        ("test_policy", " "),
-        (None, "The invented result matched."),
-    ],
-)
-def test_result_must_come_from_the_cited_answer(identity, target, quote):
-    packet = packet_for(
-        identity, text="Ran test_policy. The result matched. It passed."
-    )
-    check = {"answer_id": "e-0", "result_quote": quote}
-    if target:
-        check["target"] = target
-    fix = compatible_lesson(
-        title="Policy",
-        body="Keep the existing policy.",
-        basis="demonstrated_fix",
-        evidence_ids=("e-0",),
-        required_checks=(check,),
-    )
-    (proposal,) = classify_candidates(
-        lesson_document(fix), packet, (), Path("MEMORY.md"), identity
-    )
-    assert proposal.disposition == "unsaved"
-
-
-def test_reported_result_cannot_authorize_a_conditional_decision_or_replacement(
-    identity,
-):
+@pytest.mark.parametrize("approval", ["approved", "different_quote", "joined_spans"])
+def test_replacement_cannot_be_bypassed_by_a_matching_addition(identity, approval):
     (section,) = section_markdown("MEMORY.md", b"- Keep one backup.\n")
-    approval = "Adopt two backups if test_policy passes."
-    packet = packet_for(identity, text=f"{approval} Both backups passed.")
-    check = {
-        "answer_id": "e-0",
-        "target": "test_policy",
-        "result_quote": "Both backups passed.",
-    }
-    decision = compatible_lesson(
-        title="Backups",
-        body="Keep two backups.",
-        evidence_ids=("e-0",),
-        required_checks=(check,),
+    quote = "Approved replacing one backup\n\nwith two."
+    text = (
+        "Approved replacing one backup with three."
+        if approval == "different_quote"
+        else quote
     )
-    replacement = decision.model_copy(
+    packet = packet_for(identity, text="x" * 5000 + text)
+    if approval == "joined_spans":
+        (item,) = packet.evidence
+        gap = item.excerpt.index("\n\n")
+        item = item.model_copy(
+            update={"quote_spans": ((0, gap), (gap + 2, len(item.excerpt)))}
+        )
+        packet = packet.model_copy(update={"evidence": (item,)}).seal()
+    addition = compatible_lesson(
+        title="Backups", body="Keep two backups.", evidence_ids=("e-0",)
+    )
+    replacement = addition.model_copy(
         update={
-            "basis": "demonstrated_fix",
             "comparison": LessonComparison(
                 decision="replace",
                 section_ids=(section.identity,),
                 authority_evidence_id="e-0",
-                authority_quote=approval,
-            ),
+                authority_quote=quote,
+            )
         }
-    )
-    addition = decision.model_copy(update={"basis": "demonstrated_fix"})
-    for candidates in ((decision,), (replacement, addition), (addition, replacement)):
-        proposed = classify_candidates(
-            lesson_document(*candidates),
-            packet,
-            (section,),
-            Path("MEMORY.md"),
-            identity,
-            supplied_section_ids=frozenset({section.identity}),
-        )
-        assert all(p.disposition != "pending" for p in proposed)
-
-
-QUALIFIED = "tests/test_backups.py::test_policy"
-DAILY = "tests/test_backups.py::TestDaily::test_policy"
-WEEKLY = "tests/test_backups.py::TestWeekly::test_policy"
-
-
-@pytest.mark.parametrize(
-    ("reference", "commands", "supported"),
-    [
-        (QUALIFIED, [(QUALIFIED, True)], True),
-        (DAILY, [("./tests//test_backups.py::TestDaily::test_policy", True)], True),
-        (DAILY, [(WEEKLY, True)], False),
-        (QUALIFIED, [("other/test_backups.py::test_policy", True)], False),
-        ("test_policy", [(DAILY, True), (WEEKLY, True)], False),
-        ("test_policy", [(DAILY, None), (WEEKLY, True)], False),
-        (DAILY, [(DAILY, True), (WEEKLY, False)], True),
-        (DAILY, [(DAILY, True), (DAILY, False)], False),
-        ("test_policy", [(QUALIFIED, False), (QUALIFIED, True)], True),
-        ("test_policy", [(QUALIFIED, True), (QUALIFIED, None)], False),
-        ("test_policy", [(f"{DAILY} {WEEKLY}", True)], False),
-        ("test_policy", [(f"{DAILY} -k policy", True)], False),
-        ("test_policy", [(f"{DAILY}[linux]", True)], False),
-        ("test_policy", [(f"../{DAILY}", True)], False),
-        ("test_policy", [("tests/test_backups.py", False), (QUALIFIED, True)], True),
-    ],
-)
-def test_check_must_match_the_cited_reference(identity, reference, commands, supported):
-    packet = checked_packet(identity, f"Ran {reference}.", codex_observations(commands))
-    assert_policy_verification(identity, packet, supported, target=reference)
-
-
-@pytest.mark.parametrize(
-    ("target", "recheck", "passed", "expected"),
-    [
-        (f"{DAILY}[linux]", DAILY, False, None),
-        (f"{DAILY}[linux]", DAILY, None, None),
-        ("test_policy[linux]", DAILY, False, None),
-        ("test_policy[linux::x86]", DAILY, False, None),
-        (f"{DAILY}[linux]", DAILY, True, "agent_reported"),
-        (f"{DAILY}[linux]", WEEKLY, False, "agent_reported"),
-        (f"/project/{DAILY}", DAILY, False, None),
-        (f"/project/{DAILY}", DAILY, None, None),
-        (f"/project/{DAILY}[linux]", DAILY, False, None),
-        (f"/project/{DAILY}", DAILY, True, "agent_reported"),
-        (f"/project/{DAILY}", WEEKLY, False, "agent_reported"),
-        ("TestDaily::test_policy", DAILY, False, None),
-        ("TestDaily::test_policy[linux]", DAILY, None, None),
-        (f"/snapshot/{DAILY}", DAILY, False, None),
-        (f"/snapshot[1]/{DAILY}", DAILY, False, None),
-        (f"/snapshot/{DAILY}", DAILY, None, None),
-        (f"/snapshot/{DAILY}", "test_jobs.py::test_other", False, "agent_reported"),
-    ],
-)
-def test_reported_result_respects_rechecks(identity, target, recheck, passed, expected):
-    selector = DAILY + target.partition("test_policy")[2]
-    observations = codex_observations([(selector, True), (recheck, passed)])
-    assert_reported_result(identity, target, observations, expected)
-
-
-@pytest.mark.parametrize(
-    ("target", "recheck", "reviewer", "expected"),
-    [
-        ("tests/test_backups.py", False, False, None),
-        ("tests/test_backups.py", None, True, None),
-        ("tests/test_backups.py::TestDaily", False, True, None),
-        ("tests/test_backups.py", True, False, "agent_reported"),
-        (f"tests/../{DAILY}", False, False, None),
-        (f"/project/tests/../{DAILY}", None, True, None),
-    ],
-)
-def test_unfocused_citation_respects_focused_rechecks(
-    identity, target, recheck, reviewer, expected
-):
-    observations = codex_observations([(target, True), (DAILY, recheck)], reviewer)
-    assert_reported_result(identity, target, observations, expected)
-
-
-@pytest.mark.parametrize(
-    ("review", "current", "expected"),
-    [
-        ([(DAILY, False), (WEEKLY, True)], "tests/test_backups.py", None),
-        ([(DAILY, None), (WEEKLY, True)], "tests/test_backups.py", None),
-        ([(DAILY, False)], WEEKLY, None),
-        ([(DAILY, False)], DAILY, "independent"),
-        (
-            [(DAILY, False), (WEEKLY, True), (DAILY, True)],
-            "tests/test_backups.py",
-            "agent_reported",
-        ),
-    ],
-)
-def test_prior_failure_requires_a_focused_pass_of_the_same_test(
-    identity, review, current, expected
-):
-    observations = [(check, INITIAL_REVIEW) for check, _ in codex_observations(review)]
-    observations.extend(codex_observations([(current, True)]))
-    assert_reported_result(identity, "test_policy", observations, expected)
-
-
-@pytest.mark.parametrize("failed", [DAILY, "tests/test_backups.py::TestDaily"])
-@pytest.mark.parametrize(
-    ("recheck", "expected"), [(DAILY, "agent_reported"), (WEEKLY, None)]
-)
-def test_later_review_resolves_only_the_matching_failure(
-    identity: LearningIdentity, failed: str, recheck: str, expected: str | None
-) -> None:
-    failure, _ = codex_observations([(failed, False)])[0]
-    checks = codex_observations(
-        [("tests/test_backups.py", True), (recheck, True)], reviewer=True
-    )
-    assert_reported_result(
-        identity, DAILY, [(failure, INITIAL_REVIEW), *checks], expected
-    )
-
-
-@pytest.mark.parametrize("result", [False, None], ids=["failure", "skip"])
-@pytest.mark.parametrize(
-    ("initial", "recheck", "expected"),
-    [
-        (DAILY, DAILY, "independent"),
-        (DAILY, WEEKLY, None),
-        (DAILY, "other/test_backups.py::TestDaily::test_policy", None),
-        (f"{DAILY} -k policy", WEEKLY, None),
-    ],
-)
-def test_only_the_cited_test_can_clear_an_aggregate_failure_or_skip(
-    identity: LearningIdentity,
-    result: bool | None,
-    initial: str,
-    recheck: str,
-    expected: str | None,
-) -> None:
-    observations = codex_observations(
-        [(initial, True), ("tests/test_backups.py::TestDaily", result)]
-    )
-    review, _ = codex_observations([(recheck, True)])[0]
-    observations.append((review, {"role": "reviewer", "task_id": "alpha_reviewer_0"}))
-
-    assert_reported_result(identity, "test_policy", observations, expected)
-    assert_replacement_approval(
-        identity,
-        "Approve two backups if test_policy passes.",
-        observations,
-        True,
-        expected is not None,
-    )
-
-
-def test_earlier_review_cannot_clear_an_aggregate_with_a_different_test(
-    identity: LearningIdentity,
-) -> None:
-    review = codex_observations(
-        [("tests/test_backups.py::TestDaily", False), (WEEKLY, True)]
-    )
-    observations = [(check, INITIAL_REVIEW) for check, _ in review]
-    daily, coordinates = codex_observations([(DAILY, True)])[0]
-    observations.append(({**daily, "passed": 2}, coordinates))
-
-    assert_reported_result(identity, "test_policy", observations, None)
-
-
-def assert_reported_result(identity, target, observations, expected):
-    result = "The daily backup preserved file permissions."
-    packet = checked_packet(identity, f"Ran {target}. {result}", observations)
-    fix = compatible_lesson(
-        title="Backups",
-        body="Preserve file permissions in daily backups.",
-        basis="demonstrated_fix",
-        evidence_ids=("e-0",),
-        required_checks=(
-            {"answer_id": "e-0", "target": target, "result_quote": result},
-        ),
-    )
-    (proposal,) = classify_candidates(
-        lesson_document(fix),
-        packet,
-        (),
-        Path("/project/.crewplane/memory/MEMORY.md"),
-        identity,
-        project_root=Path("/project"),
-    )
-    assert proposal.disposition == ("pending" if expected else "unsaved")
-    assert proposal.verification == expected
-
-
-def test_check_accepts_a_colon_before_the_reported_result(identity):
-    packet = checked_packet(
-        identity, f"{DAILY}: passed.", codex_observations([(DAILY, True)])
-    )
-    assert_policy_verification(identity, packet, True, target=DAILY)
-
-
-@pytest.mark.parametrize(
-    "mention",
-    [
-        DAILY,
-        f"{DAILY}[linux]",
-        "test_policy_extra",
-        "test_policy::test_other",
-        "test_policy.py",
-        "test_policy[linux]",
-    ],
-)
-def test_cannot_shorten_a_cited_reference_to_a_bare_name(identity, mention):
-    packet = checked_packet(
-        identity, f"Ran {mention}.", codex_observations([(WEEKLY, True)])
-    )
-    assert_policy_verification(identity, packet, False)
-
-
-@pytest.mark.parametrize(
-    "scope",
-    [
-        "tests/",
-        "tests/test_backups.py",
-        f"../{DAILY}",
-        f"{DAILY}[linux]",
-        f"{DAILY} {WEEKLY}",
-        f"{DAILY} -k policy",
-    ],
-)
-@pytest.mark.parametrize("result", [False, None])
-@pytest.mark.parametrize("reviewer", [False, True])
-def test_uncertain_recheck_precludes_saving(identity, scope, result, reviewer):
-    observations = codex_observations([(DAILY, True), (scope, result)], reviewer)
-    packet = checked_packet(identity, f"Ran {DAILY}.", observations)
-    assert_policy_verification(identity, packet, False, target=DAILY)
-
-
-def codex_observations(commands, reviewer=False):
-    from crewplane.adapters.invokers.cli_invoker.providers.codex_checks import (
-        capture_checks,
-    )
-    from crewplane.architecture.contracts import CommandResult
-
-    outcomes = {True: "passed", False: "failed", None: "skipped"}
-    events = [
-        json.dumps(
-            {
-                "type": "item.completed",
-                "item": {
-                    "type": "command_execution",
-                    "command": f"pytest {selector}",
-                    "aggregated_output": f"1 {outcomes[passed]} in 0.1s",
-                    "exit_code": int(passed is False),
-                    "status": "failed" if passed is False else "completed",
-                },
-            }
-        )
-        for selector, passed in commands
-    ]
-    capture = capture_checks(CommandResult(0, "\n".join(events), ""))
-    assert len(capture.observations) == len(commands)
-    assert "private_marker" not in capture.model_dump_json()
-    assert "private-repo" not in capture.model_dump_json()
-    return [
-        (item.model_dump(), {"role": "reviewer"} if reviewer and index else {})
-        for index, item in enumerate(capture.observations)
-    ]
-
-
-def assert_policy_verification(identity, packet, supported, target="test_policy"):
-    fix = compatible_lesson(
-        title="Policy",
-        body="Validate missing steps.",
-        basis="demonstrated_fix",
-        evidence_ids=("e-0",),
-        required_checks=({"answer_id": "e-0", "target": target},),
-    )
-    (result,) = classify_candidates(
-        lesson_document(fix), packet, (), Path("/project/MEMORY.md"), identity
-    )
-    assert result.disposition == ("pending" if supported else "unsaved")
-
-
-@pytest.mark.parametrize("peer_first", [True, False])
-@pytest.mark.parametrize("later_round", [True, False])
-@pytest.mark.parametrize("overflow", [True, False])
-def test_failed_peer_requires_a_sequenced_recheck(
-    identity, peer_first, later_round, overflow
-):
-    failed = {"result": "failed", "passed": 0, "failed": 1}
-    if overflow:
-        failed.update(
-            targets=tuple(f"test_{i}" for i in range(8)),
-            incomplete=True,
-            failed=9,
-        )
-    failure = (failed, {"task_id": "beta"})
-    observations = [failure, ({}, {})]
-    if not peer_first:
-        observations.reverse()
-    packet = checked_packet(identity, "test_policy passed", observations)
-    if later_round:
-        packet = packet.model_copy(
-            update={
-                "evidence": tuple(
-                    item.model_copy(update={"round_num": 2})
-                    if item.task_id != "beta"
-                    else item
-                    for item in packet.evidence
-                )
-            }
-        )
-    fix = compatible_lesson(
-        title="Policy",
-        body="Validate missing steps.",
-        basis="demonstrated_fix",
-        evidence_ids=("e-0",),
-        required_checks=({"answer_id": "e-0", "target": "test_policy"},),
-    )
-    (result,) = classify_candidates(
-        lesson_document(fix), packet, (), Path("/project/MEMORY.md"), identity
-    )
-    assert result.disposition == ("pending" if later_round else "unsaved")
-
-
-@pytest.mark.parametrize(
-    ("commands", "supported"),
-    [
-        ([], False),
-        ([(QUALIFIED, False)], False),
-        ([(QUALIFIED, None)], False),
-        ([("tests/test_exports.py::test_other", True)], False),
-        ([(QUALIFIED, True)], True),
-        ([(QUALIFIED, True), (QUALIFIED, False)], False),
-        ([(QUALIFIED, False), (QUALIFIED, True)], True),
-    ],
-)
-def test_conditional_approval_keeps_matching_additions_blocked(
-    identity, commands, supported
-):
-    quote = "Adopt two backups if test_policy passes."
-    assert_replacement_approval(
-        identity,
-        quote,
-        codex_observations(commands) if commands else [],
-        True,
-        supported,
-    )
-
-
-def test_unconditional_approval_with_build_assignment(identity):
-    quote = (
-        "We approved two backups and the race-test command make test TEST_PROFILE=race."
-    )
-    assert_replacement_approval(identity, quote, [], False, True)
-
-
-def assert_replacement_approval(identity, quote, observations, required, supported):
-    (section,) = section_markdown("MEMORY.md", b"- Keep one backup.\n")
-    packet = checked_packet(identity, "x" * 5000 + quote, observations)
-    addition = compatible_lesson(
-        title="Backups", body="Keep two backups.", evidence_ids=("e-0",)
-    )
-    replacement = compatible_lesson(
-        title=addition.title,
-        body=addition.body,
-        evidence_ids=addition.evidence_ids,
-        required_checks=({"answer_id": "e-0", "target": "test_policy"},)
-        if required
-        else (),
-        comparison=LessonComparison(
-            decision="replace",
-            section_ids=(section.identity,),
-            authority_evidence_id="e-0",
-            authority_quote=quote,
-        ),
     )
     for pair in permutations((replacement, addition)):
         proposals = classify_candidates(
@@ -839,42 +197,15 @@ def assert_replacement_approval(identity, quote, observations, required, support
             identity,
             supplied_section_ids=frozenset({section.identity}),
         )
-        assert [p.operation for p in proposals if p.disposition == "pending"] == (
-            ["update"] if supported else []
-        )
-
-
-@pytest.mark.parametrize(
-    "scope",
-    [
-        "tests/test_backups.py -k TEST_BACKUPS",
-        "tests/test_backups.py -k 'policy or test_restore'",
-        "tests/test_backups.py::BackupTests",
-    ],
-)
-@pytest.mark.parametrize("result", [False, None])
-def test_uncertain_negative_recheck_blocks_focused_pass(identity, scope, result):
-    first = "tests/test_backups.py::BackupTests::test_policy"
-    observations = codex_observations([(first, True), (scope, result)])
-    packet = checked_packet(identity, "Ran test_policy.", observations)
-    assert_policy_verification(identity, packet, False)
-    assert_replacement_approval(
-        identity,
-        "Approve two backups if test_policy passes.",
-        observations,
-        True,
-        False,
-    )
-
-
-def test_retiring_test_as_release_gate_is_an_unconditional_decision(identity):
-    assert_replacement_approval(
-        identity,
-        "Approved two backups and retiring test_legacy as a release gate.",
-        [],
-        False,
-        True,
-    )
+        update = next(p for p in proposals if p.operation == "update")
+        if approval == "approved":
+            assert update.disposition == "pending"
+        else:
+            assert update.disposition == "unsaved"
+            assert update.reason == "replacement_requires_contiguous_approval"
+        other = next(p for p in proposals if p.operation == "add")
+        assert other.duplicate_of == update.proposal_id
+        assert other.disposition == "duplicate"
 
 
 def test_rejected_replacement_still_disputes_a_different_rule(identity):
@@ -1487,7 +818,6 @@ def test_reminder_keeps_scope_when_grouping_a_replacement(
         identity, rounds=2, text=decision, first_qualifications=(PARTIAL_VERIFICATION,)
     )
     update = LessonProposal(
-        basis="adopted_decision",
         title="Staging checks",
         body=revised,
         evidence_ids=("e-1",),
@@ -1603,7 +933,6 @@ def test_replacements_of_distinct_rules_cannot_publish_the_same_advice(
     packet = packet_for(identity, text=quote)
     updates = [
         LessonProposal(
-            basis="adopted_decision",
             title="Backups",
             body=body,
             evidence_ids=("e-0",),
@@ -1651,7 +980,6 @@ def test_extractor_must_supply_a_comparison_decision(comparison):
     candidate = {
         "title": "Policy",
         "body": "Read the checklist.",
-        "basis": "adopted_decision",
         "evidence_ids": ["e-0"],
     }
     if comparison is not None:
@@ -1664,7 +992,6 @@ def test_headingless_replacement_retains_the_proposal_and_independent_add(identi
     packet = packet_for(identity)
     (section,) = section_markdown("policy.md", b"- Require verbal approval.\n")
     update = LessonProposal(
-        basis="adopted_decision",
         title="Approval",
         body="Use the checklist.",
         evidence_ids=("e-0",),
@@ -1676,7 +1003,6 @@ def test_headingless_replacement_retains_the_proposal_and_independent_add(identi
         ),
     )
     addition = LessonProposal(
-        basis="adopted_decision",
         title="Ledger",
         body="Record decisions.",
         evidence_ids=("e-0",),
@@ -2019,7 +1345,6 @@ def test_scoped_comparison_uses_host_section_references(identity, decision):
         else "",
     )
     candidate = LessonProposal(
-        basis="adopted_decision",
         title="Additional release checks",
         body="On staging, run both checks.",
         evidence_ids=("e-0",),
@@ -2075,7 +1400,6 @@ def test_replacement_comparison_resolves_links_from_the_destination(
         text=replacement_decision(section.markdown, "Read the [guide](guide.md)."),
     )
     candidate = LessonProposal(
-        basis="adopted_decision",
         title="Release checks",
         body="Read the [guide](guide.md).",
         evidence_ids=("e-0",),
@@ -2122,7 +1446,6 @@ def test_replacement_needs_the_complete_supplied_rule(identity, omitted):
     assert (target.path in context) is not omitted
     assert (target.identity in context) is not omitted
     update = LessonProposal(
-        basis="adopted_decision",
         title="Retention",
         body=advice,
         evidence_ids=("e-0",),
@@ -2167,46 +1490,55 @@ def test_replacement_needs_the_complete_supplied_rule(identity, omitted):
 
 
 @pytest.mark.parametrize(
-    "mutation",
+    ("mutation", "error"),
     [
-        "unknown_section",
-        "missing_authority",
-        "uncited",
-        "different_quote",
-        "joined_spans",
+        ("unknown_section", "Unknown current-memory section"),
+        ("missing_authority", "Replacement authority must cite"),
+        ("uncited", "Replacement authority must cite"),
     ],
 )
-def test_replacement_cannot_invent_host_references(identity, mutation):
+def test_replacement_cannot_invent_host_references(identity, mutation, error):
     packet = packet_for(identity, rounds=2 if mutation == "uncited" else 1)
-    if mutation == "joined_spans":
-        (item,) = packet.evidence
-        item = item.model_copy(
-            update={"quote_spans": ((0, 8), (19, len(item.excerpt)))}
-        )
-        packet = packet.model_copy(update={"evidence": (item,)})
     (section,) = section_markdown("policy.md", b"- Keep the old rule.\n")
     comparison = LessonComparison(
         decision="replace",
         section_ids=("f" * 64 if mutation == "unknown_section" else section.identity,),
         authority_evidence_id="absent" if mutation == "missing_authority" else "e-0",
-        authority_quote="Never observed."
-        if mutation == "different_quote"
-        else packet.evidence[0].quote,
+        authority_quote=packet.evidence[0].quote,
     )
     candidate = LessonProposal(
-        basis="adopted_decision",
         title="Rule",
         body="Use a different rule.",
         evidence_ids=("e-1",) if mutation == "uncited" else ("e-0",),
         comparison=comparison,
     )
-    with pytest.raises(ValueError):
+    with pytest.raises(ValueError, match=error):
         classify_candidates(
             lesson_document(candidate),
             packet,
             (section,),
             Path("/project/.crewplane/memory/MEMORY.md"),
             identity,
+            supplied_section_ids=frozenset({section.identity}),
+        )
+
+
+@pytest.mark.parametrize(
+    "decision", ["compatible", "equivalent", "conflict", "unsupported"]
+)
+@pytest.mark.parametrize(
+    ("authority_id", "quote"),
+    [("e-0", ""), (None, "Approved."), ("e-0", "Approved.")],
+)
+def test_only_replacements_may_carry_authority(decision, authority_id, quote):
+    with pytest.raises(ValueError, match="Only replacements"):
+        LessonComparison(
+            decision=decision,
+            section_ids=("a" * 64,),
+            authority_evidence_id=authority_id,
+            authority_quote=quote,
+            explanation="Staging checks differ.",
+            missing_decision="Decide which staging check applies.",
         )
 
 
@@ -2231,7 +1563,6 @@ def test_incomplete_semantic_decisions_are_rejected(payload):
             {
                 "title": "Staging checks",
                 "body": "Run a staging check.",
-                "basis": "adopted_decision",
                 "evidence_ids": ["e-0"],
                 "comparison": payload,
             }

@@ -229,27 +229,26 @@ After recording the parent run result, finishing cleanup, and releasing the
 execution lock, Crewplane verifies the retained outputs and runs one internal
 extraction workflow. Both successful and failed workflows can supply evidence.
 
-- **What learning sees:** Only answer IDs, complete agent answers (including
-  earlier review rounds and original reviewer qualifications), and relevant
-  current lessons. Host checks, task prompts, and logs stay local unless an
-  agent included them in an answer.
+- **What learning sees** — The extractor learns from complete agent answers
+  and cites them by ID. These include earlier review rounds and original
+  reviewer qualifications. The extractor uses current lessons only for
+  comparison. Task prompts and command logs stay local unless an agent
+  includes them in an answer.
 - **Provider and reasoning:** Both recall and learning default to the first
   participating executor, or `settings.memory.extractor` if set. With the
   built-in CLI invoker, Codex and Claude memory workflows default to `high`
   reasoning unless your agent command already sets reasoning or does not accept
   that argument.
-- **What qualifies as a lesson:** Crewplane looks for two kinds of durable
-  guidance (up to five proposals per run):
-  - **Demonstrated fixes:** Explain what failed, why it failed, and how to
-    prevent it. New compatible lessons can cite a specific observed correction
-    without an automated test, and run reports mark lessons that rely on an
-    agent’s account. Replacements based on fixes require independently verified
-    focused passing tests (the built-in Codex integration can capture focused
-    pytest passes and counts automatically; other providers still supply
-    agent-reported evidence and adopted decisions).
-  - **Adopted decisions:** Explain what the project decided, where it applies,
-    and its conditions or exceptions. Passing tests alone do not establish a
-    policy; tests are only required when approval depends on them.
+- **What qualifies as a lesson** — The extractor proposes up to five rules
+  that could change a future decision. Examples include a failure mechanism,
+  an architectural constraint, an observed correction or an adopted project
+  convention. It considers later corrections and disagreements and may return
+  no lessons.
+- **What Crewplane verifies** — Crewplane checks the sources and citations.
+  The extractor judges the facts and whether the answers establish approval
+  and satisfy its conditions. A pending condition leaves a proposed change to
+  an existing rule unresolved. Learning works the same across providers,
+  regardless of test names or command activity.
 - **Verification warnings:** If a contributing invocation failed, run reports
   show a verification warning beside affected lessons while keeping the warning
   out of saved Markdown.

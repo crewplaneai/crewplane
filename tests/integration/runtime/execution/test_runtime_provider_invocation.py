@@ -251,7 +251,6 @@ def test_failure_telemetry_counts_partial_private_provider_output(
     failed_event = next(
         event for event in events if event.event_type == EventType.INVOCATION_FAILED
     )
-    assert failed_event.payload.checks is None
     assert failed_event.payload.visible_estimate_tokens == (
         estimate_token_count(len(prompt)) + estimate_token_count(len(partial_output))
     )
@@ -308,7 +307,7 @@ def test_provider_invocation_uses_compiled_provider_record_model(
     asyncio.run(run_provider_call(request))
 
     assert invoker.models == [None]
-    assert invoker.contexts[0].check_recorder is not None
+    assert invoker.contexts[0].usage_recorder is not None
     assert (
         request.runtime_context.runtime_publications.take_invocations("node.a")[
             request.output_file

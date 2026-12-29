@@ -50,10 +50,10 @@ flowchart LR
     md["Editable Markdown (.crewplane/memory/)"] --> recall["1. Preflight recall (frozen snapshot + batched selector)"]
     recall --> plan["Compiled plan + workflow signature"]
     plan --> parent["2. Parent workflow run"]
-    parent --> evidence["Verified local evidence packet"]
-    evidence --> learn["3. Post-run learning (isolated extractor)"]
-    md -. "Fresh snapshot" .-> learn
-    learn --> pub["Guarded publication + local permissions"]
+    parent --> evidence["Verify published answers"]
+    evidence -->|Answer IDs and text| learn["3. Post-run learning (isolated extractor)"]
+    md -. "Current lessons for comparison" .-> learn
+    learn --> pub["Validate citations, classify the batch and publish eligible changes"]
     pub --> md
     pub --> report["Run summary + learning receipt"]
 ```
@@ -62,7 +62,7 @@ flowchart LR
 | --- | --- |
 | `.crewplane/memory/*.md` | Single source of truth for current project lessons. |
 | Compiled plan and `preflight/memory-selection.json` | Exact frozen text and source locations delivered to each participating role. |
-| `manifests/memory/evidence.json` | Local **evidence packet** binding verified parent answers, frozen task scope, and captured test checks. |
+| `manifests/memory/evidence.json` | Local **evidence packet** binding complete answers to their sources and recording task scope and execution context. |
 | `.crewplane/memory-state/permissions.json` | Checkout-scoped **local edit permissions** recording which exact lesson revisions Crewplane may update or file automatically. |
 | `memory-learning.json` and `logs/summary.md` | Auditable learning report showing saved changes, duplicates, warnings, and conflicts for manual review. |
 
@@ -108,26 +108,43 @@ discarded provider retry attempts. For reviewers, Crewplane binds both the
 normalized review used during execution and the original unedited answer so
 reviewer qualifications are preserved.
 
-The extractor prompt receives only answer IDs, complete agent answers, and
-current lessons from a fresh Markdown snapshot for comparison. Frozen task
-scope, host lifecycle context, and captured test observations stay in the local
-evidence packet rather than entering the extractor prompt. The model evaluates
-demonstrated fixes and adopted decisions; Crewplane then validates answer
-citations, verbatim approval quotes, and (when required for test-backed
-replacements) independent focused test passes captured by the provider adapter.
+The extractor learns only from complete agent answers, each with a stable ID.
+It uses current lessons from a fresh Markdown snapshot for comparison. Frozen
+task scope and execution diagnostics stay local. The extractor weighs later
+corrections and disagreements, judges scope and decides whether the answers
+establish explicit approval and fulfillment of any conditions.
+
+Crewplane validates every citation, including those on discarded proposals.
+For a replacement it checks the approval against one contiguous passage in
+the cited answer. A reviewer can supply this passage only in a substantive
+issue body. A failed quotation check keeps the replacement in the batch so
+a matching addition cannot bypass it.
 
 ```mermaid
 flowchart TD
-    snapshot["Fresh Markdown snapshot"] --> extract["One extraction pass"]
-    evidence["Verified run evidence"] --> extract
+    parent["Completed workflow"] --> answers["Verify complete agent answers"]
+    answers -->|Answer IDs and text| extract["Extract durable lessons"]
+    snapshot["Current lessons"] -->|Comparison only| extract
     extract -->|Failure| stop["Show the error and stop"]
-    extract -->|Success| batch["Classify the whole batch"]
-    batch --> prepare["Prepare file revisions"]
-    prepare --> publish["Publish eligible changes"]
+    extract --> validate["Validate candidates and answer citations"]
+    validate -->|Invalid output| stop
+    validate -->|Valid output| quotes["Check replacement approval quotes"]
+    quotes --> batch["Classify the whole batch, including blocked replacements"]
+    batch --> decision{"Disposition"}
+    decision -->|Compatible| add["Prepare addition"]
+    decision -->|Approved replacement| update["Prepare same-scope replacement"]
+    decision -->|Conflict or invalid quote| blocked["Leave unsaved"]
+    decision -->|Equivalent| duplicate["Record duplicate"]
+    decision -->|Unsupported| omit["Discard"]
+    add --> publish["Recheck and publish under the writer lock"]
+    update --> publish
     publish -->|Confirmed saves| file["Consider topic filing"]
     publish -->|No filing| report["Finalize the learning report"]
     file --> report
-    batch -.->|Duplicates and conflicts| report
+    blocked --> report
+    duplicate --> report
+    batch -.->|No eligible changes| retire["Persist observed permission losses"]
+    retire --> report
 ```
 
 ### Publication and filing
@@ -151,9 +168,12 @@ flowchart TD
         state["Current Markdown and permissions"] --> retire
         retire --> current{"Snapshot current?"}
         current -->|No| skip["Skip pending writes"]
-        current -->|Yes| verify["Recheck each change"]
+        current -->|Yes| verify["Recheck duplicates, links and size limits"]
+        verify -->|Replacement| authority["Recheck source, approval, revision and permission ID"]
+        authority -->|Invalid| blocked["Leave replacement unsaved"]
+        authority -->|Valid| revoke["Revoke affected grants"]
         verify -->|None eligible| skip
-        verify -->|Eligible| revoke["Revoke affected grants"]
+        verify -->|Eligible addition| revoke
         revoke --> write["Write and verify Markdown"]
         write --> grant["Issue new grants"]
     end
@@ -215,6 +235,10 @@ flowchart TD
   keeps workflow signatures and resume deterministic; taking a fresh snapshot
   after the run lets learning account for edits made while the workflow ran
   without holding a writer lock during provider calls.
+- **Answer-based learning.** Any provider can describe an observed outcome,
+  constraint or adopted decision. An agent's command history may be unavailable
+  or unrelated to a lesson. Using the same answer contract across providers
+  keeps publication independent of command formats and test names.
 
 ## Rejected Alternatives
 
@@ -258,8 +282,10 @@ flowchart TD
   recall runs one fresh selector workflow if a matched historical recall fails
   verification.
 - **Selection and trust limits:** Shortlisting or model judgment can still miss
-  relevant lessons, runtime-generated outputs cannot influence frozen recall,
-  and inaccurate or malicious text in Markdown can enter future prompts.
+  relevant lessons. Crewplane verifies where answers came from, but an
+  inaccurate claim in an answer can become a lesson. Runtime-generated outputs
+  cannot influence frozen recall, and inaccurate or malicious text in Markdown
+  can enter future prompts.
 - **No multi-file transactions:** Internal memory runs write directly to the
   project root outside managed worktrees (which can dirty tracked memory files
   before workspace runs), and an interrupted topic move can leave duplicate

@@ -169,7 +169,7 @@ def _update_permission_context(
         while max(context) >= depth:
             del context[max(context)]
         context[depth] = context[max(context)]
-    elif token.type not in {"paragraph_open", "blockquote_open"}:
+    elif token.type not in {"paragraph_open", "blockquote_open", "html_block"}:
         return
     level = max(context)
     start, end = token.map

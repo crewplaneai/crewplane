@@ -78,7 +78,7 @@ def test_design_lessons_remain_useful_after_audit_deletion_and_index_rebuild(
     assert "Source hash" not in summary and "Evidence:" not in text
     assert "Review round 0" in packet.evidence[0].excerpt
     assert "Review round 0" not in outcome.model_dump_json()
-    assert "agent-reported" in " ".join(outcome.proposals[0].qualifications).lower()
+    assert all(p.evidence == (packet.evidence[0].binding(),) for p in outcome.proposals)
     assert parent.outcome == "succeeded"
     shutil.rmtree(parent.results_dir)
     shutil.rmtree(parent.stages_dir)

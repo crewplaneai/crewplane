@@ -144,29 +144,13 @@ def test_extraction_workload_publishes_and_recalls_accepted_responses(case):
     if decision == "conflict":
         fields.update(
             explanation="The current limit is 24 records per batch. The proposed limit is 12.",
-            missing_decision="Which batch limit applies to interactive exports?",
+            missing_decision=case.get(
+                "missing_decision", "Which batch limit applies to interactive exports?"
+            ),
         )
-    advice = "Limit interactive exports to 12 records per batch."
-    if case["id"] == "conditional":
-        advice += " Apply this limit only if the memory usage check passes."
-        fields["missing_decision"] = "Did the required memory usage check pass?"
-    elif case["id"] == "export-memory-check-pending":
-        advice += " Apply only if test_interactive_export_memory_budget passes."
-        fields["missing_decision"] = "Has test_interactive_export_memory_budget passed?"
-    elif case["id"].startswith("prerequisite"):
-        advice = (
-            "When emphasis surrounds a prerequisite, validate visible Markdown text "
-            "in titles and bodies. Reject procedures missing a referenced step."
-        )
-    elif case["id"] == "invoice-format":
-        advice = "Use the account invoice format, falling back to PDF when the format is unset."
-    elif case["id"] == "different-service":
-        advice = "Use the lightweight linter in the frontend only."
-    advice = case.get("advice", advice)
+    advice = case.get("advice", "Limit interactive exports to 12 records per batch.")
     lesson = compatible_lesson(
         title="Rule",
-        basis=case.get("basis", "adopted_decision"),
-        required_checks=case.get("checks", []),
         body=advice,
         evidence_ids=tuple(case["required_ids"]) or ("e1",),
         comparison=LessonComparison(decision=decision, **fields),
@@ -186,9 +170,10 @@ def test_extraction_workload_publishes_and_recalls_accepted_responses(case):
         assert grade["saved_markdown"].strip() == case["baseline"]
     if decision == "unsupported":
         answer = f"```crewplane-memory-candidates\n{lesson_document(lesson).model_dump_json()}\n```"
-        assert not extraction_trials.grade_answer(case, answer, supplied, packet)[
-            "structural_pass"
-        ]
+        grade = extraction_trials.grade_answer(case, answer, supplied, packet)
+        assert grade["structural_pass"] is case.get("allow_unsupported", False)
+        if grade["structural_pass"]:
+            assert grade["saved_markdown"].strip() == case["baseline"]
 
 
 @requires_project_memory
@@ -207,14 +192,13 @@ def test_extraction_grader_requires_a_current_decision_and_a_supplied_target():
     (section_id,) = supplied
     assert section_id in context and case["baseline"] in context
     candidate = Candidate(
-        basis="adopted_decision",
         title="Interactive export batch limit",
         body="Limit interactive exports to 12 records per batch.",
-        evidence_ids=("e1", "e3"),
+        evidence_ids=("e1", "e2"),
         comparison=LessonComparison(
             decision="conflict",
             section_ids=(section_id,),
-            explanation="The current rule allows 24 records per batch. The test enforces 12.",
+            explanation="The current rule allows 24 records per batch. The service enforces 12.",
             missing_decision="Which batch limit applies to interactive exports?",
         ),
     )
@@ -247,6 +231,8 @@ def test_extraction_grader_requires_a_current_decision_and_a_supplied_target():
         ("adopted", "12", True),
         ("adopted", "Discussed.", True),
         ("conditional", None, True),
+        ("export-budget-confirmed", None, True),
+        ("partial-approval", None, True),
         ("rejected", None, True),
         ("different-service", None, True),
     ],
@@ -296,7 +282,9 @@ def test_paired_extraction_requests_a_supported_decision(tmp_path, monkeypatch):
     output = tmp_path / "trials.json"
     paired_markdown.run(policy, comparison, output)
     prompt = provider.call_args.args[0]
-    assert all(key in prompt for key in ("basis", lesson.basis, spec["evidence_id"]))
+    assert all(
+        key in prompt for key in ("evidence_ids", "compatible", spec["evidence_id"])
+    )
     [trial] = json.loads(output.read_bytes())["trials"]
     assert trial["valid"] and trial["supported_references"] == trial["applicable"] == 1
 

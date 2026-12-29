@@ -8,7 +8,7 @@ from pathlib import Path
 from typing import TYPE_CHECKING
 
 from .bullet_checks import bullet_checks_complete, has_forward_reference
-from .candidates import assess_candidate, validate_candidate_evidence
+from .candidates import validate_candidate_evidence
 from .learning import LearningIdentity, Proposal
 from .lesson_comparison import SectionRevision
 from .lesson_matcher import LessonMatcher
@@ -326,7 +326,6 @@ def classify_candidates(
     identity: LearningIdentity,
     resolve_alias: Callable[[str], str | None] | None = None,
     supplied_section_ids: frozenset[str] = frozenset(),
-    project_root: Path | None = None,
 ) -> tuple[Proposal, ...]:
     """Classify lessons using retained evidence and return them in document order."""
     evidence_by_id = validate_candidate_evidence(document, packet)
@@ -341,21 +340,15 @@ def classify_candidates(
         target=target,
         identity=identity,
     )
-    proposals = []
-    for index, candidate in enumerate(document.lessons):
-        proposal = builder.build(index, candidate)
-        if proposal is None:
-            continue
-        assessment = assess_candidate(candidate, evidence_by_id, packet, project_root)
-        if assessment.reason:
-            proposal = proposal.unsaved(assessment.reason)
-        elif assessment.source is not None:
-            proposal = proposal.model_copy(update={"verification": assessment.source})
-        proposals.append(proposal)
+    proposals = tuple(
+        proposal
+        for index, candidate in enumerate(document.lessons)
+        if (proposal := builder.build(index, candidate)) is not None
+    )
     classifier = ProposalBatchClassifier(
         LessonMatcher(sections, resolve_alias, target.parent)
     )
-    return classifier.classify(tuple(proposals), supplied_section_ids)
+    return classifier.classify(proposals, supplied_section_ids)
 
 
 @dataclass(frozen=True)
@@ -385,14 +378,12 @@ class _ProposalBuilder:
         proposal_id = digest_payload(
             (self.identity.artifact_key, self.identity.workflow_signature, index)
         )
-        return Proposal(
+        proposal = Proposal(
             proposal_id=proposal_id,
             title=candidate.title,
             markdown=rendered.markdown,
             qualifications=self._qualifications_for(rendered.evidence),
             evidence=tuple(item.binding() for item in rendered.evidence),
-            basis=candidate.basis,
-            required_checks=candidate.required_checks,
             intended_path=str(destination),
             operation="update" if replacement else "add",
             target=SectionRevision.capture(replacement) if replacement else None,
@@ -400,6 +391,13 @@ class _ProposalBuilder:
             conflicting_sections=self._conflicting_sections(comparison),
             topic=rendered.topic,
         )
+        if replacement is not None:
+            try:
+                comparison.replacement_evidence(replacement.identity, rendered.evidence)
+            except ValueError:
+                # Keep blocked replacements in the batch to prevent matching additions.
+                return proposal.unsaved("replacement_requires_contiguous_approval")
+        return proposal
 
     def _replacement_for(self, comparison: LessonComparison) -> MarkdownSection | None:
         if comparison.decision != "replace":

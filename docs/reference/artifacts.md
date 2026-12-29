@@ -230,10 +230,9 @@ keeps existing valid entries and reports omitted grants. Never commit this file
 or restore an older copy; see
 [Local permissions and filing](../guides/project-memory.md#local-permissions-and-filing).
 
-`memory-learning.json` (format 2) records proposal IDs, add or update actions,
-comparisons, exact targets, save outcomes, verification source (`independent`,
-`agent_reported`, or omitted for policy decisions without required checks), and
-permission issues. `crewplane memory report` reads the retained receipt
+`memory-learning.json` (format 3) records proposal IDs, cited answer IDs and
+source hashes, add or update actions, comparisons, exact targets, save outcomes
+and permission issues. `crewplane memory report` reads the retained receipt
 (`memory-learning.json`) and run summary (`logs/summary.md`) strictly
 read-only, and earlier runs never authorize new edits. `memory-write.json`
 records per-operation file digests and observed readbacks; `crewplane memory
@@ -265,20 +264,11 @@ history or omitted descriptors prevent extraction.
   against the frozen plan.
 - **`manifests/memory/evidence.json`** records the parent run identity, frozen
   task scope, recalled revisions, execution qualifications, review status,
-  selected and unselected agent answers, captured check observations, omissions,
+  selected and unselected agent answers, omissions,
   and packet digest. Answers are ordered by expanded-plan order, audit round,
   local round, executor before reviewer, and provider declaration order.
-  Crewplane reverifies retained sources before reusing a packet.
-- **Captured checks in `logs/events.ndjson`:** For supported providers (such as
-  the built-in Codex CLI integration), `invocation_finished` events can include
-  captured test observations (result, aggregate counts, and normalized test
-  identifiers) from the accepted attempt. Crewplane uses focused passing
-  observations to verify test-backed replacements independently; unresolved
-  failures, skips, or incomplete capture (`check_capture_incomplete`) block
-  independent verification until a later phase records a clean focused pass.
-  When a new compatible fix relies on an agent’s quoted outcome instead of an
-  independent captured test, the learning receipt marks `verification` as
-  `agent_reported`.
+  Crewplane reverifies retained sources before reusing a packet. Only answers
+  can be cited. The remaining context supports local diagnostics.
 
 Terminal fields in `manifests/run.json` depend on the run status. Failed and
 cancelled runs include a nonblank reason, while successful runs include neither

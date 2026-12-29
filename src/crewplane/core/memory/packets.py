@@ -75,17 +75,13 @@ class EvidencePacket(PacketContents):
     packet_digest: Digest
 
     def answers(self) -> dict[str, EvidenceReceipt]:
-        return {
-            item.evidence_id: item
-            for item in self.evidence
-            if item.kind == "agent_output"
-        }
+        return {item.evidence_id: item for item in self.evidence}
 
     def answer_input(self) -> str:
         return json.dumps(
             [
-                {"evidence_id": key, "answer": item.excerpt}
-                for key, item in self.answers().items()
+                {"evidence_id": item.evidence_id, "answer": item.excerpt}
+                for item in self.evidence
             ],
             ensure_ascii=False,
             separators=(",", ":"),
@@ -100,7 +96,7 @@ class EvidencePacket(PacketContents):
         if len({node.node_id for node in self.nodes}) != len(self.nodes):
             raise ValueError("Duplicate node evidence context.")
         if len({item.evidence_id for item in self.evidence}) != len(self.evidence):
-            raise ValueError("Host evidence IDs must be unique.")
+            raise ValueError("Answer evidence IDs must be unique.")
         if any(item.run_id != self.parent_run_id for item in self.evidence):
             raise ValueError("Retained evidence must belong to the parent run.")
         return self

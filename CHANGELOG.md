@@ -6,7 +6,7 @@ All notable user-facing changes are recorded here.
 
 ### Added
 
-- Added editable project memory (`crewplane memory init`, `search`, `doctor`, and `report`) to recall Markdown lessons from `.crewplane/memory/` and automatically save compatible guidance or verified replacements; initializing `.crewplane/memory/` opts the checkout in by default—sending eligible inputs, lessons, and complete answers to the memory provider and writing automatically—unless disabled with `settings.memory.enabled: false` ([Project memory](docs/guides/project-memory.md)).
+- Added [editable project memory](docs/guides/project-memory.md) with `crewplane memory init`, `search`, `doctor`, and `report`. Initializing `.crewplane/memory/` opts the checkout in by default unless disabled with `settings.memory.enabled: false`. Crewplane sends eligible inputs, lessons and complete answers to the memory provider. It learns from agent answers across providers and automatically saves compatible guidance and explicitly approved replacements it has permission to make.
 
 ### Fixed
 

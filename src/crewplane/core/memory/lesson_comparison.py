@@ -41,6 +41,10 @@ class LessonComparison(FrozenModel):
             raise ValueError(
                 "Replacement requires one target and an exact retained decision quote."
             )
+        if self.decision != "replace" and (
+            self.authority_evidence_id is not None or self.authority_quote
+        ):
+            raise ValueError("Only replacements may specify an authority ID or quote.")
         if self.decision == "conflict" and (
             not self.explanation.strip() or not self.missing_decision.strip()
         ):
@@ -55,10 +59,7 @@ class LessonComparison(FrozenModel):
         if self.decision != "replace" or self.section_ids != (section_id,):
             raise ValueError("Replacement decision does not match the target.")
         for item in evidence:
-            if (
-                item.evidence_id == self.authority_evidence_id
-                and item.kind == "agent_output"
-            ):
+            if item.evidence_id == self.authority_evidence_id:
                 return item
         raise ValueError("Replacement authority must cite an answer.")
 

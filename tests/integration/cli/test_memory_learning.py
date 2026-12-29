@@ -225,7 +225,6 @@ def test_current_permission_controls_replacement_after_loss(
         evidence = next(item for item in packet.evidence if decision in item.quote)
         document = lesson_document(
             LessonProposal(
-                basis="adopted_decision",
                 title="Review policy",
                 body=new,
                 evidence_ids=(evidence.evidence_id,),
@@ -469,7 +468,6 @@ def test_replacements_deduplicate_only_the_same_target(
         document = lesson_document(
             *(
                 LessonProposal(
-                    basis="adopted_decision",
                     title="Updated review policy",
                     body=f"For {path.removesuffix('.md').title()}, {new_rule}",
                     evidence_ids=(evidence.evidence_id,),
@@ -699,7 +697,6 @@ def test_reflowed_partial_lesson_stays_unique_and_blocks_a_copied_update(
         packet = capture_evidence(parent.plan, parent.stages_dir, parent.results_dir)
         ids = {item.node_id: item.evidence_id for item in packet.evidence}
         update = LessonProposal(
-            basis="adopted_decision",
             title="Staging backups",
             body=revised + scope,
             evidence_ids=(ids["memory"],),

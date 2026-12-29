@@ -196,12 +196,12 @@ hidden cross-node state or vendor-specific runtime paths:
 - **Core (`core/memory/` and `core/preflight/`):** Resolve participation
   precedence, shortlist large lesson sets, validate selector IDs, render frozen
   role and literal `foreach` selections locally, classify complete extraction
-  batches regardless of proposal order, and verify answer citations, verbatim
-  approval quotes, and independent focused test checks.
+  batches regardless of proposal order, and verify answer citations and
+  contiguous verbatim approval quotes.
 - **Runtime and invokers (`runtime/` and `adapters/invokers/`):** Bind
   published invocation outputs (including earlier workflow rounds and original
-  reviewer answers) to node state, and capture provider-specific test check
-  observations behind the invoker adapter boundary.
+  reviewer answers) to node state. Provider command logs play no role in
+  lesson eligibility.
 - **CLI (`cli/memory/` and `cli/run/`):** Coordinate the isolated,
   memory-disabled and workspace-disabled recall and extraction workflows from
   the project root, verify reusable selector runs, keep parent outcomes

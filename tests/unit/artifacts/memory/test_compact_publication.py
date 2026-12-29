@@ -2798,7 +2798,9 @@ def test_deferred_filing_blocks_replacement_after_restoration(tmp_path, rename):
     "intro",
     [
         b"# Checks\n",
+        b"# Payments\n\n<h2>Checks</h2>\n",
         b"# Payments\n\nFor Checks only.\n",
+        b"# Payments\n\n<p>For Checks only.</p>\n",
         b"# Payments\n\n> For Checks only.\n",
         b"# Payments\n\n> > For Checks only.\n",
         b"# Payments\n\n> See [policy].\n\n[policy]: Checks.md\n",
@@ -6360,7 +6362,6 @@ def test_normalized_noop_update_finalizes_as_already_present(tmp_path, with_addi
             nodes=(),
         ).seal()
         candidate = LessonProposal(
-            basis="adopted_decision",
             title="A proposed new title",
             body=body,
             evidence_ids=(item.evidence_id,),
