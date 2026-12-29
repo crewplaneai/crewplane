@@ -277,26 +277,21 @@ def test_fallback_publishes_complete_bytes_before_any_editor_can_write(
     run = _reject_no_replace_flag(monkeypatch, errno.EINVAL, directory_fd)
     open_file = os.open
 
-    def first_visibility() -> None:
-        if interrupt:
-            raise InterruptedError
-        target.write_bytes(b"editor")
-
-    def open_exclusive(name, flags, mode=0o777, dir_fd=None):
-        fd = open_file(name, flags, mode, dir_fd=dir_fd)
-        if flags & os.O_CREAT and Path(name).name == target.name:
-            if interrupt:
-                os.close(fd)
-            first_visibility()
-        return fd
+    def reject_direct_creation(path, flags, *args, **kwargs):
+        if flags & os.O_CREAT and Path(path).name == target.name:
+            pytest.fail(f"Attempted direct creation of {target.name} before rename")
+        return open_file(path, flags, *args, **kwargs)
 
     def publish(*args, **kwargs):
         result = _emulate_ren(*args, **kwargs)
-        first_visibility()
+        assert target.read_bytes() == payload
+        if interrupt:
+            raise InterruptedError
+        target.write_bytes(b"editor")
         return result
 
     with monkeypatch.context() as patch:
-        patch.setattr(os, "open", open_exclusive)
+        patch.setattr(os, "open", reject_direct_creation)
         run.side_effect = publish
         with pytest.raises(InterruptedError) if interrupt else nullcontext():
             guarded_write_bytes(directory_fd, target.name, payload, False, Mock())
