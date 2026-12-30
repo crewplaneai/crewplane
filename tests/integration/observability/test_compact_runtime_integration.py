@@ -26,11 +26,13 @@ from crewplane.core.workflow.models import (
 )
 from crewplane.core.workflow.validation import validate_workflow_plan
 from crewplane.observability.runtime import ObservabilityHub
+from crewplane.observability.tmux.compact import TmuxCompactRuntime
 from crewplane.observability.tmux.inspect_snapshot import (
     read_inspect_snapshot,
     read_snapshot,
     write_inspect_snapshot,
 )
+from crewplane.observability.tmux.refresh import RefreshOutcome
 from crewplane.observability.tmux.selection_control import (
     SelectionControlState,
     move_selection,
@@ -564,6 +566,12 @@ def test_compact_runtime_live_tmux_startup_uses_short_script_backed_bindings(
     )
 
     assert len(components.observers) == 1
+    observer = components.observers[0]
+    assert isinstance(observer, TmuxCompactRuntime)
+    # Each fake tmux command starts Python. Drive one refresh synchronously so
+    # a slow refresh under coverage cannot outlive the fixture environment.
+    refresh_once = observer.refresh_once
+    monkeypatch.setattr(observer, "refresh_once", lambda: RefreshOutcome())
 
     monkeypatch.setenv("FAKE_TMUX_LOG", fake_tmux_log_path.as_posix())
     monkeypatch.setenv(
@@ -596,6 +604,7 @@ def test_compact_runtime_live_tmux_startup_uses_short_script_backed_bindings(
                     suppress_progress_output=True,
                 )
             )
+            assert refresh_once().stop_reason is None
     finally:
         monkeypatch.delenv("FAKE_TMUX_LOG", raising=False)
         monkeypatch.delenv("FAKE_TMUX_BIND_ARG_THRESHOLD", raising=False)
@@ -603,6 +612,7 @@ def test_compact_runtime_live_tmux_startup_uses_short_script_backed_bindings(
     assert not warnings
 
     recorded_commands = read_fake_tmux_commands(fake_tmux_log_path)
+    assert recorded_commands[-1][0] == "kill-session"
     bind_key_commands = [
         command for command in recorded_commands if command and command[0] == "bind-key"
     ]

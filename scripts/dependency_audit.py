@@ -17,12 +17,12 @@ def audit_dependencies(root: Path) -> None:
     build_requirements = read_build_requirements(root / "pyproject.toml")
     with tempfile.TemporaryDirectory(prefix="crewplane-dependency-audit-") as temp_dir:
         temp_path = Path(temp_dir)
-        locked_path = temp_path / "locked-project-dev.txt"
+        locked_path = temp_path / "locked-project.txt"
         build_path = temp_path / "build-system.txt"
         export_locked_requirements(root, locked_path)
         write_requirements(build_path, build_requirements)
 
-        print("Auditing locked project and development dependencies...", flush=True)
+        print("Auditing locked project dependencies and all extras...", flush=True)
         audit_requirements(root, locked_path)
         print("Auditing build-system dependencies...", flush=True)
         audit_requirements(root, build_path)
@@ -56,8 +56,7 @@ def export_locked_requirements(root: Path, output_path: Path) -> None:
             "uv",
             "export",
             "--locked",
-            "--extra",
-            "dev",
+            "--all-extras",
             "--no-emit-local",
             "--format",
             "requirements-txt",

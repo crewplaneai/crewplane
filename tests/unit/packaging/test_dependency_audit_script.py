@@ -77,8 +77,7 @@ def test_audits_locked_and_build_dependencies_as_separate_inputs(
     assert commands[0][1:-1] == [
         "export",
         "--locked",
-        "--extra",
-        "dev",
+        "--all-extras",
         "--no-emit-local",
         "--format",
         "requirements-txt",
@@ -125,6 +124,7 @@ def test_export_omits_local_packages_and_keeps_hashed_dependencies(
     assert not any(line.startswith(("-e ", "./", "file://")) for line in requirements)
     assert any(line.startswith("httpx==") for line in requirements)
     assert any(line.startswith("httpcore==") for line in requirements)
+    assert any(line.startswith("tokenizers==") for line in requirements)
     assert "--hash=sha256:" in exported
 
 
