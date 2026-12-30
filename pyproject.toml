@@ -22,8 +22,8 @@ dependencies = [
 # Runtime versions must additionally match the explicitly prepared scoring manifest.
 memory = [
     "onnxruntime==1.32.0",
-    "onnx==1.23.2",
-    "tokenizers==0.23.3",
+    "onnx==1.24.0",
+    "tokenizers==1.0.1",
     "numpy==2.5.5",
 ]
 dev = [
