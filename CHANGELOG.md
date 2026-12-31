@@ -4,6 +4,8 @@ All notable user-facing changes are recorded here.
 
 ## [Unreleased]
 
+## [0.4.7] - 2026-12-30
+
 ### Added
 
 - Added [editable project memory](docs/guides/project-memory.md) with `crewplane memory init`, `search`, `doctor`, and `report`. Initializing `.crewplane/memory/` opts the checkout in by default unless disabled with `settings.memory.enabled: false`. Crewplane sends eligible inputs, lessons and complete answers to the memory provider. It learns from agent answers across providers and automatically saves compatible guidance and explicitly approved replacements it has permission to make.
