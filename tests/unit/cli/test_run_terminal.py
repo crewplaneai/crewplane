@@ -24,6 +24,25 @@ class Terminal(io.StringIO):
         return True
 
 
+@pytest.mark.parametrize("no_color", [False, True])
+def test_completion_replays_only_permitted_styles(
+    no_color: bool, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    if no_color:
+        monkeypatch.setenv("NO_COLOR", "1")
+    else:
+        monkeypatch.delenv("NO_COLOR", raising=False)
+    stream = Terminal()
+    console = Console(file=stream, color_system="standard", width=10)
+    session = terminal.TerminalRun("tmux", "test", console)
+    message = "[red]literal[/red]"
+    colored = f"\x1b[31m{message}\x1b[0m"
+    result = io.BytesIO(json.dumps([1, f"\x1b[2J{colored}\n"]).encode() + b"\n")
+
+    assert session.read_completion(result) == 1
+    assert stream.getvalue() == (message if no_color else colored) + "\n"
+
+
 @pytest.mark.parametrize(
     "windows,stdin,stdout",
     [(True, True, True), (False, False, True), (False, True, False)],

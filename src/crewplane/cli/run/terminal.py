@@ -202,9 +202,7 @@ class TerminalRun:
             return None
         match completion:
             case [int(code), str(output)] if type(code) is int and 0 <= code <= 255:
-                self.console.print(
-                    output, end="", markup=False, highlight=False, soft_wrap=True
-                )
+                self.console.print(Text.from_ansi(output), end="", soft_wrap=True)
                 return code
         return None
 
