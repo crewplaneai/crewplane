@@ -277,6 +277,7 @@ def test_one_terminal_for_all_passes(tmp_path: Path) -> None:
     with pane_server(env) as root, viewer(case.root, env, "--no-live") as client:
         assert client.wait() == 0, client.output
     assert client.output.count(b"Run Summary:") == 2
+    assert client.output.count(b"\x1b[1;36mRun Summary: Repeat\x1b[0m") == 2
     assert len(case.manifests()) == 2
     assert (root / "calls").read_text().count('"new-session"') == 1
 

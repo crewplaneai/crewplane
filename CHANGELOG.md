@@ -10,6 +10,7 @@ All notable user-facing changes are recorded here.
 
 ### Fixed
 
+- Restored colors in the final console output after a sticky tmux session closes.
 - Preserved cancellation during run publication and kept run locks held until pending writes finish.
 
 ## [0.4.6] - 2026-12-27

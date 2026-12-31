@@ -13,7 +13,6 @@ from typing import BinaryIO, override
 
 import typer
 from rich.console import Console
-from rich.text import Text
 
 from crewplane.cli.app import configure_output_encoding, run
 from crewplane.cli.run.preflight import TEMPLATE_ENVIRONMENT
@@ -114,9 +113,7 @@ def main() -> int:
     with _open_result(sys.argv[2]) as result:
         output = TerminalOutput()
         code = _execute(sys.argv[1], Console(file=output))
-        result.write(
-            json.dumps([code, Text.from_ansi(output.tail).plain]).encode() + b"\n"
-        )
+        result.write(json.dumps([code, output.tail]).encode() + b"\n")
         return code
 
 
