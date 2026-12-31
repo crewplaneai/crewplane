@@ -14,6 +14,11 @@ lists required agent profiles, inputs, and expected outcomes.
 [Single-agent review](../../src/crewplane/example_templates/single-agent-review.task.md)
 uses the generated mock config and produces a report and findings.
 
+## External Reviews
+
+[Reconnect to a remote review](hexagon/README.md) uses the generic stdin
+provider and a stable request ID to collect the result after an interruption.
+
 ## Workflow Library
 
 - [Code review](../../src/crewplane/example_templates/example-templates/code-review-example.task.md)
