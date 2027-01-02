@@ -23,7 +23,7 @@ from tests.helpers.execution_environment import (
 )
 from tests.helpers.platforms import requires_posix
 from tests.helpers.processes import kill_process_group
-from tests.integration.cli.repeat_force_run_support import create_project
+from tests.integration.cli.repeat_force_run_support import RepeatProject, create_project
 from tests.integration.cli.workflow_runner_support import (
     result_directories,
     run_directories,
@@ -137,8 +137,7 @@ def pane_server(env: dict[str, str]) -> Iterator[Path]:
                 server.wait(timeout=5)
 
 
-def gated_workflow(project: Path, fail: bool) -> None:
-    case = create_project(project, count=None, node_count=2)
+def use_gated_provider(case: RepeatProject) -> None:
     case.config["settings"]["integrations"] = {}
     case.config["settings"]["workspace"] = {"enabled": False}
     case.config["agents"]["alpha"] = {
@@ -146,7 +145,13 @@ def gated_workflow(project: Path, fail: bool) -> None:
         "default_model": "test",
         "prompt_transport": "stdin",
     }
-    case.prompts = {"node0": "GATE_FIRST", "node1": "NEXT"}
+    case.prompts["node0"] = "GATE_FIRST"
+
+
+def gated_workflow(project: Path, fail: bool) -> None:
+    case = create_project(project, count=None, node_count=2)
+    use_gated_provider(case)
+    case.prompts["node1"] = "NEXT"
     case.write()
     if fail:
         (project / "fail-second").touch()
@@ -436,13 +441,14 @@ def test_worker_honors_skip_and_force(tmp_path: Path, force: bool) -> None:
 @pytest.mark.race
 def test_retaining_dashboard_releases_client_between_passes(tmp_path: Path) -> None:
     case = create_project(tmp_path / "project", count=2, node_count=1)
+    use_gated_provider(case)
     case.config["settings"]["integrations"]["ui"] = {
         "implementation": "tmux",
         "options": {"auto_close_session": False},
     }
     case.write()
     env = environment(tmp_path)
-    env["HOLD_DASHBOARD"] = "1"
+    env["DASHBOARD_PROVIDER_GATE"] = str(case.root / "release")
     with pane_server(env) as root, viewer(case.root, env) as client:
         assert client.wait() == 0, client.output
     dashboards = {path.stem for path in root.glob("*.dashboard")}

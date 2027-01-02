@@ -108,8 +108,10 @@ wheel_command_seconds = 300
 installed_command_seconds = 180
 # Windows wheel acceptance shares the native test job's ten-minute allowance.
 native_package_seconds = 300
-# Serial race tests exercise real provider deadlines and need CI scheduling headroom.
-race_iteration_seconds = 180
+# One serial pass exceeded 180 seconds on hosted Linux, including 50 seconds
+# of real discovery deadlines. Allow for slower process startup on CI.
+race_iteration_seconds = 300
+# Each iteration runs on its own runner. Allow seconds for setup and uploads.
 race_overhead_seconds = 150
 # Local async test watchdogs bound readiness, the scenario, and owned-task cleanup.
 readiness_seconds = 5
@@ -142,7 +144,8 @@ local_workers = 2
 local_parallel_python = ["3.13", "3.14"]
 
 [tool.crewplane.validation.platforms.darwin]
-test_seconds = 2100
+# The macOS 3.14 core suite used nearly 35 minutes before the Dots phase.
+test_seconds = 2700
 job_overhead_seconds = 600
 local_workers = 0
 local_parallel_python = []

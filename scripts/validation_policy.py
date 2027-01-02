@@ -122,11 +122,7 @@ class ValidationPolicy:
             / 60
         )
         jobs["race"] = math.ceil(
-            (
-                self.runner.race_iterations * limits.race_iteration_seconds
-                + limits.race_overhead_seconds
-            )
-            / 60
+            (limits.race_iteration_seconds + limits.race_overhead_seconds) / 60
         )
         jobs["fuzz"] = math.ceil(
             (self.fuzz.total_seconds + self.fuzz.overhead_seconds) / 60
@@ -207,8 +203,9 @@ def load_policy(path: Path = ROOT / "pyproject.toml") -> ValidationPolicy:
         raise ValueError("Validation platforms must be linux, darwin, and win32")
     if policy.runner.default_profile not in policy.profiles:
         raise ValueError("Default test profile is not defined")
-    if policy.runner.race_iterations <= 0:
-        raise ValueError("Race iterations must be positive")
+    # GitHub limits a matrix to 256 jobs across both race platforms.
+    if not 1 <= policy.runner.race_iterations <= 128:
+        raise ValueError("runner.race_iterations must be between 1 and 128")
     if (
         policy.timeouts.native_package_seconds
         >= policy.platform("win32").job_overhead_seconds
@@ -231,7 +228,11 @@ def main(argv: list[str] | None = None) -> int:
         policy = load_policy()
     except (OSError, ValueError) as error:
         parser.error(str(error))
-    data = {**asdict(policy), "job_minutes": policy.job_minutes()}
+    data = {
+        **asdict(policy),
+        "job_minutes": policy.job_minutes(),
+        "race_iteration_ids": list(range(1, policy.runner.race_iterations + 1)),
+    }
     if args.get:
         value: Any = data
         try:

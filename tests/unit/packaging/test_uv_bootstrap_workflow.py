@@ -16,7 +16,7 @@ def test_ci_checks_uv_bootstrap_metadata_before_installing_dependencies() -> Non
         step.get("run") == "python scripts/update_uv_bootstrap.py check"
         for step in jobs["uv-bootstrap"]["steps"]
     )
-    for job in ("lint", "test", "windows"):
+    for job in ("lint", "test", "windows", "macos", "race"):
         needs = jobs[job]["needs"]
         assert "uv-bootstrap" in (needs if isinstance(needs, list) else [needs])
 

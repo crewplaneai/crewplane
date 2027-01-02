@@ -17,10 +17,9 @@ checks when possible; install `uv` to run the full automation checks below.
 
 Crewplane supports Python 3.13+ on Linux, macOS, and WSL when the configured
 provider CLIs are available. Native Windows is not supported; use WSL on Windows
-hosts. Pull-request CI runs on Linux for Python 3.13 and 3.14; nightly CI also
-covers macOS. See
-[Supported Platforms](DEVELOPMENT.md#supported-platforms) for the current
-platform policy and tmux live UI notes.
+hosts. See [Supported Platforms](DEVELOPMENT.md#supported-platforms) for the
+CI matrix and tmux requirements, and the
+[test suite contract](DEVELOPMENT.md#test-suite-contract) for nightly checks.
 
 ## Pull Requests
 

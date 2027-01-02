@@ -143,6 +143,51 @@ jobs:
           if-no-files-found: ignore
           retention-days: 7
 
+  macos:
+    name: macOS (${{ matrix.python-version }})
+    needs: [policy, uv-bootstrap]
+    runs-on: macos-latest
+    timeout-minutes: ${{ fromJSON(needs.policy.outputs.policy).job_minutes.darwin }}
+    strategy:
+      fail-fast: false
+      matrix:
+        python-version: ["3.13", "3.14"]
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          persist-credentials: false
+
+      - name: Set up Python
+        uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: ${{ matrix.python-version }}
+
+      - name: Install uv
+        uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
+        with:
+          version-file: "packaging/uv-bootstrap-version.txt"
+          enable-cache: true
+          prune-cache: true
+
+      - name: Install dependencies
+        run: uv sync --locked --python ${{ matrix.python-version }} --extra dev
+
+      - name: Run tests
+        run: uv run --locked --python ${{ matrix.python-version }} --extra dev python scripts/run_tests.py --profile nightly --suite all
+
+      - name: CLI smoke test
+        run: uv run --locked --python ${{ matrix.python-version }} --extra dev crewplane --help
+
+      - name: Upload test diagnostics
+        if: ${{ always() }}
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: macos-tests-${{ matrix.python-version }}
+          path: test-results/
+          include-hidden-files: true
+          if-no-files-found: ignore
+          retention-days: 7
+
   windows:
     name: windows (${{ matrix.python-version }})
     needs: [policy, uv-bootstrap]
@@ -175,6 +220,9 @@ jobs:
       - name: Run native Windows suite
         run: uv run --locked --python ${{ matrix.python-version }} --extra dev python scripts/run_tests.py --profile windows
 
+      - name: CLI smoke test
+        run: uv run --locked --python ${{ matrix.python-version }} --extra dev crewplane --help
+
       - name: Build and smoke-test installed Windows wheels
         run: uv run --locked --python ${{ matrix.python-version }} --extra dev python scripts/run_package_checks.py --profile windows
 
@@ -188,11 +236,17 @@ jobs:
           if-no-files-found: ignore
           retention-days: 7
 
+  race:
+    needs: [policy, uv-bootstrap]
+    uses: ./.github/workflows/race-tests.yml
+    with:
+      policy: ${{ needs.policy.outputs.policy }}
+
   package:
     name: package
     runs-on: ubuntu-latest
     timeout-minutes: ${{ fromJSON(needs.policy.outputs.policy).job_minutes.package }}
-    needs: [policy, lint, test, windows]
+    needs: [policy, lint, test, windows, macos, race]
     if: ${{ always() }}
     steps:
       - name: Verify required prerequisite jobs
@@ -200,6 +254,8 @@ jobs:
           test '${{ needs.lint.result }}' = 'success'
           test '${{ needs.test.result }}' = 'success'
           test '${{ needs.windows.result }}' = 'success'
+          test '${{ needs.macos.result }}' = 'success'
+          test '${{ needs.race.result }}' = 'success'
 
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:

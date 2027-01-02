@@ -7,7 +7,6 @@ from textwrap import dedent
 import pytest
 import yaml
 
-from scripts.validation_policy import load_policy
 from tests.helpers.isolated_git import GIT_COMMAND_TIMEOUT_SECONDS
 from tests.helpers.processes import run_process
 from tests.unit.packaging.ci_workflow_support import load_workflow, workflow_step_run
@@ -17,31 +16,32 @@ from tests.unit.packaging.release_surfaces_support import (
     repo_path,
 )
 
+_PACKAGE_CHECKS = ("lint", "test", "windows", "macos", "race")
+
 
 @pytest.mark.parametrize(
-    "windows_status", ["success", "failure", "cancelled", "skipped"]
+    "unsuccessful",
+    [
+        pytest.param({}, id="all-successful"),
+        *(
+            pytest.param({job: status}, id=f"{job}-{status}")
+            for job in _PACKAGE_CHECKS
+            for status in ("failure", "cancelled", "skipped")
+        ),
+        pytest.param({"macos": "failure", "race": "cancelled"}, id="multiple"),
+    ],
 )
-@pytest.mark.parametrize("lint_status", ["success", "failure", "cancelled", "skipped"])
-@pytest.mark.parametrize("test_status", ["success", "failure", "cancelled", "skipped"])
-def test_package_guard_requires_successful_checks(
-    lint_status: str, test_status: str, windows_status: str
-) -> None:
-    workflow = yaml.load(
-        read_text(".github", "workflows", "ci.yml"), Loader=yaml.BaseLoader
-    )
-    package = workflow["jobs"]["package"]
-    assert {"lint", "test", "windows"} <= set(package["needs"])
+def test_package_guard_requires_successful_checks(unsuccessful: dict[str, str]) -> None:
+    package = load_workflow("ci.yml")["jobs"]["package"]
+    assert set(package["needs"]) == {"policy", *_PACKAGE_CHECKS}
     assert package["if"] == "${{ always() }}"
     guard = package["steps"][0]["run"]
-    guard = (
-        guard.replace("${{ needs.lint.result }}", lint_status)
-        .replace("${{ needs.test.result }}", test_status)
-        .replace("${{ needs.windows.result }}", windows_status)
-    )
+    for job in _PACKAGE_CHECKS:
+        guard = guard.replace(
+            "${{ needs." + job + ".result }}", unsuccessful.get(job, "success")
+        )
     result = run_process(["bash", "-e", "-c", guard], check=False)
-    assert (result.returncode == 0) is (
-        lint_status == test_status == windows_status == "success"
-    )
+    assert (result.returncode == 0) is (not unsuccessful)
 
 
 def test_ci_package_smoke_and_typechecks_precede_artifact_upload() -> None:
@@ -64,7 +64,6 @@ def test_ci_package_smoke_and_typechecks_precede_artifact_upload() -> None:
 
 def test_ci_runs_full_suite_with_coverage_for_supported_python_versions() -> None:
     job = load_workflow("ci.yml")["jobs"]["test"]
-    assert {"3.13", "3.14"} <= set(job["strategy"]["matrix"]["python-version"])
     commands = [step.get("run", "") for step in job["steps"]]
     invocation = "uv run --locked --python ${{ matrix.python-version }} --extra dev"
     assert (
@@ -84,51 +83,90 @@ def test_ci_runs_full_suite_with_coverage_for_supported_python_versions() -> Non
     )
 
 
-def test_nightly_covers_supported_platforms_and_python_versions() -> None:
-    nightly = load_workflow("nightly.yml")
-    job = nightly["jobs"]["cross-platform"]
-    matrix = job["strategy"]["matrix"]
-    assert set(matrix["os"]) == {"ubuntu-latest", "macos-latest", "windows-latest"}
-    assert {"3.13", "3.14"} <= set(matrix["python-version"])
+@pytest.mark.parametrize(
+    ("job_id", "runner"),
+    [
+        ("test", "ubuntu-latest"),
+        ("macos", "macos-latest"),
+        ("windows", "windows-latest"),
+    ],
+)
+def test_ci_runs_platform_suites_in_parallel(job_id: str, runner: str) -> None:
+    job = load_workflow("ci.yml")["jobs"][job_id]
+    assert job["runs-on"] == runner
+    assert set(job["needs"]) == {"policy", "uv-bootstrap"}
+    assert job["strategy"]["matrix"] == {"python-version": ["3.13", "3.14"]}
+    assert job["strategy"]["fail-fast"] == "false"
+    assert "max-parallel" not in job["strategy"]
+    assert not job.get("continue-on-error")
+
+
+def test_ci_runs_full_macos_suite_and_cli_smoke() -> None:
+    job = load_workflow("ci.yml")["jobs"]["macos"]
     commands = [step.get("run", "") for step in job["steps"]]
+    prefix = "uv run --locked --python ${{ matrix.python-version }} --extra dev"
     assert (
         "uv sync --locked --python ${{ matrix.python-version }} --extra dev" in commands
     )
     assert (
-        "uv run --locked --python ${{ matrix.python-version }} --extra dev python scripts/run_tests.py --profile nightly --suite ${{ runner.os == 'Windows' && 'core' || 'all' }}"
+        f"{prefix} python scripts/run_tests.py --profile nightly --suite all"
         in commands
     )
+    assert f"{prefix} crewplane --help" in commands
+
+
+def test_nightly_only_runs_shuffled_and_race_tests() -> None:
+    nightly = load_workflow("nightly.yml")
+    assert "workflow_dispatch" in nightly["on"]
+    assert nightly["on"]["schedule"]
+    assert set(nightly["jobs"]) == {"policy", "shuffled-suite", "race"}
     shuffled = nightly["jobs"]["shuffled-suite"]
+    assert shuffled["runs-on"] == "ubuntu-latest"
+    assert shuffled["needs"] == "policy"
     assert shuffled["env"]["CREWPLANE_RANDOM_SEED"] == "${{ github.run_id }}"
     assert "uv sync --locked --python 3.13 --extra dev --extra stress" in [
         step.get("run", "") for step in shuffled["steps"]
     ]
-    focused = nightly["jobs"]["focused-race-loop"]
+
+
+def test_ci_and_nightly_share_the_parallel_race_matrix() -> None:
+    ci = load_workflow("ci.yml")["jobs"]["race"]
+    nightly = load_workflow("nightly.yml")["jobs"]["race"]
+    assert set(ci["needs"]) == {"policy", "uv-bootstrap"}
+    assert nightly["needs"] == "policy"
+    assert ci["uses"] == nightly["uses"] == "./.github/workflows/race-tests.yml"
     assert (
-        focused["env"]["FOCUSED_RACE_ITERATIONS"]
-        == "${{ fromJSON(needs.policy.outputs.policy).runner.race_iterations }}"
+        ci["with"]
+        == nightly["with"]
+        == {"policy": "${{ needs.policy.outputs.policy }}"}
     )
-    assert shuffled["runs-on"] == "ubuntu-latest"
-    assert focused["runs-on"] == "${{ matrix.os }}"
-    assert set(focused["strategy"]["matrix"]["os"]) == {
-        "ubuntu-latest",
-        "windows-latest",
+
+    race = load_workflow("race-tests.yml")["jobs"]["race"]
+    assert race["runs-on"] == "${{ matrix.os }}"
+    assert race["strategy"]["matrix"] == {
+        "os": ["ubuntu-latest", "windows-latest"],
+        "iteration": "${{ fromJSON(inputs.policy).race_iteration_ids }}",
     }
-    assert focused["strategy"]["fail-fast"] == "false"
-    upload = next(
-        step
-        for step in focused["steps"]
-        if step.get("name") == "Upload test diagnostics"
-    )
-    assert upload["with"]["name"] == "nightly-race-${{ runner.os }}"
+    assert race["strategy"]["fail-fast"] == "false"
+    assert "max-parallel" not in race["strategy"]
+    assert race["timeout-minutes"] == "${{ fromJSON(inputs.policy).job_minutes.race }}"
+    assert "uv sync --locked --python 3.13 --extra dev" in [
+        step.get("run", "") for step in race["steps"]
+    ]
 
 
-@pytest.mark.parametrize("job_id", ["shuffled-suite", "focused-race-loop"])
+@pytest.mark.parametrize(
+    ("workflow", "job_id", "profile"),
+    [
+        ("nightly.yml", "shuffled-suite", "nightly-shuffle"),
+        ("race-tests.yml", "race", "race"),
+    ],
+)
 @pytest.mark.parametrize("exit_code", [0, 7])
-def test_nightly_canaries_run_configured_tests_and_propagate_failures(
-    tmp_path: Path, job_id: str, exit_code: int
+def test_stress_jobs_run_once_and_propagate_failures(
+    tmp_path: Path, workflow: str, job_id: str, profile: str, exit_code: int
 ) -> None:
-    job = load_workflow("nightly.yml")["jobs"][job_id]
+    job = load_workflow(workflow)["jobs"][job_id]
     fake_bin = tmp_path / "bin"
     fake_bin.mkdir()
     log = tmp_path / "invocations"
@@ -160,7 +198,6 @@ def test_nightly_canaries_run_configured_tests_and_propagate_failures(
             **os.environ,
             **job["env"],
             "CREWPLANE_RANDOM_SEED": "123",
-            "FOCUSED_RACE_ITERATIONS": str(load_policy().runner.race_iterations),
             "PATH": f"{fake_bin}{os.pathsep}{os.environ['PATH']}",
             "FAKE_UV_LOG": str(log),
             "FAKE_UV_STATUS": str(exit_code),
@@ -170,16 +207,13 @@ def test_nightly_canaries_run_configured_tests_and_propagate_failures(
     invocations = [
         line.rstrip("\0").split("\0") for line in log.read_text().splitlines()
     ]
-    if job_id == "shuffled-suite":
-        expected = ["python", "scripts/run_tests.py", "--profile", "nightly-shuffle"]
-        assert len(invocations) == 1
-    else:
-        expected = ["python", "scripts/run_tests.py", "--profile", "race"]
-        assert len(invocations) == (
-            load_policy().runner.race_iterations if exit_code == 0 else 1
-        )
-    for invocation in invocations:
-        assert invocation[invocation.index("python") :] == expected
+    (invocation,) = invocations
+    assert invocation[invocation.index("python") :] == [
+        "python",
+        "scripts/run_tests.py",
+        "--profile",
+        profile,
+    ]
 
 
 def test_weekly_uv_update_preserves_trusted_code_and_limits_write_scope() -> None:
@@ -334,13 +368,14 @@ def test_testpypi_workflow_uses_trusted_publishing() -> None:
 
 def test_windows_required_jobs_execute_suite_and_both_installed_wheels() -> None:
     job = load_workflow("ci.yml")["jobs"]["windows"]
-    assert job["runs-on"] == "windows-latest"
-    assert set(job["strategy"]["matrix"]["python-version"]) == {"3.13", "3.14"}
     commands = [step.get("run", "") for step in job["steps"]]
     prefix = "uv run --locked --python ${{ matrix.python-version }} --extra dev"
-    assert f"{prefix} python scripts/run_tests.py --profile windows" in commands
     assert (
-        f"{prefix} python scripts/run_package_checks.py --profile windows" in commands
+        commands.index(f"{prefix} python scripts/run_tests.py --profile windows")
+        < commands.index(f"{prefix} crewplane --help")
+        < commands.index(
+            f"{prefix} python scripts/run_package_checks.py --profile windows"
+        )
     )
     assert not job.get("continue-on-error")
     assert all("make " not in command for command in commands)
@@ -353,9 +388,9 @@ def test_windows_required_jobs_execute_suite_and_both_installed_wheels() -> None
         ("ci.yml", "windows"),
         ("ci.yml", "package"),
         ("testpypi.yml", "build"),
-        ("nightly.yml", "cross-platform"),
+        ("ci.yml", "macos"),
         ("nightly.yml", "shuffled-suite"),
-        ("nightly.yml", "focused-race-loop"),
+        ("race-tests.yml", "race"),
     ],
 )
 def test_all_test_lanes_upload_available_diagnostics_on_failure(
@@ -365,6 +400,10 @@ def test_all_test_lanes_upload_available_diagnostics_on_failure(
     (upload,) = [
         step for step in steps if step.get("with", {}).get("path") == "test-results/"
     ]
+    if job_name == "race":
+        assert upload["with"]["name"] == "race-${{ runner.os }}-${{ matrix.iteration }}"
+    if job_name in {"test", "macos", "windows"}:
+        assert "${{ matrix.python-version }}" in upload["with"]["name"]
     assert upload["if"] == "${{ always() }}"
     assert upload["with"]["if-no-files-found"] == "ignore"
     assert upload["with"]["include-hidden-files"] == "true"
