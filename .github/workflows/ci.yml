@@ -33,6 +33,17 @@ jobs:
 
       - run: python scripts/update_uv_bootstrap.py check
 
+      - name: Install uv
+        uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
+        with:
+          version-file: "packaging/uv-bootstrap-version.txt"
+          enable-cache: false
+
+      - name: Check Homebrew resources against uv.lock
+        run: |
+          uv sync --locked --no-build --no-install-local
+          .venv/bin/python scripts/release.py homebrew-resources --check
+
   lint:
     name: lint
     needs: uv-bootstrap

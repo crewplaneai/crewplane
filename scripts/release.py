@@ -61,6 +61,12 @@ def parse_args(argv: list[str]) -> argparse.Namespace:
             "--expected-tag",
             help="The tag expected by the release workflow. Must match context.version.tag.",
         )
+    resources_parser = subparsers.add_parser(
+        "homebrew-resources", help="Sync Homebrew resource pins from uv.lock."
+    )
+    resources_parser.add_argument(
+        "--check", action="store_true", help="Report drift without editing the formula."
+    )
     homebrew_formula_parser = subparsers.add_parser("homebrew-formula")
     homebrew_formula_parser.add_argument("--expected-tag", required=True)
     for command in ("publish-pypi", "publish-npm", "finalize"):
@@ -98,6 +104,9 @@ def dispatch(args: argparse.Namespace, root: Path, runner: CommandRunner) -> int
         return publish.verify_complete_release(root, runner, args.expected_tag)
     if command == "github-release-plan":
         publish.print_github_release_plan(root, runner, args.expected_tag)
+        return 0
+    if command == "homebrew-resources":
+        homebrew.sync_formula_resources(root, check_only=args.check)
         return 0
     if command == "homebrew-formula":
         homebrew.prepare_formula(root, args.expected_tag)

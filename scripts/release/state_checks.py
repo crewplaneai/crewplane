@@ -2,11 +2,13 @@ from __future__ import annotations
 
 import re
 import tomllib
-from collections.abc import Sequence
+from collections.abc import Iterator, Sequence
+from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 
 from packaging.markers import InvalidMarker, Marker
+from packaging.requirements import InvalidRequirement, Requirement
 from packaging.version import InvalidVersion, Version
 
 from .plugins import release_plugins
@@ -24,27 +26,28 @@ from .state_types import (
     load_json,
 )
 
-HOMEBREW_MARKER_ENVIRONMENTS = (
+_HOMEBREW_PYTHON = "3.13"
+_KERNEL_COMPARISON = re.compile(
+    r'\bplatform_(?:release|version) (?:not in|in|[!=<>~]+) "[^"]*"'
+    r'|"[^"]*" (?:not in|in|[!=<>~]+) platform_(?:release|version)\b'
+)
+HOMEBREW_MARKER_ENVIRONMENTS = tuple(
     {
         "implementation_name": "cpython",
         "os_name": "posix",
+        "platform_machine": machine,
         "platform_python_implementation": "CPython",
-        "platform_system": "Darwin",
-        "python_full_version": "3.13.0",
-        "python_version": "3.13",
-        "sys_platform": "darwin",
+        "platform_system": system,
+        "python_version": _HOMEBREW_PYTHON,
+        "sys_platform": system.lower(),
         "extra": "",
-    },
-    {
-        "implementation_name": "cpython",
-        "os_name": "posix",
-        "platform_python_implementation": "CPython",
-        "platform_system": "Linux",
-        "python_full_version": "3.13.0",
-        "python_version": "3.13",
-        "sys_platform": "linux",
-        "extra": "",
-    },
+    }
+    for system, machine in (
+        ("Darwin", "arm64"),
+        ("Darwin", "x86_64"),
+        ("Linux", "aarch64"),
+        ("Linux", "x86_64"),
+    )
 )
 
 
@@ -435,15 +438,10 @@ def resource_specs_from_lock(
     required_resources: set[str] | None = None,
     allow_missing: bool = False,
 ) -> dict[str, tuple[str, str]]:
-    required = (
-        required_resources
-        if required_resources is not None
-        else required_homebrew_resources(context)
-    )
+    lock = _homebrew_lock(context)
+    required = required_resources if required_resources is not None else lock.required
     specs = _resource_specs_from_lock(
-        context,
-        required,
-        prefer_wheel_resources=homebrew_build_resource_names(context),
+        lock, required, declared_homebrew_build_resources(context)
     )
     if allow_missing:
         return specs
@@ -457,26 +455,27 @@ def resource_specs_from_lock(
 
 
 def _resource_specs_from_lock(
-    context: ReleaseContext,
-    required_resources: set[str],
-    prefer_wheel_resources: set[str],
+    lock: HomebrewLock, required_resources: set[str], declared: set[str]
 ) -> dict[str, tuple[str, str]]:
-    package_entries = lock_package_entries(context)
+    prefer_wheel = lock.build | declared
     specs: dict[str, tuple[str, str]] = {}
-    for package in package_entries:
-        if not isinstance(package, dict):
-            continue
-        package_name = str(package.get("name", ""))
-        normal_name = resource_name_from_requirement(package_name)
-        if normal_name not in required_resources:
+    for package in lock.packages:
+        name = package.name
+        if not name or name not in required_resources:
             continue
         package_url, package_sha = _lock_package_resource_spec(
-            package,
-            prefer_wheel=normal_name in prefer_wheel_resources,
+            package.entry,
+            prefer_wheel=name in prefer_wheel,
         )
         package_sha = _normalize_hash_value(package_sha)
-        if package_name and package_url and package_sha:
-            specs[normal_name] = (package_url, package_sha)
+        if not package_url or not package_sha:
+            continue
+        pin = (package_url, package_sha)
+        if name in specs and specs[name] != pin:
+            raise ReleaseError(
+                f"uv.lock has conflicting pins for Homebrew resource {name}"
+            )
+        specs[name] = pin
     return specs
 
 
@@ -484,11 +483,9 @@ def _lock_package_resource_spec(
     package: dict[str, Any],
     prefer_wheel: bool,
 ) -> tuple[str, str]:
-    wheel_spec = _first_wheel_spec(package)
-    sdist_spec = _sdist_spec(package)
     if prefer_wheel:
-        return wheel_spec or sdist_spec or ("", "")
-    return sdist_spec or wheel_spec or ("", "")
+        return _wheel_spec(package) or _sdist_spec(package) or ("", "")
+    return _sdist_spec(package) or _wheel_spec(package) or ("", "")
 
 
 def _sdist_spec(package: dict[str, Any]) -> tuple[str, str] | None:
@@ -502,11 +499,19 @@ def _sdist_spec(package: dict[str, Any]) -> tuple[str, str] | None:
     return package_url, package_sha
 
 
-def _first_wheel_spec(package: dict[str, Any]) -> tuple[str, str] | None:
+def _wheel_spec(package: dict[str, Any]) -> tuple[str, str] | None:
     wheels = package.get("wheels")
     if not isinstance(wheels, list) or not wheels:
         return None
-    wheel = wheels[0]
+    wheel = next(
+        (
+            candidate
+            for candidate in wheels
+            if isinstance(candidate, dict)
+            and str(candidate.get("url", "")).endswith("-py3-none-any.whl")
+        ),
+        wheels[0],
+    )
     if not isinstance(wheel, dict):
         return None
     package_url = str(wheel.get("url", ""))
@@ -522,31 +527,32 @@ def _normalize_hash_value(raw: str) -> str:
     return raw
 
 
+# The second component distinguishes a base package (""), a named extra, or dev groups (None).
+type _LockNode = tuple[str, str | None]
+type _LockGraph = dict[_LockNode, set[_LockNode]]
+
+
+@dataclass(frozen=True)
+class LockPackage:
+    """A uv.lock entry with its resolution markers and conditional dependencies."""
+
+    name: str
+    entry: dict[str, Any]
+    resolutions: list[str]
+    edges: list[tuple[_LockNode, _LockNode, str | None]]
+
+
+@dataclass(frozen=True)
+class HomebrewLock:
+    """Keep applicable pins separate from required runtime and build resources."""
+
+    packages: list[LockPackage]
+    required: set[str]
+    build: set[str]
+
+
 def required_homebrew_resources(context: ReleaseContext) -> set[str]:
-    packages = lock_packages_by_name(context)
-    project_package = editable_lock_package(context, packages)
-    runtime_roots = dependency_names(project_package)
-    build_roots = lock_backed_build_roots(context, packages)
-    names = collect_transitive_lock_dependencies(packages, runtime_roots | build_roots)
-    names.discard(context.package_name)
-    names.difference_update(
-        plugin.context.package_name for plugin in release_plugins(context)
-    )
-    return names
-
-
-def build_homebrew_resources(context: ReleaseContext) -> set[str]:
-    packages = lock_packages_by_name(context)
-    build_roots = lock_backed_build_roots(context, packages)
-    names = collect_transitive_lock_dependencies(packages, build_roots)
-    names.discard(context.package_name)
-    return names
-
-
-def homebrew_build_resource_names(context: ReleaseContext) -> set[str]:
-    return build_homebrew_resources(context) | declared_homebrew_build_resources(
-        context
-    )
+    return _homebrew_lock(context).required
 
 
 def declared_homebrew_build_resources(context: ReleaseContext) -> set[str]:
@@ -568,128 +574,201 @@ def declared_homebrew_build_resources(context: ReleaseContext) -> set[str]:
     }
 
 
-def lock_package_entries(context: ReleaseContext) -> list[Any]:
+def _homebrew_lock(context: ReleaseContext) -> HomebrewLock:
+    packages = _read_lock_packages(context)
+    requirements = _build_requirements(context)
+    project = context.package_name
+    roots, markers = _lock_roots_and_markers(packages, project)
+    markers.update(marker for _, marker in requirements)
+
+    included: set[int] = set()
+    runtime: set[str] = set()
+    build: set[str] = set()
+    for matches in _matching_homebrew_markers(markers):
+        active, graph = _target_graph(packages, matches)
+        reached = _reachable_packages(graph, roots)
+        available = reached.intersection(active.values())
+        build_roots = {
+            node
+            for node, marker in requirements
+            if node[0] in available and marker in matches
+        }
+        target_build = _reachable_packages(graph, build_roots)
+        reached.update(target_build)
+        included.update(index for index, name in active.items() if name in reached)
+        runtime.update(_reachable_packages(graph, {(project, "")}))
+        build.update(target_build)
+
+    build.discard(project)
+    required = runtime | build
+    required.discard(project)
+    required.difference_update(
+        plugin.context.package_name for plugin in release_plugins(context)
+    )
+    return HomebrewLock([packages[i] for i in sorted(included)], required, build)
+
+
+def _read_lock_packages(context: ReleaseContext) -> list[LockPackage]:
     lock = tomllib.loads((context.root / "uv.lock").read_text(encoding="utf-8"))
-    package_entries = lock.get("package")
-    if not isinstance(package_entries, list):
+    entries = lock.get("package")
+    if not isinstance(entries, list):
         raise ReleaseError("uv.lock is missing package entries")
-    return package_entries
-
-
-def lock_packages_by_name(context: ReleaseContext) -> dict[str, dict[str, Any]]:
-    packages: dict[str, dict[str, Any]] = {}
-    for package in lock_package_entries(context):
-        if not isinstance(package, dict):
+    packages = []
+    for entry in entries:
+        if not isinstance(entry, dict):
             continue
-        name = resource_name_from_requirement(str(package.get("name", "")))
-        if name:
-            packages[name] = package
+        name = resource_name_from_requirement(str(entry.get("name", "")))
+        packages.append(
+            LockPackage(
+                name, entry, _resolution_markers(entry), list(_lock_edges(name, entry))
+            )
+        )
+    if not any(
+        package.name == context.package_name
+        and package.entry.get("source") == {"editable": "."}
+        for package in packages
+    ):
+        raise ReleaseError("uv.lock is missing the editable crewplane package")
     return packages
 
 
-def editable_lock_package(
-    context: ReleaseContext, packages: dict[str, dict[str, Any]]
-) -> dict[str, Any]:
-    package = packages.get(context.package_name)
-    if package is None or package.get("source") != {"editable": "."}:
-        raise ReleaseError("uv.lock is missing the editable crewplane package")
-    return package
+def _lock_roots_and_markers(
+    packages: list[LockPackage], project: str
+) -> tuple[set[_LockNode], set[str | None]]:
+    roots: set[_LockNode] = {(project, "")}
+    referenced: set[str] = set()
+    markers: set[str | None] = set()
+    for package in packages:
+        markers.update(package.resolutions)
+        for parent, child, marker in package.edges:
+            # All project groups can supply pins without becoming runtime dependencies.
+            if parent[0] == project:
+                roots.add(parent)
+            referenced.add(child[0])
+            markers.add(marker)
+    # An inactive reference still prevents its child from becoming a standalone pin.
+    roots.update((p.name, "") for p in packages if p.name not in referenced)
+    return roots, markers
 
 
-def lock_backed_build_roots(
-    context: ReleaseContext, packages: dict[str, dict[str, Any]]
-) -> set[str]:
+def _target_graph(
+    packages: list[LockPackage], matches: set[str | None]
+) -> tuple[dict[int, str], _LockGraph]:
+    active: dict[int, str] = {}
+    graph: _LockGraph = {}
+    for index, package in enumerate(packages):
+        if package.resolutions and matches.isdisjoint(package.resolutions):
+            continue
+        active[index] = package.name
+        for parent, child, marker in package.edges:
+            if marker in matches:
+                graph.setdefault(parent, set()).add(child)
+    return active, graph
+
+
+def _resolution_markers(package: dict[str, Any]) -> list[str]:
+    markers = package.get("resolution-markers", [])
+    if not isinstance(markers, list) or not all(
+        isinstance(marker, str) for marker in markers
+    ):
+        raise ReleaseError("uv.lock resolution-markers must be a list of strings")
+    return markers
+
+
+def _build_requirements(context: ReleaseContext) -> list[tuple[_LockNode, str | None]]:
     pyproject = tomllib.loads(
         (context.root / "pyproject.toml").read_text(encoding="utf-8")
     )
     build_system = pyproject.get("build-system", {})
     if not isinstance(build_system, dict):
-        return set()
+        return []
     requirements = build_system.get("requires", [])
     if not isinstance(requirements, list):
         raise ReleaseError("pyproject.toml build-system.requires must be a list")
-    names = {
-        resource_name_from_requirement(str(requirement))
-        for requirement in requirements
-        if marker_applies_to_homebrew(str(requirement))
-    }
-    return {name for name in names if name in packages}
+    return list(_dependency_targets(requirements))
 
 
-def collect_transitive_lock_dependencies(
-    packages: dict[str, dict[str, Any]], root_names: set[str]
-) -> set[str]:
-    required: set[str] = set()
-    pending = list(sorted(root_names))
-    while pending:
-        name = pending.pop()
-        if name in required:
-            continue
-        package = packages.get(name)
-        if package is None:
-            required.add(name)
-            continue
-        required.add(name)
-        for dependency in sorted(dependency_names(package) - required):
-            pending.append(dependency)
-    return required
+def _lock_edges(
+    name: str, package: dict[str, Any]
+) -> Iterator[tuple[_LockNode, _LockNode, str | None]]:
+    # An extra has its own outgoing edges, activated by references requesting it.
+    for child, marker in _dependency_targets(package.get("dependencies", [])):
+        yield (name, ""), child, marker
+    for extra, group in package.get("optional-dependencies", {}).items():
+        for child, marker in _dependency_targets(group):
+            yield (name, extra), child, marker
+    for group in package.get("dev-dependencies", {}).values():
+        for child, marker in _dependency_targets(group):
+            yield (name, None), child, marker
 
 
-def dependency_names(package: dict[str, Any]) -> set[str]:
-    dependencies = package.get("dependencies", [])
-    if not isinstance(dependencies, list):
-        return set()
-    names: set[str] = set()
+def _dependency_targets(
+    dependencies: Sequence[object],
+) -> Iterator[tuple[_LockNode, str | None]]:
     for dependency in dependencies:
-        name = lock_dependency_name(dependency)
-        if name:
-            names.add(name)
-    return names
+        if isinstance(dependency, str):
+            try:
+                requirement = Requirement(dependency)
+            except InvalidRequirement as error:
+                raise ReleaseError(f"invalid dependency: {dependency}") from error
+            name = resource_name_from_requirement(requirement.name)
+            marker = str(requirement.marker) if requirement.marker else None
+            extras = requirement.extras
+        elif isinstance(dependency, dict):
+            name = resource_name_from_requirement(str(dependency.get("name", "")))
+            marker = str(dependency["marker"]) if "marker" in dependency else None
+            extras = dependency.get("extra", [])
+        else:
+            continue
+        yield (name, ""), marker
+        for extra in extras:
+            yield (name, extra), marker
 
 
-def lock_dependency_name(dependency: object) -> str:
-    if isinstance(dependency, str):
-        if marker_applies_to_homebrew(dependency):
-            return resource_name_from_requirement(dependency)
-        return ""
-    if not isinstance(dependency, dict):
-        return ""
-    marker = dependency.get("marker")
-    if marker is not None and not marker_applies_to_homebrew(str(marker)):
-        return ""
-    return resource_name_from_requirement(str(dependency.get("name", "")))
+def _reachable_packages(graph: _LockGraph, roots: set[_LockNode]) -> set[str]:
+    reached: set[_LockNode] = set()
+    pending = roots.copy()
+    while pending:
+        node = pending.pop()
+        reached.add(node)
+        pending.update(graph.get(node, set()) - reached)
+    return {name for name, _ in reached}
 
 
-def marker_applies_to_homebrew(requirement_or_marker: str) -> bool:
-    marker_text = marker_text_from_requirement(requirement_or_marker)
-    if not marker_text:
-        return True
+def _matching_homebrew_markers(
+    markers: set[str | None],
+) -> Iterator[set[str | None]]:
+    parsed = {text: _homebrew_marker(text) for text in markers if text is not None}
+    for version in _homebrew_python_versions("\n".join(parsed)):
+        for target in HOMEBREW_MARKER_ENVIRONMENTS:
+            environment = {
+                **target,
+                "python_full_version": version,
+                "implementation_version": version,
+            }
+            yield {None} | {
+                text for text, marker in parsed.items() if marker.evaluate(environment)
+            }
+
+
+def _homebrew_marker(marker_text: str) -> Marker:
     try:
         marker = Marker(marker_text)
+        # Both targets are POSIX. A kernel comparison can match on another host.
+        expression, count = _KERNEL_COMPARISON.subn('os_name == "posix"', str(marker))
+        return Marker(expression) if count else marker
     except InvalidMarker as error:
         raise ReleaseError(f"invalid environment marker: {marker_text}") from error
-    return any(
-        marker.evaluate(environment) for environment in HOMEBREW_MARKER_ENVIRONMENTS
-    )
 
 
-def marker_text_from_requirement(requirement_or_marker: str) -> str:
-    if ";" in requirement_or_marker:
-        return requirement_or_marker.split(";", 1)[1].strip()
-    return (
-        requirement_or_marker
-        if any(
-            token in requirement_or_marker
-            for token in (
-                "sys_platform",
-                "platform_system",
-                "os_name",
-                "python_version",
-                "extra",
-            )
-        )
-        else ""
-    )
+def _homebrew_python_versions(marker_text: str) -> list[str]:
+    # A comparison can change at a named patch or at the next patch for strict bounds.
+    patches = {0}
+    pattern = rf"\b{re.escape(_HOMEBREW_PYTHON)}\b(?:\.(\d+))?"
+    for patch in re.findall(pattern, marker_text):
+        boundary = int(patch or 0)
+        patches.update((boundary, boundary + 1))
+    return [f"{_HOMEBREW_PYTHON}.{patch}" for patch in sorted(patches)]
 
 
 def resource_name_from_requirement(requirement: str) -> str:
@@ -810,21 +889,36 @@ def local_artifact_identity_issues(
     return issues
 
 
+def formula_resource_specs(
+    context: ReleaseContext, resources: frozenset[str]
+) -> tuple[dict[str, tuple[str, str]], list[str]]:
+    """Collect formula pins and report resources that need manual review."""
+    lock = _homebrew_lock(context)
+    declared = declared_homebrew_build_resources(context)
+    required = lock.required
+    specs = _resource_specs_from_lock(lock, required | resources, declared)
+    issues: list[str] = []
+    missing = required - specs.keys()
+    if missing:
+        issues.append(
+            "uv.lock is missing pin metadata for required Homebrew resources: "
+            + ", ".join(sorted(missing))
+        )
+    removed = resources - required - specs.keys() - declared
+    if removed:
+        issues.append(
+            "Homebrew resources missing from uv.lock: "
+            + ", ".join(sorted(removed))
+            + ". Remove obsolete resource blocks from the formula."
+        )
+    return specs, issues
+
+
 def _verify_required_homebrew_resource_specs(
     context: ReleaseContext, formula: FormulaState
 ) -> list[str]:
-    issues: list[str] = []
-    required_resources = required_homebrew_resources(context)
-    expected_resource_specs = resource_specs_from_lock(
-        context, required_resources, allow_missing=True
-    )
-    missing_lock_specs = required_resources - expected_resource_specs.keys()
-    if missing_lock_specs:
-        missing = ", ".join(sorted(missing_lock_specs))
-        issues.append(
-            f"uv.lock is missing pin metadata for required Homebrew resources: {missing}"
-        )
-    for resource_name, expected in expected_resource_specs.items():
+    specs, issues = formula_resource_specs(context, formula.resources)
+    for resource_name, expected in specs.items():
         actual = formula.resource_specs.get(resource_name)
         if actual is None:
             issues.append(

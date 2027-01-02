@@ -165,17 +165,14 @@ Current CI policy:
   [Release Workflow](#release-workflow). After `make release` publishes the
   packages and Git tag, the source repository's release Action publishes the
   GitHub Release and opens the Homebrew pull request.
-- Workflow actions and `uv` are version-pinned. `packaging/uv-bootstrap.json`
-  is the source of truth for the `uv` version and installer checksums. The
-  updater generates `packaging/uv-bootstrap-version.txt` from this manifest for
-  workflows; do not edit the generated file directly. This keeps scheduled
-  updates from rewriting workflow definitions.
-- CI checks uv bootstrap metadata before starting lint and the test matrices.
-  Package acceptance requires lint, all three platform matrices, and every race
-  job to succeed.
-  If Dependabot bumps the workflow pin first, the updater synchronizes the
-  metadata after CI completes and dispatches CI on the corrected commit.
-  Weekly and manual updater runs remain available for recovery.
+- `packaging/uv-bootstrap.json` pins the `uv` version and installer checksums.
+  Do not edit the generated `packaging/uv-bootstrap-version.txt`.
+- On Dependabot PRs, the updater synchronizes installer metadata and Homebrew
+  resource pins, then reruns CI if generated files change.
+- To refresh Homebrew resources from `uv.lock`, run
+  `uv run --locked python scripts/release.py homebrew-resources`.
+  Add `--check` to report differences without editing the formula.
+  Resolve conflicting pins and add or remove resource blocks manually.
 
 Operational notes:
 

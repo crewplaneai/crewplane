@@ -5,9 +5,8 @@ import sys
 from pathlib import Path
 
 from .state_checks import (
+    formula_resource_specs,
     inspect_git_state,
-    required_homebrew_resources,
-    resource_specs_from_lock,
     verify_generated_metadata,
     verify_npm_package_json,
     verify_uv_lock,
@@ -125,18 +124,12 @@ def sync_homebrew_formula_metadata(context: ReleaseContext, sdist_sha256: str) -
 
 def sync_formula_resource_specs(formula: Path, context: ReleaseContext) -> None:
     text = formula.read_text(encoding="utf-8")
-    required_resources = required_homebrew_resources(context)
-    resource_names = set(
+    resource_names = frozenset(
         re.findall(r"^\s*resource \"([^\"]+)\" do", text, re.MULTILINE)
     )
-    resources_to_sync = resource_names | required_resources
-    expected = resource_specs_from_lock(context, resources_to_sync, allow_missing=True)
-    missing_specs = required_resources - expected.keys()
-    if missing_specs:
-        missing = ", ".join(sorted(missing_specs))
-        raise ReleaseError(
-            f"uv.lock is missing pin metadata for required Homebrew resources: {missing}"
-        )
+    expected, issues = formula_resource_specs(context, resource_names)
+    if issues:
+        raise ReleaseError("\n".join(issues))
     for name, (expected_url, expected_sha) in expected.items():
         pattern = re.compile(
             r'^([ \t]*)resource "'
