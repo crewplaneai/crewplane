@@ -295,28 +295,39 @@ def test_duplicate_only_pass_verifies_root_spelling_after_case_only_rename(
     "publication",
     ["none", "append", "organize", pytest.param("partial", marks=pytest.mark.race)],
 )
-@pytest.mark.parametrize("reverse", [False, True], ids=["lowercase", "uppercase"])
+@pytest.mark.parametrize(
+    ("root_name", "link_name"),
+    [
+        pytest.param("memory.md", "MeMoRy.md", id="lowercase"),
+        pytest.param("MEMORY.md", "MeMoRy.md", id="uppercase"),
+        pytest.param("MEMORY.md", "MEMORY.md", id="exact"),
+    ],
+)
 def test_fresh_pass_recognizes_topic_duplicate_after_root_rename(
-    tmp_path, monkeypatch, publication, reverse
+    tmp_path, monkeypatch, publication, root_name, link_name
 ):
     config, parent, packet, fixtures, console = setup_parent(tmp_path)
     root = tmp_path / ".crewplane/memory/MEMORY.md"
     alias = root.with_name("memory.md")
-    if not alias.exists():
+    if root_name != link_name and not alias.exists():
         pytest.skip("The test volume uses case-sensitive names.")
-    root.write_bytes(b"# Project memory\n\n## Checks\n\nInspect the queue logs.\n")
+    root.write_bytes(b"# Project memory\n\n- Inspect the queue logs.\n")
     _rename_root(root, alias)
-    if reverse:
+    observed = root.with_name(root_name)
+    if observed == root:
         _rename_root(alias, root)
-    observed = root if reverse else alias
-    link_name = "MeMoRy.md"
     topic = root.with_name("queues.md")
-    topic.write_bytes(f"- Use [protected reads]({link_name}#checks).\n".encode())
+    topic.write_bytes(
+        f"- Use [protected reads]({link_name}#project-memory).\n".encode()
+    )
     document = write_extraction(
         fixtures, packet, tags=("Queues",) if publication == "organize" else ()
     )
     duplicate = document.lessons[0].model_copy(
-        update={"title": "Existing reads", "body": "Use [protected reads](#checks)."}
+        update={
+            "title": "Existing reads",
+            "body": "Use [protected reads](#project-memory).",
+        }
     )
     lessons = (
         (duplicate,)
@@ -409,15 +420,15 @@ def test_renamed_append_retains_saved_and_stationary_duplicate_locations(
     alias = canonical.with_name("memory.md")
     if not alias.exists():
         pytest.skip("The test volume uses case-sensitive names.")
-    canonical.write_bytes(b"# Project memory\n\n## Checks\n\nRecord queue health.\n")
+    canonical.write_bytes(b"# Project memory\n\n- Record queue health.\n")
     topic = canonical.with_name("queues.md")
-    topic_before = b"- Use [protected reads](MEMORY.md#checks).\n"
+    topic_before = b"- Use [protected reads](MEMORY.md#project-memory).\n"
     topic.write_bytes(topic_before)
     document = write_extraction(fixtures, packet, tags=("Queues",))
     duplicate = document.lessons[0].model_copy(
         update={
             "title": "Existing reads",
-            "body": "Use [protected reads](#checks).",
+            "body": "Use [protected reads](#project-memory).",
             "tags": (),
         }
     )

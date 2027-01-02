@@ -16,56 +16,6 @@ jobs:
   policy:
     uses: ./.github/workflows/validation-policy.yml
 
-  cross-platform:
-    name: ${{ matrix.os }} py${{ matrix.python-version }}
-    needs: policy
-    runs-on: ${{ matrix.os }}
-    timeout-minutes: ${{ fromJSON(needs.policy.outputs.policy).job_minutes[matrix.os == 'ubuntu-latest' && 'linux' || matrix.os == 'macos-latest' && 'darwin' || 'win32'] }}
-    strategy:
-      fail-fast: false
-      matrix:
-        os: [ubuntu-latest, macos-latest, windows-latest]
-        python-version: ["3.13", "3.14"]
-    steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
-        with:
-          persist-credentials: false
-
-      - name: Set up Python
-        uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
-        with:
-          python-version: ${{ matrix.python-version }}
-
-      - name: Install uv
-        uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
-        with:
-          version-file: "packaging/uv-bootstrap-version.txt"
-          enable-cache: true
-          prune-cache: true
-
-      - name: Install dependencies
-        run: uv sync --locked --python ${{ matrix.python-version }} --extra dev
-
-      - name: Run tests
-        run: uv run --locked --python ${{ matrix.python-version }} --extra dev python scripts/run_tests.py --profile nightly --suite ${{ runner.os == 'Windows' && 'core' || 'all' }}
-
-      - name: CLI smoke test
-        run: uv run --locked --python ${{ matrix.python-version }} --extra dev crewplane --help
-
-      - name: Build and smoke-test installed Windows wheels
-        if: ${{ runner.os == 'Windows' }}
-        run: uv run --locked --python ${{ matrix.python-version }} --extra dev python scripts/run_package_checks.py --profile windows
-
-      - name: Upload test diagnostics
-        if: ${{ always() }}
-        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
-        with:
-          name: nightly-${{ runner.os }}-${{ matrix.python-version }}
-          path: test-results/
-          include-hidden-files: true
-          if-no-files-found: ignore
-          retention-days: 7
-
   shuffled-suite:
     name: shuffled suite (ubuntu py3.13)
     needs: policy
@@ -107,55 +57,8 @@ jobs:
           if-no-files-found: ignore
           retention-days: 7
 
-  focused-race-loop:
-    name: focused race loop (${{ matrix.os }} py3.13)
+  race:
     needs: policy
-    runs-on: ${{ matrix.os }}
-    timeout-minutes: ${{ fromJSON(needs.policy.outputs.policy).job_minutes.race }}
-    strategy:
-      fail-fast: false
-      matrix:
-        os: [ubuntu-latest, windows-latest]
-    env:
-      FOCUSED_RACE_ITERATIONS: ${{ fromJSON(needs.policy.outputs.policy).runner.race_iterations }}
-      TZ: UTC
-    steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
-        with:
-          persist-credentials: false
-
-      - name: Set up Python
-        uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
-        with:
-          python-version: "3.13"
-
-      - name: Install uv
-        uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
-        with:
-          version-file: "packaging/uv-bootstrap-version.txt"
-          enable-cache: true
-          prune-cache: true
-
-      - name: Install test dependencies
-        run: uv sync --locked --python 3.13 --extra dev
-
-      - name: Run focused race regression in fresh processes
-        shell: bash
-        run: |
-          set -eu
-          iteration=1
-          while [ "$iteration" -le "$FOCUSED_RACE_ITERATIONS" ]; do
-            uv run --locked --python 3.13 --extra dev \
-              python scripts/run_tests.py --profile race
-            iteration=$((iteration + 1))
-          done
-
-      - name: Upload test diagnostics
-        if: ${{ always() }}
-        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
-        with:
-          name: nightly-race-${{ runner.os }}
-          path: test-results/
-          include-hidden-files: true
-          if-no-files-found: ignore
-          retention-days: 7
+    uses: ./.github/workflows/race-tests.yml
+    with:
+      policy: ${{ needs.policy.outputs.policy }}

@@ -258,6 +258,7 @@ def test_profiles_preserve_selection_and_explicit_plugins(
     assert args.marker_expression == ("race" if profile == "race" else "")
     assert command.count("-m") == (2 if profile == "race" else 1)
     if profile == "race":
+        assert args.total_timeout == run_tests.POLICY.timeouts.race_iteration_seconds
         assert command[-2:] == ["-m", "race"]
     assert ("pytest_cov" in command) is args.coverage
     assert ("randomly" in command) is (args.shuffle_seed is not None)

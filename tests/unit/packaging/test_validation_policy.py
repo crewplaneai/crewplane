@@ -3,6 +3,7 @@
 import json
 import re
 from dataclasses import replace
+from functools import partial
 from pathlib import Path
 
 import pytest
@@ -40,7 +41,7 @@ def test_job_budgets_combine_phases_before_rounding_up() -> None:
             native_package_seconds=5,
             package_seconds=100,
             package_overhead_seconds=60,
-            race_iteration_seconds=40,
+            race_iteration_seconds=60,
             race_overhead_seconds=1,
         ),
         runner=replace(policy.runner, race_iterations=3),
@@ -54,7 +55,7 @@ def test_job_budgets_combine_phases_before_rounding_up() -> None:
         "win32": 2,
         "package": 3,
         "testpypi": 5,
-        "race": 3,
+        "race": 2,
         "fuzz": 2,
     }
 
@@ -89,6 +90,7 @@ def test_invalid_timeout_fails_explicitly(
         ("statement_floor", "statement_flor = 96"),
         ("statement_floor", ""),
         ("race_iterations", "race_iterations = 0"),
+        ("race_iterations", "race_iterations = 129"),
         ("default_profile", 'default_profile = "missing"'),
     ],
 )
@@ -118,6 +120,17 @@ def test_python_runner_reads_changed_floor_and_preserves_cli_override(
     assert run_tests.parse_args(["--statement-floor", "95"]).statement_floor == 95
 
 
+def test_export_uses_configured_race_iteration_count(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    path = policy_file(tmp_path, "race_iterations", "race_iterations = 2")
+    monkeypatch.setattr(
+        validation_policy, "load_policy", partial(validation_policy.load_policy, path)
+    )
+    assert validation_policy.main([]) == 0
+    assert json.loads(capsys.readouterr().out)["race_iteration_ids"] == [1, 2]
+
+
 def test_export_uses_checkout_policy_from_another_working_directory(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
 ) -> None:
@@ -128,7 +141,11 @@ def test_export_uses_checkout_policy_from_another_working_directory(
     name, payload = output.read_text().strip().split("=", 1)
     assert name == "policy"
     exported = json.loads(payload)
-    assert exported["job_minutes"] == validation_policy.load_policy().job_minutes()
+    policy = validation_policy.load_policy()
+    assert exported["job_minutes"] == policy.job_minutes()
+    assert exported["race_iteration_ids"] == list(
+        range(1, policy.runner.race_iterations + 1)
+    )
     assert validation_policy.main(["--get", "runner.default_profile"]) == 0
     assert (
         capsys.readouterr().out.strip()
@@ -142,9 +159,9 @@ def test_export_uses_checkout_policy_from_another_working_directory(
         ("ci.yml", "uv-bootstrap", "uv_bootstrap"),
         ("ci.yml", "test", "linux"),
         ("ci.yml", "windows", "win32"),
+        ("ci.yml", "macos", "darwin"),
         ("ci.yml", "package", "package"),
         ("nightly.yml", "shuffled-suite", "linux"),
-        ("nightly.yml", "focused-race-loop", "race"),
         ("testpypi.yml", "build", "testpypi"),
         ("release.yml", "verify", "package"),
     ],

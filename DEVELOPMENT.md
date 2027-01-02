@@ -19,8 +19,9 @@ Crewplane supports Python 3.13 and newer on Linux, macOS, and WSL when the
 configured provider CLIs are available on that platform. Native Windows is not
 supported; use WSL on Windows hosts.
 
-Pull-request CI runs on Linux for Python 3.13 and 3.14. Nightly CI runs on
-Linux and macOS for Python 3.13 and 3.14.
+Pull requests and pushes to `master` run the full applicable test suites on
+Linux, macOS, and native Windows with Python 3.13 and 3.14. The six jobs can
+run in parallel. The Windows jobs also check both installed wheels.
 
 The tmux live dashboard requires `tmux` and is intended for Unix-like
 environments. WSL supports the same tmux live mode as Linux.
@@ -76,9 +77,15 @@ coverage floors in [pyproject.toml](pyproject.toml). Use `--coverage off` for
 [validation policy guidance](AGENTS.md#validation-expectations) when changing
 shared defaults or CI budgets.
 
-The optional Dots host plugin has a separate suite: `make dots-host-check`
-installs it and runs its tests. This suite also runs in `make check`, Linux
-pull-request CI, and Linux/macOS nightly CI. `make test` runs only core tests.
+The optional Dots host plugin has a separate suite. `make dots-host-check`
+installs it and runs its tests. This suite also runs in `make check` and the
+Linux and macOS CI jobs. `make test` runs only core tests.
+
+Linux CI measures coverage and uses a fixed shuffle seed on Python 3.13.
+The macOS jobs use `--profile nightly --suite all` to run without coverage.
+Nightly runs the Python 3.13 core suite on Linux with a fresh shuffle seed
+from the workflow run ID. Both workflows also run the same
+[focused race tests](#testing-expectations).
 
 Use `--total-timeout` to override the overall test time limit or `--timeout` to
 limit pytest only; both accept seconds. For temporary coverage overrides, use
@@ -164,6 +171,8 @@ Current CI policy:
   workflows; do not edit the generated file directly. This keeps scheduled
   updates from rewriting workflow definitions.
 - CI checks uv bootstrap metadata before starting lint and the test matrices.
+  Package acceptance requires lint, all three platform matrices, and every race
+  job to succeed.
   If Dependabot bumps the workflow pin first, the updater synchronizes the
   metadata after CI completes and dispatches CI on the corrected commit.
   Weekly and manual updater runs remain available for recovery.
@@ -424,8 +433,12 @@ constraints live in [AGENTS.md](AGENTS.md#change-guidance).
 - Mark individual tests with `@pytest.mark.race` when they exercise a specific
   concurrency or cancellation interleaving and assert the affected invariant.
   Use controlled synchronization and bounded cleanup. Run them with
-  `make test TEST_PROFILE=race`; nightly CI repeats this selection on Linux and
-  native Windows with Python 3.13.
+  `make test TEST_PROFILE=race` to reproduce one iteration. CI and nightly
+  use the same [race workflow](.github/workflows/race-tests.yml) on Linux and
+  native Windows with Python 3.13. Each iteration runs serial pytest in a
+  separate job so repetitions can run in parallel. The validation policy in
+  `pyproject.toml` sets the iteration count per platform and the time budget
+  per job. The artifact name identifies the platform and iteration.
 - Integration implementations must include contract tests under `tests/integration/architecture/` and adapter tests under `tests/integration/adapters/`.
 - Production code and typing fixtures must pass strict mypy via `make typecheck`;
   CI also validates the built wheel's public typing.

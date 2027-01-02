@@ -72,7 +72,7 @@ def serve() -> int:
     return 0
 
 
-def hold_client(socket: str, active: Path) -> None:
+def hold_client(socket: str, active: Path, provider_gate: Path) -> None:
     def stop(signum: int, frame: object) -> None:
         del signum, frame
         sys.exit(0)
@@ -81,8 +81,10 @@ def hold_client(socket: str, active: Path) -> None:
     with (ROOT / "clients").open("a", encoding="utf-8") as events:
         print("attached", socket, file=events, flush=True)
         try:
+            provider_gate.touch()
             wait_for(active, present=False)
         finally:
+            provider_gate.unlink()
             print("released", socket, file=events, flush=True)
 
 
@@ -120,8 +122,8 @@ def command_line(socket: str, args: list[str]) -> int:
             print("%20")
         case ["attach", "-t", _]:
             (ROOT / f"{socket}.dashboard").touch()
-            if os.environ.get("HOLD_DASHBOARD"):
-                hold_client(socket, active)
+            if gate := os.environ.get("DASHBOARD_PROVIDER_GATE"):
+                hold_client(socket, active, Path(gate))
         case ["display-message", *_, dimension]:
             print(100 if dimension == "#{pane_width}" else 24)
         case ["kill-session", "-t", session] if session != "workflow":
