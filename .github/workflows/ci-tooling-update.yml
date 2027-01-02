@@ -1,4 +1,4 @@
-name: uv bootstrap update
+name: Dependency metadata update
 
 on:
   workflow_run:
@@ -19,7 +19,7 @@ concurrency:
 
 jobs:
   uv-bootstrap-update:
-    name: update pinned uv metadata
+    name: update uv bootstrap and Homebrew resources
     if: >-
       github.repository == 'crewplaneai/crewplane' && github.ref == 'refs/heads/master' &&
       (github.event_name != 'workflow_run' ||
@@ -40,23 +40,23 @@ jobs:
           ref: master
           fetch-depth: 0
 
-      - name: Preserve the trusted updater
+      - name: Preserve the trusted updaters
+        id: preserve
         shell: bash
         run: |
           set -euo pipefail
           mkdir -p "$RUNNER_TEMP/scripts"
           cp scripts/update_uv_bootstrap.py \
             "$RUNNER_TEMP/scripts/update_uv_bootstrap.py"
+          cp -R scripts/release.py scripts/release "$RUNNER_TEMP/scripts/"
 
       - name: Set up Python
         uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
         with:
           python-version: "3.13"
 
-      # Dependabot deliberately owns PR creation. The uv-bootstrap workflow
-      # intentionally does not create its own automation/uv-bootstrap PR because
-      # that would require a GitHub token allowed to create pull requests.
-      - name: Select the Dependabot uv PR
+      # Dependabot owns PR creation. This workflow only updates its existing branch.
+      - name: Select the Dependabot dependency PR
         id: lane
         shell: bash
         env:
@@ -66,6 +66,7 @@ jobs:
           git config user.name "github-actions[bot]"
           git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
           matching_head_refs=()
+          lock_only_refs=()
           pull_request_candidates="$RUNNER_TEMP/dependabot-prs.tsv"
           gh pr list --state open --base master --app dependabot --limit 100 \
             --json number,headRefName,isCrossRepository \
@@ -75,18 +76,27 @@ jobs:
             if [ -n "${TARGET_HEAD_REF:-}" ] && [ "$head_ref" != "$TARGET_HEAD_REF" ]; then
               continue
             fi
-            changes_uv_pin="$(
-              gh pr view "$pr_number" --json files \
-                --jq 'any(.files[]; .path == "packaging/uv-bootstrap-version.txt")'
-            )"
-            if [ "$changes_uv_pin" = true ]; then
+            files="$(gh pr view "$pr_number" --json files --jq '.files[].path')"
+            lock_updates=()
+            if grep -Fxq 'uv.lock' <<< "$files"; then
+              lock_updates+=("uv_lock=true")
+            fi
+            if grep -Fxq 'packaging/uv-bootstrap-version.txt' <<< "$files"; then
               matching_head_refs+=("$head_ref")
+              selected_updates=("uv_pin=true" "${lock_updates[@]}")
+            elif (( ${#lock_updates[@]} )); then
+              lock_only_refs+=("$head_ref")
             fi
           done < "$pull_request_candidates"
 
+          # Scheduled and manual runs give the bootstrap pin priority.
+          if (( ${#matching_head_refs[@]} == 0 )); then
+            matching_head_refs=("${lock_only_refs[@]}")
+            selected_updates=("uv_lock=true")
+          fi
           case "${#matching_head_refs[@]}" in
             0)
-              printf 'No matching open same-repository Dependabot PR changes packaging/uv-bootstrap-version.txt.\n'
+              printf 'No matching open same-repository Dependabot PR changes the uv pin or uv.lock.\n'
               printf 'active=false\n' >> "$GITHUB_OUTPUT"
               exit 0
               ;;
@@ -94,7 +104,7 @@ jobs:
               head_ref="${matching_head_refs[0]}"
               ;;
             *)
-              printf 'Expected at most one Dependabot PR changing packaging/uv-bootstrap-version.txt; found %s.\n' "${#matching_head_refs[@]}" >&2
+              printf 'Expected at most one Dependabot PR changing the uv pin or uv.lock; found %s.\n' "${#matching_head_refs[@]}" >&2
               exit 1
               ;;
           esac
@@ -104,16 +114,35 @@ jobs:
             *) printf 'Unexpected Dependabot head: %s\n' "$head_ref" >&2; exit 1 ;;
           esac
           git fetch --no-tags origin master "$head_ref"
-          git checkout -B "$head_ref" "origin/$head_ref"
-          git rebase origin/master
-
           {
             printf 'active=true\n'
             printf 'head_ref=%s\n' "$head_ref"
+            printf '%s\n' "${selected_updates[@]}"
           } >> "$GITHUB_OUTPUT"
 
-      - name: Update and validate pinned uv metadata
+      - name: Install uv from master
+        if: steps.lane.outputs.uv_lock == 'true'
+        uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
+        with:
+          version-file: "packaging/uv-bootstrap-version.txt"
+          enable-cache: false
+
+      - name: Install trusted release dependencies before switching branches
+        if: steps.lane.outputs.uv_lock == 'true'
+        run: UV_PROJECT_ENVIRONMENT="$RUNNER_TEMP/release-env" uv sync --locked --no-build --no-install-local
+
+      - name: Check out the Dependabot branch
         if: steps.lane.outputs.active == 'true'
+        shell: bash
+        env:
+          HEAD_REF: ${{ steps.lane.outputs.head_ref }}
+        run: |
+          set -euo pipefail
+          git checkout -B "$HEAD_REF" "origin/$HEAD_REF"
+          git rebase origin/master
+
+      - name: Update and validate pinned uv metadata
+        if: steps.lane.outputs.uv_pin == 'true'
         shell: bash
         run: |
           set -euo pipefail
@@ -131,14 +160,20 @@ jobs:
           sh -n install.sh
           node --check packaging/npm/scripts/postinstall.js
 
-          if ! git diff --quiet; then
-            git add \
-              install.sh \
-              packaging/npm/scripts/postinstall.js \
-              packaging/uv-bootstrap.json \
-              packaging/uv-bootstrap-version.txt
-            git commit -m "build(deps): update uv bootstrap to $version [dependabot skip]"
-          fi
+          git add \
+            install.sh \
+            packaging/npm/scripts/postinstall.js \
+            packaging/uv-bootstrap.json \
+            packaging/uv-bootstrap-version.txt
+
+      - name: Update and validate Homebrew resources
+        id: homebrew
+        if: steps.lane.outputs.uv_lock == 'true'
+        shell: bash
+        run: |
+          set -euo pipefail
+          "$RUNNER_TEMP/release-env/bin/python" -E "$RUNNER_TEMP/scripts/release.py" homebrew-resources
+          git add packaging/homebrew/Formula/crewplane.rb
 
       - name: Publish the Dependabot branch
         id: publish
@@ -149,7 +184,8 @@ jobs:
         run: |
           set -euo pipefail
           published=false
-          if ! git diff --quiet "origin/$HEAD_REF" HEAD; then
+          if ! git diff --cached --quiet; then
+            git commit -m "build(deps): sync dependency metadata [dependabot skip]"
             git push --force-with-lease origin "HEAD:$HEAD_REF"
             published=true
           fi

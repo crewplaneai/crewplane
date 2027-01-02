@@ -303,6 +303,9 @@ def test_sync_updates_all_formula_resource_pins_from_uv_lock(
     monkeypatch.setattr(state.state_sync, "refresh_uv_lock", refresh_with_mdurl)
 
     context = state.read_release_context(tmp_path)
+    issues = state.verify_homebrew_formula(context, manifest=None)
+    assert "Homebrew formula resource mdurl does not match uv.lock pins" in issues
+
     runner = FakeRunner()
     state.sync_generated_metadata(context, runner)
 
@@ -310,6 +313,216 @@ def test_sync_updates_all_formula_resource_pins_from_uv_lock(
         tmp_path / "packaging" / "homebrew" / "Formula" / "crewplane.rb"
     ).read_text(encoding="utf-8")
     assert "https://example.com/mdurl-new.tar.gz" in formula
+
+
+def test_homebrew_resource_command_repairs_lock_drift_without_release_preparation(
+    tmp_path: Path,
+    release_script: ModuleType,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    context, manifest, formula, _ = release_state_fixture(tmp_path)
+    state.sync_homebrew_formula_metadata(context, formula.sha256)
+    expected = formula.path.read_bytes()
+    stale = expected.replace(b"typer-0.0.0.tar.gz", b"typer-old.tar.gz")
+    stale = stale.replace(b"e" * 64, b"1" * 64)
+    formula.path.write_bytes(stale)
+    lock = tmp_path / "uv.lock"
+    locked = lock.read_bytes()
+    monkeypatch.chdir(tmp_path)
+
+    assert release_script.main(["homebrew-resources", "--check"]) == 1
+    assert "typer does not match uv.lock pins" in capsys.readouterr().err
+    assert formula.path.read_bytes() == stale
+
+    assert release_script.main(["homebrew-resources"]) == 0
+    assert formula.path.read_bytes() == expected
+    assert lock.read_bytes() == locked
+    assert state.verify_homebrew_formula(context, manifest) == []
+    assert release_script.main(["homebrew-resources", "--check"]) == 0
+    assert release_script.main(["homebrew-resources"]) == 0
+    assert formula.path.read_bytes() == expected
+
+
+@pytest.mark.parametrize(
+    ("reference", "marker", "helper"),
+    [
+        pytest.param(
+            'name = "trove-classifiers"', "sys_platform == 'win32'", "", id="direct"
+        ),
+        pytest.param(
+            'name = "build-helper"',
+            "sys_platform == 'win32'",
+            'dependencies = [{ name = "trove-classifiers" }]',
+            id="parent",
+        ),
+        pytest.param(
+            'name = "build-helper", extra = ["build"]',
+            "sys_platform == 'win32'",
+            'optional-dependencies = { build = [{ name = "trove-classifiers" }] }',
+            id="windows-only-extra",
+        ),
+        pytest.param(
+            'name = "build-helper"',
+            "sys_platform != 'linux'",
+            """dependencies = [{ name = "trove-classifiers", marker = "sys_platform != 'darwin'" }]""",
+            id="incompatible-platforms",
+        ),
+    ],
+)
+def test_homebrew_build_pin_requires_a_matching_dependency_path(
+    tmp_path: Path,
+    release_script: ModuleType,
+    monkeypatch: pytest.MonkeyPatch,
+    reference: str,
+    marker: str,
+    helper: str,
+) -> None:
+    context, _, formula, _ = release_state_fixture(tmp_path)
+    formula.path.write_text(
+        formula.path.read_text(encoding="utf-8").removesuffix("end\n")
+        + f"""  resource "trove-classifiers" do
+    url "https://example.com/old.whl"
+    sha256 "{"a" * 64}"
+  end
+  def install
+    build_resources = %w[trove-classifiers]
+  end
+end
+""",
+        encoding="utf-8",
+        newline="\n",
+    )
+    state.sync_homebrew_formula_metadata(context, formula.sha256)
+    original = formula.path.read_bytes()
+    url = "https://example.com/trove_classifiers-0.0.0-py3-none-any.whl"
+    append_uv_lock_package(tmp_path, "trove-classifiers", url, "b" * 64)
+    lock = tmp_path / "uv.lock"
+    restricted = f'{{ {reference}, marker = "{marker}" }}'
+    groups = f"stress = [{restricted}]"
+    if "extra" in reference:
+        groups += ', dev = [{ name = "build-helper" }]'
+    text = lock.read_text(encoding="utf-8").replace(
+        'name = "crewplane"\n',
+        f'name = "crewplane"\noptional-dependencies = {{ {groups} }}\n',
+    )
+    if helper:
+        text += f'\n[[package]]\nname = "build-helper"\n{helper}\n'
+    lock.write_text(text, encoding="utf-8", newline="\n")
+    monkeypatch.chdir(tmp_path)
+
+    assert release_script.main(["homebrew-resources", "--check"]) == 0
+    assert release_script.main(["homebrew-resources"]) == 0
+    assert formula.path.read_bytes() == original
+
+    linux = f"""{{ {reference}, marker = "sys_platform == 'linux'" }}"""
+    lock.write_text(
+        text.replace(restricted, f"{restricted}, {linux}"),
+        encoding="utf-8",
+        newline="\n",
+    )
+    assert release_script.main(["homebrew-resources", "--check"]) == 1
+    assert release_script.main(["homebrew-resources"]) == 0
+    pin = state.read_formula_state(context).resource_specs["trove-classifiers"]
+    assert pin == (url, "b" * 64)
+
+
+def test_homebrew_resource_command_rejects_conflicting_pins(
+    tmp_path: Path,
+    release_script: ModuleType,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    context, _, formula, _ = release_state_fixture(tmp_path)
+    state.sync_homebrew_formula_metadata(context, formula.sha256)
+    original = formula.path.read_bytes()
+    url, checksum = formula.resource_specs["hatchling"]
+    append_uv_lock_package(tmp_path, "hatchling", url, checksum)
+    monkeypatch.chdir(tmp_path)
+    assert release_script.main(["homebrew-resources", "--check"]) == 0
+
+    append_uv_lock_package(tmp_path, "hatchling", url, "1" * 64)
+    for args in (["--check"], []):
+        assert release_script.main(["homebrew-resources", *args]) == 1
+        error = capsys.readouterr().err
+        assert "conflicting pins for Homebrew resource hatchling" in error
+        assert formula.path.read_bytes() == original
+
+
+@pytest.mark.parametrize(
+    ("first_marker", "other_markers", "expected_status"),
+    [
+        (
+            "python_full_version < '3.14'",
+            ["python_full_version >= '3.15'", "python_full_version == '3.14.*'"],
+            0,
+        ),
+        ("python_full_version < '3.13.1'", ["python_full_version >= '3.13.1'"], 1),
+        ("python_full_version <= '3.13.7'", ["python_full_version > '3.13.7'"], 1),
+        ("python_full_version != '3.13.5'", ["python_full_version == '3.13.5'"], 1),
+    ],
+)
+def test_homebrew_resources_check_all_patch_releases_of_the_formula_python(
+    tmp_path: Path,
+    release_script: ModuleType,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+    first_marker: str,
+    other_markers: list[str],
+    expected_status: int,
+) -> None:
+    context, _, formula, _ = release_state_fixture(tmp_path)
+    state.sync_homebrew_formula_metadata(context, formula.sha256)
+    expected = formula.path.read_bytes()
+    lock = tmp_path / "uv.lock"
+    text = lock.read_text(encoding="utf-8").replace(
+        'name = "typer"\n',
+        f'name = "typer"\nresolution-markers = ["{first_marker}"]\n',
+    )
+    lock.write_text(
+        text
+        + f"""
+[[package]]
+name = "typer"
+version = "1.0.0"
+resolution-markers = {json.dumps(other_markers)}
+dependencies = [{{ name = "other-dependency" }}]
+sdist = {{ url = "https://example.com/typer-1.0.0.tar.gz", hash = "sha256:{"1" * 64}" }}
+""",
+        encoding="utf-8",
+        newline="\n",
+    )
+    monkeypatch.chdir(tmp_path)
+
+    for args in (["--check"], []):
+        assert release_script.main(["homebrew-resources", *args]) == expected_status
+        if expected_status == 1:
+            error = capsys.readouterr().err
+            assert "conflicting pins for Homebrew resource typer" in error
+        assert formula.path.read_bytes() == expected
+
+
+def test_homebrew_resource_command_reports_removed_dependency_before_writing(
+    tmp_path: Path,
+    release_script: ModuleType,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    context, _, formula, _ = release_state_fixture(tmp_path)
+    state.sync_homebrew_formula_metadata(context, formula.sha256)
+    original = formula.path.read_bytes()
+    lock = tmp_path / "uv.lock"
+    text = lock.read_text(encoding="utf-8").split('[[package]]\nname = "click"', 1)[0]
+    text = text.replace('    { name = "click" },', "")
+    text = text.replace("typer-0.0.0", "typer-1.0.0")
+    lock.write_text(text, encoding="utf-8", newline="\n")
+    monkeypatch.chdir(tmp_path)
+
+    for args in (["--check"], []):
+        assert release_script.main(["homebrew-resources", *args]) == 1
+        error = capsys.readouterr().err
+        assert "Homebrew resources missing from uv.lock: click" in error
+        assert formula.path.read_bytes() == original
 
 
 def test_formula_resource_sync_cleans_generated_blank_lines(

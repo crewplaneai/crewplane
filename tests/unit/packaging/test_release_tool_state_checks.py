@@ -163,6 +163,59 @@ def test_homebrew_resources_include_lock_backed_runtime_transitives(
     assert "tzdata" not in resources
 
 
+@pytest.mark.parametrize(
+    ("marker", "required"),
+    [
+        ("platform_machine == 'arm64'", True),
+        ("sys_platform == 'darwin' and platform_machine == 'x86_64'", True),
+        ("sys_platform == 'linux' and platform_machine == 'aarch64'", True),
+        ("sys_platform == 'linux' and platform_machine == 'x86_64'", True),
+        ("sys_platform == 'linux' and platform_machine == 'arm64'", False),
+        ("platform_release == '24.6.0'", True),
+        ("'kernel build' == platform_version", True),
+        ("sys_platform == 'win32' and platform_release == '10.0'", False),
+        ("platform_version != 'build' and python_full_version >= '3.14'", False),
+    ],
+)
+def test_homebrew_resources_follow_target_markers(
+    tmp_path: Path, marker: str, required: bool
+) -> None:
+    write_minimal_repo(tmp_path)
+    lock = tmp_path / "uv.lock"
+    text = lock.read_text(encoding="utf-8").replace(
+        '{ name = "click" }', f'{{ name = "click", marker = "{marker}" }}'
+    )
+    lock.write_text(text, encoding="utf-8", newline="\n")
+
+    resources = state.required_homebrew_resources(state.read_release_context(tmp_path))
+    assert ("click" in resources) is required
+
+
+@pytest.mark.parametrize(
+    ("parent", "child", "required"),
+    [
+        ("sys_platform == 'linux'", "sys_platform == 'darwin'", False),
+        ("python_full_version < '3.13.5'", "python_full_version >= '3.13.5'", False),
+        ("python_full_version > '3.13.3'", "python_full_version < '3.13.5'", True),
+    ],
+)
+def test_homebrew_runtime_chain_uses_one_target(
+    tmp_path: Path, parent: str, child: str, required: bool
+) -> None:
+    write_minimal_repo(tmp_path)
+    lock = tmp_path / "uv.lock"
+    text = lock.read_text(encoding="utf-8").replace(
+        '{ name = "typer" }', f'{{ name = "typer", marker = "{parent}" }}'
+    )
+    text = text.replace(
+        '{ name = "click" }', f'{{ name = "click", marker = "{child}" }}'
+    )
+    lock.write_text(text, encoding="utf-8", newline="\n")
+
+    resources = state.required_homebrew_resources(state.read_release_context(tmp_path))
+    assert ("click" in resources) is required
+
+
 def test_homebrew_resources_include_lock_backed_build_transitives(
     tmp_path: Path,
 ) -> None:
@@ -205,44 +258,35 @@ def test_homebrew_build_resource_specs_prefer_wheels_when_available(
     )
 
 
-def test_declared_formula_build_resources_prefer_wheels_when_available(
+def test_declared_formula_build_resources_prefer_universal_wheels(
     tmp_path: Path,
 ) -> None:
     write_minimal_repo(tmp_path)
-    formula_path = tmp_path / "packaging" / "homebrew" / "Formula" / "crewplane.rb"
-    formula = formula_path.read_text(encoding="utf-8").replace(
-        "end\n",
-        "  def install\n"
-        "    build_resources = %w[\n"
-        "      packaging\n"
-        "    ]\n"
-        "  end\n"
-        "end\n",
-        1,
-    )
-    formula_path.write_text(formula, encoding="utf-8")
-    lock_path = tmp_path / "uv.lock"
-    lock_text = lock_path.read_text(encoding="utf-8")
-    lock_text = lock_text.replace(
-        'sdist = { url = "https://example.com/packaging-0.0.0.tar.gz", hash = "sha256:'
-        + "c" * 64
-        + '" }',
-        'sdist = { url = "https://example.com/packaging-0.0.0.tar.gz", hash = "sha256:'
-        + "c" * 64
-        + '" }\n'
-        + 'wheels = [ { url = "https://example.com/packaging-0.0.0-py3-none-any.whl", hash = "sha256:'
-        + "d" * 64
-        + '" } ]',
-    )
-    lock_path.write_text(lock_text, encoding="utf-8")
-
     context = state.read_release_context(tmp_path)
-    specs = state.resource_specs_from_lock(context, {"packaging"})
-
-    assert specs["packaging"] == (
-        "https://example.com/packaging-0.0.0-py3-none-any.whl",
-        "d" * 64,
+    formula = state.read_formula_state(context).path
+    formula.write_text(
+        formula.read_text(encoding="utf-8").removesuffix("end\n")
+        + "  def install\n    build_resources = %w[cython]\n  end\nend\n",
+        encoding="utf-8",
+        newline="\n",
     )
+    universal = "https://example.com/cython-3.3.2-py3-none-any.whl"
+    platform = "https://example.com/cython-3.3.2-cp313-cp313-macosx_11_0_arm64.whl"
+    with (tmp_path / "uv.lock").open("a", encoding="utf-8", newline="\n") as lock:
+        lock.write(f"""
+[[package]]
+name = "cython"
+version = "3.3.2"
+sdist = {{ url = "https://example.com/cython-3.3.2.tar.gz", hash = "sha256:{"c" * 64}" }}
+wheels = [
+    {{ url = "{platform}", hash = "sha256:{"a" * 64}" }},
+    {{ url = "{universal}", hash = "sha256:{"d" * 64}" }},
+]
+""")
+
+    specs = state.resource_specs_from_lock(context, {"cython"})
+
+    assert specs["cython"] == (universal, "d" * 64)
 
 
 def test_formula_resource_checks_follow_lock_runtime_graph(

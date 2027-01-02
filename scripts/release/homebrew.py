@@ -22,7 +22,9 @@ from .state import (
     read_formula_state,
     read_manifest,
     read_release_context,
+    sync_formula_resource_specs,
     verify_formula_state_for_release,
+    verify_homebrew_formula,
     verify_pypi_artifacts,
 )
 
@@ -79,6 +81,20 @@ class PullRequestSnapshot:
 class PullRequestPublication:
     number: int
     head_sha: str
+
+
+def sync_formula_resources(root: Path, check_only: bool) -> None:
+    """Refresh or check dependency pins without preparing a Crewplane release."""
+    context = read_release_context(root)
+    formula = root / "packaging" / "homebrew" / TAP_FORMULA_PATH
+    if context.package_name != formula.stem:
+        raise ReleaseError("Project name does not match the Crewplane formula")
+    ensure_safe_formula_output(root, formula)
+    if not check_only:
+        sync_formula_resource_specs(formula, context)
+    issues = verify_homebrew_formula(context, manifest=None)
+    if issues:
+        raise ReleaseError("\n".join(issues))
 
 
 def prepare_formula(root: Path, expected_tag: str) -> Path:

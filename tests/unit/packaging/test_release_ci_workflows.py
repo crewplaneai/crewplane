@@ -239,14 +239,28 @@ def test_weekly_uv_update_preserves_trusted_code_and_limits_write_scope() -> Non
     selection = workflow_step_run(job, "lane")
     assert "isCrossRepository == false" in selection
     assert "--app dependabot" in selection
-    assert 'any(.files[]; .path == "packaging/uv-bootstrap-version.txt")' in selection
+    checkout = next(
+        i for i, step in enumerate(steps) if "git checkout" in step.get("run", "")
+    )
+    install = next(
+        i for i, step in enumerate(steps) if "uv sync" in step.get("run", "")
+    )
+    assert select < install < checkout
+    assert "uv sync --locked --no-build --no-install-local" in steps[install]["run"]
+    formula = next(step for step in steps if step.get("id") == "homebrew")
+    assert (
+        formula["if"] == steps[install]["if"] == "steps.lane.outputs.uv_lock == 'true'"
+    )
     update = next(
         step
         for step in steps
         if 'scripts/update_uv_bootstrap.py update "$version"' in step.get("run", "")
     )
     publish = next(step for step in steps if step.get("id") == "publish")
-    assert update["if"] == publish["if"] == "steps.lane.outputs.active == 'true'"
+    assert update["if"] == "steps.lane.outputs.uv_pin == 'true'"
+    assert (
+        publish["if"] == steps[checkout]["if"] == "steps.lane.outputs.active == 'true'"
+    )
     assert 'cd "$RUNNER_TEMP"' in update["run"]
     assert "BASH_REMATCH[1]" in update["run"]
     assert ".github/workflows" not in update["run"]
