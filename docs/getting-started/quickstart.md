@@ -82,20 +82,20 @@ After the project, config, and workflow context block, the run reports:
 Mock invoker active: no provider CLI commands will be started.
 ```
 
-When the run finishes, look for a `Run Summary` with a `Run ID` and
-`Status: succeeded`:
+When the run finishes, look for `Execution: succeeded` in the `Run Summary`.
+For example, the beginning of the summary looks like this:
 
 ```text
-Run Summary
-  Workflow: Single Agent Review
-  Run ID: 20260629-202539
-  Status: succeeded
-  Elapsed: 5.3s
-  Nodes: pending=0 running=0 succeeded=1 blocked=0 failed=0
+Run Summary: Single Agent Review
+Execution: succeeded    Elapsed: 5.3s
+Stages: 1 succeeded
+Calls: 1    Recorded attempts: 1
 ```
 
-The `Stages:` and `Results:` lines show where Crewplane saved the files for
-this run:
+The `Run ID` also appears in the summary. The `Artifact key:` line printed at
+the start of the run gives the full folder name to use wherever the docs show
+`<run-key>`. The `Stages:` and `Results:` paths printed at the start show where
+Crewplane saved the files for this run:
 
 - `.crewplane/execution-stages/<run-key>/` for logs and details about each step
 - `.crewplane/execution-results/<run-key>/` for final results
