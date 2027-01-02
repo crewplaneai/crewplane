@@ -77,20 +77,21 @@ jobs:
               continue
             fi
             files="$(gh pr view "$pr_number" --json files --jq '.files[].path')"
-            lock_updates=()
+            candidate_updates=()
             if grep -Fxq 'uv.lock' <<< "$files"; then
-              lock_updates+=("uv_lock=true")
+              candidate_updates+=("uv_lock=true")
             fi
             if grep -Fxq 'packaging/uv-bootstrap-version.txt' <<< "$files"; then
               matching_head_refs+=("$head_ref")
-              selected_updates=("uv_pin=true" "${lock_updates[@]}")
-            elif (( ${#lock_updates[@]} )); then
+              candidate_updates+=("uv_pin=true")
+              selected_updates=("${candidate_updates[@]}")
+            elif (( ${#candidate_updates[@]} )); then
               lock_only_refs+=("$head_ref")
             fi
           done < "$pull_request_candidates"
 
           # Scheduled and manual runs give the bootstrap pin priority.
-          if (( ${#matching_head_refs[@]} == 0 )); then
+          if (( ${#matching_head_refs[@]} == 0 && ${#lock_only_refs[@]} > 0 )); then
             matching_head_refs=("${lock_only_refs[@]}")
             selected_updates=("uv_lock=true")
           fi

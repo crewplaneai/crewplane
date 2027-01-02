@@ -135,6 +135,8 @@ _PIN = "packaging/uv-bootstrap-version.txt"
         ("", {_UPDATE: "pyproject.toml"}, ""),
         ("", {_UPDATE: _PIN, _OTHER: "uv.lock"}, _UPDATE),
         ("", {_OTHER: "uv.lock", _UPDATE: f"uv.lock\n{_PIN}"}, _UPDATE),
+        ("", {_OTHER: "uv.lock", _UPDATE: _PIN}, _UPDATE),
+        ("", {}, ""),
     ],
 )
 @requires_posix
